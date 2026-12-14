@@ -35,6 +35,7 @@ Brains, switchable live in the hub (AI pilots panel) or with `AI_PROVIDER`:
 | Provider | What it needs | Notes |
 |---|---|---|
 | `anthropic` (default) | `ant auth login` once, or `ANTHROPIC_API_KEY` | Model `claude-opus-5-5` at low effort; change with `ANTHROPIC_MODEL` / `ANTHROPIC_EFFORT`. Capped at `AI_MAX_CALLS_PER_HOUR` (120). |
+| `claude-code` | [Claude Code](https://code.claude.com) installed and signed in with your Claude plan | Runs `claude -p` on your machine, so decisions use your Pro/Max login and its usage limits, not an API key. For your own testing only: Anthropic's terms don't allow routing other players' requests through a subscription login, so use `anthropic` once friends play. `CLAUDE_CODE_MODEL` (alias like `sonnet`, blank = CLI default), `CLAUDE_CODE_EFFORT`. |
 | `ollama` | [Ollama](https://ollama.com) running, `ollama pull llama3.2` | Free, local. `OLLAMA_URL`, `OLLAMA_MODEL`. |
 | `rules` | nothing | Deterministic scoring by focus and personality. |
 

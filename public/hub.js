@@ -138,7 +138,7 @@ function render() {
 
   // AI status
   if (aiStatus && !focusIn('#ai')) {
-    const opts = [['anthropic', 'Claude (Anthropic API)'], ['ollama', 'Local model (Ollama)'], ['rules', 'Rule-based (offline)']];
+    const opts = [['anthropic', 'Claude (API key)'], ['claude-code', 'Claude (your login, via Claude Code)'], ['ollama', 'Local model (Ollama)'], ['rules', 'Rule-based (offline)']];
     $('#ai').innerHTML = `<div class="grid2" style="grid-template-columns:1fr">${opts.map(([k, l]) => `<label class="inline" style="color:var(--ink)"><input type="radio" name="ai" value="${k}" ${aiStatus.provider === k ? 'checked' : ''} style="width:auto;min-height:0"> ${l}</label>`).join('')}</div>
       <p class="note">${aiStatus.ok ? `<span class="ok">Ready</span>` : `<span class="bad">Not ready</span>: ${esc(aiStatus.reason || '')}`}${aiStatus.model ? ` · model ${esc(aiStatus.model)}` : ''}${aiStatus.provider !== 'rules' ? ` · ${aiStatus.callsLastHour}/${aiStatus.maxCallsPerHour} calls this hour · ${aiStatus.llm} decisions, ${aiStatus.fallback} fell back to rules` : ''}</p>
       ${aiStatus.lastError && aiStatus.provider !== 'rules' ? `<p class="note bad">Last error: ${esc(aiStatus.lastError)}</p>` : ''}

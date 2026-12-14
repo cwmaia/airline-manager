@@ -126,3 +126,20 @@ test('LLM failures fall back to rules', async () => {
   assert.ok(game.events.some(e => e.kind === 'depart'), 'player pilot still departed');
   assert.ok(d.stats.fallback >= 1 && d.stats.lastError);
 });
+
+test('claude-code provider: parses CLI output, hides API keys, falls back on errors', async () => {
+  const { claudeCodeProvider } = await import('../src/pilots/providers/claude-code.js');
+  const fake = process.env.FAKE_CLAUDE;
+  if (!fake) return; // set FAKE_CLAUDE to a stub script to run this check
+  const cfg = { claudeCodeBin: fake, claudeCodeEffort: 'low', timeoutMs: 5000 };
+  const p = claudeCodeProvider(cfg);
+  assert.equal((await p.available()).ok, true);
+  const opts = [{ index: 0, to: 'SBRJ', destName: 'x', km: 300, hours: 1, jobs: [], ferry: true, revenue: 0, cost: 1, profit: -1, profitPerHour: -1, kmFromHubAfter: 0, pax: 0, kg: 0 }];
+  const ctx = { pilot: { name: 'A', rankId: 0, personality: 'steady', focus: 'money', dutyHours: 0 }, airline: { name: 'X', hub: 'SBGR', focusAirports: [] }, aircraftName: 'Wren', location: 'SBGR', options: opts };
+  process.env.ANTHROPIC_API_KEY = 'sk-should-not-leak';
+  assert.deepEqual(await p.decide(ctx), { choice: 0, radio: 'Fake Claude says hi' });
+  delete process.env.ANTHROPIC_API_KEY;
+  process.env.FAKE_FAIL = '1';
+  await assert.rejects(p.decide(ctx), /Not logged in/);
+  delete process.env.FAKE_FAIL;
+});

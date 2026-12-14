@@ -3,12 +3,13 @@
 // rule-based provider as the fallback for anything that goes wrong.
 import { anthropicProvider } from './providers/anthropic.js';
 import { ollamaProvider } from './providers/ollama.js';
+import { claudeCodeProvider } from './providers/claude-code.js';
 import { rulesProvider } from './providers/rules.js';
 
 export class Decider {
   constructor(aiConfig) {
     this.cfg = aiConfig;
-    this.providers = { anthropic: anthropicProvider(aiConfig), ollama: ollamaProvider(aiConfig), rules: rulesProvider };
+    this.providers = { anthropic: anthropicProvider(aiConfig), 'claude-code': claudeCodeProvider(aiConfig), ollama: ollamaProvider(aiConfig), rules: rulesProvider };
     this.active = aiConfig.provider in this.providers ? aiConfig.provider : 'rules';
     this.inFlight = 0;
     this.calls = []; // timestamps of LLM calls in the last hour
