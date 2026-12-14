@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Airline hub</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;600;700&family=Press+Start+2P&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 8 8%22 shape-rendering=%22crispEdges%22%3E%3Crect width=%228%22 height=%228%22 fill=%22%235cc4f2%22/%3E%3Crect x=%221%22 y=%223%22 width=%226%22 height=%222%22 fill=%22%23fff%22/%3E%3Crect x=%221%22 y=%221%22 width=%222%22 height=%222%22 fill=%22%23ff6b35%22/%3E%3Crect x=%223%22 y=%225%22 width=%222%22 height=%221%22 fill=%22%231d2b53%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/hub.css">
+</head>
+<body>
+<header class="hero">
+  <svg viewBox="0 0 320 90" preserveAspectRatio="xMidYMid slice" shape-rendering="crispEdges" aria-hidden="true">
+    <rect width="320" height="90" fill="var(--sky)"/>
+    <g fill="#fff" opacity=".9"><rect x="20" y="14" width="26" height="5"/><rect x="25" y="10" width="14" height="4"/><rect x="200" y="20" width="34" height="5"/><rect x="207" y="15" width="18" height="5"/><rect x="270" y="8" width="22" height="4"/></g>
+    <g fill="#3f9b55"><rect x="0" y="66" width="70" height="24"/><rect x="10" y="60" width="44" height="6"/><rect x="230" y="62" width="90" height="28"/><rect x="246" y="56" width="50" height="6"/></g>
+    <g fill="#7a8796"><rect x="60" y="72" width="200" height="18"/></g>
+    <g fill="#fff"><rect x="70" y="80" width="12" height="2"/><rect x="96" y="80" width="12" height="2"/><rect x="122" y="80" width="12" height="2"/><rect x="148" y="80" width="12" height="2"/><rect x="174" y="80" width="12" height="2"/><rect x="200" y="80" width="12" height="2"/><rect x="226" y="80" width="12" height="2"/></g>
+    <g><rect x="250" y="46" width="34" height="20" fill="#d9d4c7"/><rect x="250" y="44" width="34" height="3" fill="#ff6b35"/><rect x="262" y="56" width="10" height="10" fill="#1d2b53"/><rect x="290" y="30" width="6" height="36" fill="#d9d4c7"/><rect x="286" y="26" width="14" height="6" fill="#1d2b53"/></g>
+    <g class="plane">
+      <rect x="120" y="30" width="56" height="9" fill="#fff"/><rect x="116" y="32" width="6" height="5" fill="#fff"/><rect x="176" y="31" width="6" height="7" fill="#fff"/><rect x="182" y="33" width="3" height="4" fill="#fff"/>
+      <rect x="120" y="22" width="8" height="9" fill="#ff6b35"/><rect x="118" y="20" width="6" height="3" fill="#ff6b35"/>
+      <rect x="120" y="37" width="62" height="2" fill="#ff6b35"/>
+      <rect x="140" y="38" width="22" height="4" fill="#c9d3e0"/><rect x="144" y="42" width="10" height="3" fill="#1d2b53"/>
+      <g fill="#1d2b53"><rect x="134" y="32" width="2" height="2"/><rect x="140" y="32" width="2" height="2"/><rect x="146" y="32" width="2" height="2"/><rect x="152" y="32" width="2" height="2"/><rect x="158" y="32" width="2" height="2"/><rect x="164" y="32" width="2" height="2"/><rect x="176" y="32" width="4" height="2"/></g>
+    </g>
+    <g class="plane" style="animation-delay:-1.5s">
+      <rect x="40" y="38" width="16" height="6" fill="#ffcf3f"/><rect x="34" y="39" width="8" height="2" fill="#ffcf3f"/><rect x="31" y="37" width="3" height="5" fill="#ffcf3f"/>
+      <rect x="44" y="34" width="2" height="4" fill="#1d2b53"/><rect x="34" y="33" width="22" height="1" fill="#1d2b53"/><rect x="50" y="40" width="4" height="2" fill="#7ee0ff"/><rect x="42" y="44" width="10" height="1" fill="#1d2b53"/>
+    </g>
+  </svg>
+  <div class="t"><h1 id="title">Airline hub</h1><p id="subtitle">Your airline runs itself. You set the plan.</p></div>
+</header>
+
+<div id="setup" class="setup" hidden>
+  <section>
+    <h2>Start your airline</h2>
+    <p class="note" style="margin:0 0 12px">Pick a name and a home hub. You start with one Wren R4 helicopter, one cadet pilot and $600,000. Two rival airlines open nearby.</p>
+    <form id="setupForm" class="grid2">
+      <label>Airline name<input id="setupName" value="AFK Air" maxlength="40" required></label>
+      <label>Hub airport (search by name, city, ICAO or IATA)<input id="setupHub" autocomplete="off" placeholder="Guarulhos, SBGR, GRU…" required></label>
+      <ul id="setupResults" class="picker" style="grid-column:1/-1"></ul>
+      <div class="acts" style="grid-column:1/-1"><button class="p" type="submit">Open for business</button><span id="setupMsg" class="note"></span></div>
+    </form>
+  </section>
+</div>
+
+<div id="app" hidden>
+  <div class="bar">
+    <div class="k" id="stats"></div>
+    <div class="acts" style="margin:0">
+      <label class="inline">Speed<select id="speed"><option value="1">1× real time</option><option value="10">10×</option><option value="60">60×</option><option value="600">600×</option></select></label>
+    </div>
+  </div>
+  <main>
+    <section>
+      <div class="head"><h2>Radar</h2><span class="note" id="clock"></span></div>
+      <div class="radar"><canvas id="map" width="960" height="480" aria-label="Map of airports and flights"></canvas></div>
+      <p class="note">Dots are airports. Squares are flights: <span id="legend"></span>. Click an airport for its job board and standings.</p>
+    </section>
+
+    <section>
+      <div class="head"><h2>Crew</h2><button id="hireBtn">Hire a pilot</button></div>
+      <div class="crew" id="crew"></div>
+    </section>
+
+    <div class="two">
+      <section>
+        <div class="head"><h2>Airports</h2></div>
+        <p class="note" style="margin:0 0 10px" id="infRules"></p>
+        <div class="scroll"><table class="stack" id="apt"><thead><tr><th>Airport</th><th>Holder</th><th class="num">Us</th><th class="num">Top rival</th><th>Status</th></tr></thead><tbody></tbody></table></div>
+        <h3 style="margin-top:18px">Target airports</h3>
+        <p class="note" style="margin:4px 0 8px">Pilots on the "influence" focus deliver here first.</p>
+        <div id="targets" class="chips"></div>
+        <div class="grid2" style="margin-top:8px"><label>Add a target<input id="targetSearch" autocomplete="off" placeholder="Search airports"></label></div>
+        <ul id="targetResults" class="picker"></ul>
+      </section>
+      <section>
+        <div class="head"><h2>Fleet</h2><button id="buyBtn">Buy aircraft</button></div>
+        <div id="fleet"></div>
+        <h3 style="margin-top:18px">AI pilots</h3>
+        <div id="ai"></div>
+      </section>
+    </div>
+
+    <section>
+      <div class="head"><h2>Crew room</h2><span class="note">Radio calls and the airline log</span></div>
+      <ul class="log" id="log"></ul>
+    </section>
+  </main>
+</div>
+
+<dialog id="dlg"><div id="dlgBody"></div><div class="acts"><button class="g" id="dlgClose">Close</button></div></dialog>
+<script type="module" src="/hub.js"></script>
+</body>
+</html>
