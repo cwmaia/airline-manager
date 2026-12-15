@@ -20,6 +20,8 @@ than real time (`timeScale`).
 `GET /api/bridge/flight?id=<flightId>`
 : one flight plus both airports and its full flight plan (`plan.waypoints` with
   lat/lon/altitude, runways, cruise altitude, top of climb and descent), for ride-along.
+  Also `gameTime`, `timeScale`, and `airborneAt` / `touchdownAt`: the game times the
+  plan's progress runs from 0 to 1, so a bridge can run its own smooth clock.
 
 `GET /api/flightplan.fms?flight=<flightId>`
 : the same plan as an X-Plane 11/12 `.fms` file (v1100) to load into the sim's FMS.
@@ -27,9 +29,22 @@ than real time (`timeScale`).
 `GET /api/events`
 : server-sent events: departures, landings, radio calls, influence changes.
 
-## Write (step 4)
+## Write
 
-`POST /api/bridge/report` returns 501 for now. Planned body:
+`POST /api/bridge/report` with `mode: "ride-along"` records that the sim watched an AI
+flight land (logged in the hub; no pay changes hands, it is the AI pilot's flight):
+
+```json
+{ "mode": "ride-along", "flightId": "fl_…", "arrival": { "icao": "EDPC", "landingRateFpm": -90 }, "sim": { "name": "X-Plane 12.4.4", "aircraft": "C172" } }
+```
+
+`POST /api/dispatch` `{ "pilotId", "to" }` (a player action, not bridge-only) sends an idle
+pilot on an empty positioning flight to any airport in range: the easy way to get a short
+hop to ride along with.
+
+### Human-flown jobs (step 4)
+
+Any other `mode` returns 501 for now. Planned body:
 
 ```json
 {
@@ -44,3 +59,31 @@ than real time (`timeScale`).
 
 The server will check the track against the job (right airports, plausible times and
 speeds) before paying.
+
+## X-Plane 12 bridge (ride-along)
+
+`scripts/xplane-ride-along.mjs` talks to X-Plane 12's built-in web API (12.1.1+, on by
+default at port 8086; no plugin to install):
+
+```bash
+npm start                                   # or TIME_SCALE=2 for quicker hops
+node scripts/xplane-ride-along.mjs          # first company flight in progress, C172s first
+node scripts/xplane-ride-along.mjs --flight fl_xxx [--server …] [--xplane http://127.0.0.1:8086] [--xplane-dir "C:/X-Plane 12"]
+```
+
+Load any aircraft (the Cessna 172 matches the Skylark P4) anywhere, then run it. It:
+
+1. saves the flight's `.fms` plan to `X-Plane 12/Output/FMS plans/` for the cockpit GPS;
+2. sets `sim/operation/override/override_planepath[0]` and writes the aircraft's
+   `local_x/y/z`, `psi/theta/phi`, `q` and velocities about 30 times a second;
+3. follows a path built from the plan (`src/bridge/xplane/ridepath.js`): lined up on the
+   departure runway while boarding, takeoff roll, climb, the route at the planned altitude,
+   a 3° straight-in final with a flare, rollout and stop;
+4. reports the touchdown (vertical speed measured from the sim's own elevation) and hands
+   the aircraft back about 20 seconds after it stops. Ctrl+C hands it back at any time.
+
+Position is written as a correction: each tick it reads the sim's lat/lon/elevation with the
+matching local coordinates and moves local x/z (and y) by the remaining error, so there is no
+need for X-Plane's world-to-local projection. Near the runways height follows the real ground
+(`y_agl`); en route it flies the planned MSL altitude but never closer than ~500 ft to terrain.
+Speed follows the game clock, so at `TIME_SCALE=2` the C172 flies at twice its speed.

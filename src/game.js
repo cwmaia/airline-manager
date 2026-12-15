@@ -292,6 +292,49 @@ export class Game extends EventEmitter {
       decision = { ...decision, radio: null };
     }
     if (opt.ferry && opt.revenue === 0 && pilot.location === this.airlines.get(pilot.airlineId).hub && !this.airlines.get(pilot.airlineId).focusAirports.includes(opt.to)) return;
+    return this.#launch(pilot, ac, opt, decision);
+  }
+
+  // Player action: send an idle pilot on an empty positioning flight to any airport in range.
+  // Handy for short sightseeing hops to ride along with in the sim.
+  dispatch(pilotId, to) {
+    const pilot = this.#mine(this.pilots, pilotId, 'Pilot');
+    if (pilot.state !== 'idle') throw new GameError(`${pilot.name} is ${pilot.state}`);
+    const ac = pilot.aircraftId && this.aircraft.get(pilot.aircraftId);
+    if (!ac || ac.location !== pilot.location || ac.flightId) throw new GameError(`${pilot.name} has no aircraft here`);
+    const type = AIRCRAFT_TYPES[ac.type];
+    const dest = this.airports.get(String(to || '').toUpperCase());
+    if (!dest) throw new GameError(`Unknown airport ${to}`);
+    if (dest.code === pilot.location) throw new GameError('Already there');
+    const km = distanceKm(this.airports.get(pilot.location), dest);
+    if (km > type.rangeKm) throw new GameError(`${dest.code} is out of range for the ${type.name}`);
+    if (type.minRunwayM && (dest.rwyM || 0) < type.minRunwayM) throw new GameError(`${dest.code} has no runway long enough for the ${type.name}`);
+    const hours = km / type.cruiseKmh + type.turnaroundMin / 60;
+    const cost = Math.round(km * type.costPerKm + hours * RANKS[pilot.rankId].wage * (pilot.wageMult || 1));
+    const opt = { to: dest.code, km: Math.round(km), jobIds: [], pax: 0, kg: 0, revenue: 0, cost, ferry: true };
+    return this.#launch(pilot, ac, opt, { provider: 'player', radio: null });
+  }
+
+  // A sim bridge rode along with an AI flight and saw it land. No pay changes hands
+  // (it is the AI pilot's flight); the report is kept on the flight and logged.
+  rideAlongReport({ flightId, arrival = {}, sim = {} }) {
+    const f = this.flights.get(flightId);
+    if (!f) throw new GameError('Flight not found (it may have finished taxiing in)', 404);
+    const icao = String(arrival.icao || '').toUpperCase();
+    if (icao && icao !== f.to) throw new GameError(`Landed at ${icao}, but the flight goes to ${f.to}`);
+    const rate = Number(arrival.landingRateFpm);
+    f.rideAlong = {
+      at: this.now(), landingRateFpm: Number.isFinite(rate) ? Math.round(rate) : null,
+      sim: String(sim.name || 'sim').slice(0, 40), aircraft: String(sim.aircraft || '').slice(0, 12),
+    };
+    this.#save('flights', f);
+    const pilot = this.pilots.get(f.pilotId), airline = this.airlines.get(f.airlineId);
+    const how = f.rideAlong.landingRateFpm === null ? '' : ` at ${Math.abs(f.rideAlong.landingRateFpm)} fpm`;
+    this.log('ride-along', `Ride-along: ${pilot?.name || 'the crew'} touched down at ${f.to}${how}, watched live in ${f.rideAlong.sim}${f.rideAlong.aircraft ? ` (${f.rideAlong.aircraft})` : ''}.`, { airlineId: airline?.id, pilotId: f.pilotId, flightId: f.id, important: !!airline?.isPlayer });
+    return { ok: true, flightId: f.id, to: f.to, ...f.rideAlong };
+  }
+
+  #launch(pilot, ac, opt, decision) {
     const now = this.now();
     const type = AIRCRAFT_TYPES[ac.type];
     const jobs = opt.jobIds.map(id => this.jobs.jobs.get(id));

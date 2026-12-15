@@ -45,9 +45,20 @@ export function bridgeRoutes(game, airports) {
     'GET /api/bridge/flight': (_, q) => {
       const f = game.flights.get(q.get('id'));
       if (!f) throw new GameError('Flight not found (it may have landed)', 404);
-      return { id: f.id, from: f.from, to: f.to, type: f.type, ...game.flightPosition(f), plan: f.plan || null, fromAirport: airports.get(f.from), toAirport: airports.get(f.to) };
+      const turnMs = AIRCRAFT_TYPES[f.type].turnaroundMin * 60_000;
+      const a = game.aircraft.get(f.aircraftId), p = game.pilots.get(f.pilotId);
+      return {
+        id: f.id, from: f.from, to: f.to, type: f.type, callsign: a?.tail, pilot: p?.name,
+        gameTime: game.now(), timeScale: game.clock.scale, departAt: f.departAt, arriveAt: f.arriveAt,
+        // Game times the wheels leave and touch the ground: progress 0 and 1 of the plan.
+        airborneAt: f.departAt + turnMs / 2, touchdownAt: f.arriveAt - turnMs / 2,
+        ...game.flightPosition(f), plan: f.plan || null, fromAirport: airports.get(f.from), toAirport: airports.get(f.to) };
     },
-    // Human-flown jobs arrive in step 4. The shape is fixed now so bridges can be written against it.
-    'POST /api/bridge/report': () => { throw new GameError('Human flight reports arrive in step 4 (see docs/bridge.md)', 501); },
+    // Ride-along reports (the sim watched an AI flight land) are logged now.
+    // Human-flown jobs (assisted, manual) arrive in step 4; their shape is fixed in docs/bridge.md.
+    'POST /api/bridge/report': b => {
+      if (b?.mode !== 'ride-along') throw new GameError('Human flight reports arrive in step 4 (see docs/bridge.md)', 501);
+      return game.rideAlongReport(b);
+    },
   };
 }
