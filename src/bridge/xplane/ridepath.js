@@ -38,6 +38,52 @@ export function glideFt(xKm, flareKm = 0.3, touchSlope = 0.12) {
   return a * xKm ** 3 + b * xKm ** 2 + c * xKm;
 }
 
+// Radius of a coordinated turn at `kt` knots and `bankDeg` of bank.
+export function turnRadiusKm(kt, bankDeg) {
+  const v = kt * 0.514444;
+  return (v * v) / (9.81 * Math.tan(rad(bankDeg))) / 1000;
+}
+
+// Replaces each airborne corner B (between A and C) with an arc of radius `r` km,
+// sampled every few degrees. Works in a flat local frame around B (fine at these scales).
+export function filletCorners(pts, r) {
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const A = out.at(-1), B = pts[i], C = pts[i + 1];
+    if (B.ground) { out.push(B); continue; }
+    const kx = 111.32 * Math.cos(rad(B.lat)), ky = 110.574;
+    const toXY = p => ({ x: (p.lon - B.lon) * kx, y: (p.lat - B.lat) * ky });
+    const toLL = q => ({ lat: B.lat + q.y / ky, lon: B.lon + q.x / kx });
+    const a = toXY(A), c = toXY(C);
+    const la = Math.hypot(a.x, a.y), lc = Math.hypot(c.x, c.y);
+    if (la < 1e-6 || lc < 1e-6) { out.push(B); continue; }
+    const ua = { x: a.x / la, y: a.y / la }, uc = { x: c.x / lc, y: c.y / lc };
+    const turn = Math.PI - Math.acos(Math.max(-1, Math.min(1, ua.x * uc.x + ua.y * uc.y))); // heading change
+    if (turn < rad(2)) { out.push(B); continue; }
+    let t = r * Math.tan(turn / 2);
+    const tMax = Math.min(la, lc) * 0.45;
+    const rr = t > tMax ? tMax / Math.tan(turn / 2) : r;
+    t = Math.min(t, tMax);
+    const p1 = { x: ua.x * t, y: ua.y * t }, p2 = { x: uc.x * t, y: uc.y * t };
+    // Centre lies along the bisector of the corner.
+    const bis = { x: ua.x + uc.x, y: ua.y + uc.y }, lb = Math.hypot(bis.x, bis.y);
+    const dc = Math.hypot(t, rr);
+    const ctr = { x: (bis.x / lb) * dc, y: (bis.y / lb) * dc };
+    let a1 = Math.atan2(p1.y - ctr.y, p1.x - ctr.x), a2 = Math.atan2(p2.y - ctr.y, p2.x - ctr.x);
+    let da = a2 - a1;
+    while (da > Math.PI) da -= 2 * Math.PI;
+    while (da < -Math.PI) da += 2 * Math.PI;
+    const n = Math.max(2, Math.ceil(Math.abs(da) / rad(4)));
+    for (let k = 0; k <= n; k++) {
+      const ang = a1 + (da * k) / n;
+      const q = toLL({ x: ctr.x + rr * Math.cos(ang), y: ctr.y + rr * Math.sin(ang) });
+      out.push({ ...B, lat: q.lat, lon: q.lon, tag: k === 0 ? B.tag : `${B.tag} turn` });
+    }
+  }
+  out.push(pts.at(-1));
+  return out;
+}
+
 /**
  * Builds the path. `flight` is the /api/bridge/flight response.
  * Each segment has a speed factor (share of cruise speed) used to spread the
@@ -68,12 +114,17 @@ export function buildRidePath(flight, opts = {}) {
     const hdg = bearingDeg(arrRwy.start, arrRwy.far);
     const tdKm = Math.min(0.15, arrRwy.lengthKm * 0.2);
     const stopKm = Math.min(tdKm + 0.45, arrRwy.lengthKm * 0.85);
-    push(destination(arrRwy.start, hdg + 180, opts.finalKm ?? 6), false, 0.65, 'final');
+    push(destination(arrRwy.start, hdg + 180, opts.finalKm ?? plan.finalKm ?? 6), false, 0.65, 'final');
     push(destination(arrRwy.start, hdg, tdKm), true, 0.3, 'rollout');
     push(destination(arrRwy.start, hdg, stopKm), true, 0, 'stopped');
   } else {
     push(arr, true, 0, 'landed');
   }
+
+  // Round every airborne corner into a constant-bank turn, so the heading changes smoothly.
+  const radiusKm = opts.turnRadiusKm ?? turnRadiusKm(plan.cruiseKt || 110, opts.bankDeg ?? 20);
+  const smooth = filletCorners(pts, radiusKm);
+  pts.length = 0; pts.push(...smooth);
 
   // Cumulative distance and "time units" (distance / speed factor of the segment).
   let cum = 0, units = 0;
@@ -88,6 +139,7 @@ export function buildRidePath(flight, opts = {}) {
   const path = {
     flightId: flight.id, from: plan.from, to: plan.to, points: pts, totalKm: cum, totalUnits: units,
     liftoffKm: pts[liftIdx]?.km ?? 0, touchdownKm: pts[tdIdx]?.km ?? cum,
+    finalKm: opts.finalKm ?? plan.finalKm ?? 6, circuit: !!plan.circuit,
     depElev, arrElev, topFt: plan.topFt ?? plan.cruiseFt, tocKm: plan.tocKm,
     depRunway: depRwy && depRwy.start.id, arrRunway: arrRwy && arrRwy.start.id,
   };
@@ -125,8 +177,8 @@ function pointAtKm(path, km) {
  */
 export function sampleAt(path, km) {
   const here = pointAtKm(path, km);
-  const ahead = pointAtKm(path, Math.min(path.totalKm, km + 0.25));
-  const behind = pointAtKm(path, Math.max(0, km - 0.25));
+  const ahead = pointAtKm(path, Math.min(path.totalKm, km + 0.06));
+  const behind = pointAtKm(path, Math.max(0, km - 0.06));
   const headingDeg = distanceKm(here, ahead) > 0.01 ? bearingDeg(here, ahead) : bearingDeg(behind, here);
   const onGround = km < path.liftoffKm || km >= path.touchdownKm - 1e-6;
   const sinceLift = km - path.liftoffKm, toTouch = path.touchdownKm - km;
@@ -145,7 +197,7 @@ export function sampleAt(path, km) {
   }
   const phase = km < path.liftoffKm ? (km <= 0 ? 'lined up' : 'takeoff roll')
     : km >= path.totalKm - 1e-6 ? 'stopped' : km >= path.touchdownKm ? 'rollout'
-    : toTouch < 7 ? 'final' : sinceLift < (path.tocKm || 5) ? 'climb' : 'cruise';
+    : toTouch < (path.finalKm ?? 6) + 0.6 ? 'final' : sinceLift < (path.tocKm || 5) ? 'climb' : 'cruise';
   return { lat: here.lat, lon: here.lon, altFt, aglFt, aglWeight, headingDeg, onGround, phase, km };
 }
 

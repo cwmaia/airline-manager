@@ -76,5 +76,19 @@ export class XPlaneClient {
     });
   }
 
+  // Runs a sim command once (like pressing a button), e.g. sim/autopilot/servos_on.
+  async command(name) {
+    if (!this.cmdIds) this.cmdIds = new Map();
+    if (!this.cmdIds.has(name)) {
+      const d = await this.rest(`/commands?filter[name]=${encodeURIComponent(name)}`);
+      if (!d?.[0]) throw new Error(`Command ${name} not found`);
+      this.cmdIds.set(name, d[0].id);
+    }
+    const r = await fetch(`${this.base}/api/v3/command/${this.cmdIds.get(name)}/activate`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ duration: 0 }),
+    });
+    if (!r.ok) throw new Error(`Command ${name} failed: ${r.status} ${await r.text()}`);
+  }
+
   close() { try { this.ws?.close(); } catch {} }
 }

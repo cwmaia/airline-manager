@@ -10,7 +10,7 @@ import { distanceKm, bearingDeg, interpolate } from './world/geo.js';
 import { JobBoard } from './world/jobs.js';
 import { InfluenceLedger } from './world/influence.js';
 import { buildOptions } from './pilots/planner.js';
-import { planFlight, positionOnPlan } from './flightplan/plan.js';
+import { planFlight, planCircuit, positionOnPlan } from './flightplan/plan.js';
 
 const pick = (arr, r = Math.random) => arr[Math.floor(r() * arr.length)];
 const shortId = () => randomUUID().slice(0, 8);
@@ -243,7 +243,11 @@ export class Game extends EventEmitter {
   async tick() {
     const now = this.now();
     this.#weekCheck(now);
-    for (const f of [...this.flights.values()]) if (f.arriveAt <= now) this.#land(f);
+    for (const f of [...this.flights.values()]) {
+      // A flight a simulator is flying lands when the sim says so, not on the clock.
+      if (this.#simActive(f, now) && !f.sim.landed) continue;
+      if (f.arriveAt <= now) this.#land(f);
+    }
     for (const p of this.pilots.values()) {
       if (p.state === 'resting' && p.restUntil <= now) { p.state = 'idle'; p.dutyHours = 0; this.#save('pilots', p); }
       if (p.state === 'idle' && p.aircraftId && p.nextCheck <= now && !this.pending.has(p.id)) this.#plan(p);
@@ -297,7 +301,8 @@ export class Game extends EventEmitter {
 
   // Player action: send an idle pilot on an empty positioning flight to any airport in range.
   // Handy for short sightseeing hops to ride along with in the sim.
-  dispatch(pilotId, to) {
+  // Dispatching to the airport the pilot is at flies a traffic circuit (optionally on `runway`).
+  dispatch(pilotId, to, runway) {
     const pilot = this.#mine(this.pilots, pilotId, 'Pilot');
     if (pilot.state !== 'idle') throw new GameError(`${pilot.name} is ${pilot.state}`);
     const ac = pilot.aircraftId && this.aircraft.get(pilot.aircraftId);
@@ -305,14 +310,34 @@ export class Game extends EventEmitter {
     const type = AIRCRAFT_TYPES[ac.type];
     const dest = this.airports.get(String(to || '').toUpperCase());
     if (!dest) throw new GameError(`Unknown airport ${to}`);
-    if (dest.code === pilot.location) throw new GameError('Already there');
-    const km = distanceKm(this.airports.get(pilot.location), dest);
+    const circuit = dest.code === pilot.location;
+    if (circuit && type.kind === 'helicopter') throw new GameError('Helicopters fly circuits later; pick another airport');
+    const km = circuit ? 12 : distanceKm(this.airports.get(pilot.location), dest);
     if (km > type.rangeKm) throw new GameError(`${dest.code} is out of range for the ${type.name}`);
     if (type.minRunwayM && (dest.rwyM || 0) < type.minRunwayM) throw new GameError(`${dest.code} has no runway long enough for the ${type.name}`);
     const hours = km / type.cruiseKmh + type.turnaroundMin / 60;
     const cost = Math.round(km * type.costPerKm + hours * RANKS[pilot.rankId].wage * (pilot.wageMult || 1));
-    const opt = { to: dest.code, km: Math.round(km), jobIds: [], pax: 0, kg: 0, revenue: 0, cost, ferry: true };
+    const opt = { to: dest.code, km: Math.round(km), jobIds: [], pax: 0, kg: 0, revenue: 0, cost, ferry: true, circuit, runway: runway ? String(runway).toUpperCase() : null };
     return this.#launch(pilot, ac, opt, { provider: 'player', radio: null });
+  }
+
+  // A sim bridge is flying this flight for real (autopilot ride-along): the sim's position
+  // replaces the planned one, and the flight stays in the air until the sim reports the landing.
+  // If the bridge goes quiet for 3 real minutes the flight falls back to the clock.
+  #simActive(f, now = this.now()) {
+    return !!f.sim && now - f.sim.at < 3 * 60_000 * this.clock.scale;
+  }
+  simPosition(flightId, p = {}) {
+    const f = this.flights.get(flightId);
+    if (!f) throw new GameError('Flight not found (it may have landed)', 404);
+    const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
+    const lat = num(p.lat, NaN), lon = num(p.lon, NaN);
+    if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) throw new GameError('lat/lon required');
+    f.sim = {
+      ...(f.sim || {}), at: this.now(), lat, lon, altFt: Math.round(num(p.altFt)), headingDeg: Math.round(num(p.headingDeg)),
+      groundSpeedKt: Math.round(num(p.groundSpeedKt)), phase: String(p.phase || 'cruise').slice(0, 20), progress: Math.min(1, Math.max(0, num(p.progress))),
+    };
+    return { ok: true, flightId: f.id, arriveAt: f.arriveAt };
   }
 
   // A sim bridge rode along with an AI flight and saw it land. No pay changes hands
@@ -327,6 +352,10 @@ export class Game extends EventEmitter {
       at: this.now(), landingRateFpm: Number.isFinite(rate) ? Math.round(rate) : null,
       sim: String(sim.name || 'sim').slice(0, 40), aircraft: String(sim.aircraft || '').slice(0, 12),
     };
+    if (f.sim) { // the sim flew it: taxi in from now
+      f.sim.landed = true;
+      f.arriveAt = this.now() + (AIRCRAFT_TYPES[f.type].turnaroundMin * T.MIN) / 2;
+    }
     this.#save('flights', f);
     const pilot = this.pilots.get(f.pilotId), airline = this.airlines.get(f.airlineId);
     const how = f.rideAlong.landingRateFpm === null ? '' : ` at ${Math.abs(f.rideAlong.landingRateFpm)} fpm`;
@@ -340,7 +369,9 @@ export class Game extends EventEmitter {
     const jobs = opt.jobIds.map(id => this.jobs.jobs.get(id));
     opt.jobIds.forEach(id => this.jobs.remove(id));
     opt.jobIds.forEach(id => this.store?.del('jobs', id));
-    const plan = planFlight({ from: this.airports.get(pilot.location), to: this.airports.get(opt.to), type, navaids: this.navaids });
+    const plan = opt.circuit
+      ? planCircuit({ airport: this.airports.get(pilot.location), type, runwayId: opt.runway || null })
+      : planFlight({ from: this.airports.get(pilot.location), to: this.airports.get(opt.to), type, navaids: this.navaids });
     const durMs = plan.eteMin * T.MIN + type.turnaroundMin * T.MIN;
     const f = {
       id: `fl_${shortId()}`, airlineId: pilot.airlineId, pilotId: pilot.id, aircraftId: ac.id, type: ac.type,
@@ -455,6 +486,10 @@ export class Game extends EventEmitter {
 
   // ---------- views ----------
   flightPosition(f, now = this.now()) {
+    if (this.#simActive(f, now) && !f.sim.landed) {
+      const s = f.sim;
+      return { lat: s.lat, lon: s.lon, altFt: s.altFt, headingDeg: s.headingDeg, groundSpeedKt: s.groundSpeedKt, phase: s.phase, progress: s.progress, live: true };
+    }
     const from = this.airports.get(f.from), to = this.airports.get(f.to);
     const type = AIRCRAFT_TYPES[f.type];
     const turnMs = type.turnaroundMin * T.MIN;

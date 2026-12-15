@@ -56,6 +56,8 @@ export function bridgeRoutes(game, airports) {
     },
     // Ride-along reports (the sim watched an AI flight land) are logged now.
     // Human-flown jobs (assisted, manual) arrive in step 4; their shape is fixed in docs/bridge.md.
+    // Live position from a sim that is flying the flight for real (autopilot ride-along).
+    'POST /api/bridge/position': b => game.simPosition(b?.flightId, b),
     'POST /api/bridge/report': b => {
       if (b?.mode !== 'ride-along') throw new GameError('Human flight reports arrive in step 4 (see docs/bridge.md)', 501);
       return game.rideAlongReport(b);

@@ -147,3 +147,56 @@ export function positionOnPlan(plan, f) {
   const altFt = altitudeAt({ cumKm: d, routeKm: plan.routeKm, tocKm: plan.tocKm, todKm: plan.todKm, topFt: plan.topFt, depElev: wps[0].elev, arrElev: wps.at(-1).elev });
   return { ...p, altFt, headingDeg: bearingDeg(p, b), phase: d < plan.tocKm ? 'climb' : d > plan.routeKm - plan.todKm ? 'descent' : 'cruise' };
 }
+
+// Point `km` from `p` on bearing `brg` (degrees true).
+function offset(p, brg, km) {
+  const R = 6371, d = km / R, b = (brg * Math.PI) / 180, la = (p.lat * Math.PI) / 180, lo = (p.lon * Math.PI) / 180;
+  const la2 = Math.asin(Math.sin(la) * Math.cos(d) + Math.cos(la) * Math.sin(d) * Math.cos(b));
+  const lo2 = lo + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la), Math.cos(d) - Math.sin(la) * Math.sin(la2));
+  return { lat: +((la2 * 180) / Math.PI).toFixed(6), lon: +((((lo2 * 180) / Math.PI + 540) % 360) - 180).toFixed(6) };
+}
+
+// A VFR traffic circuit: take off, fly the pattern at 1,000 ft above the field and land on
+// the same runway. Left-hand by default. For short local flights and ride-along tests.
+export function planCircuit({ airport, type, runwayId = null, rightHand = null }) {
+  const ends = [];
+  for (const r of airport.rwys || []) for (const e of r.ends) if (e.hdg !== undefined && !/^H/.test(e.id) && r.m >= (type.minRunwayM || 0)) ends.push({ ...e, lengthM: r.m, surface: r.surf });
+  const rwy = ends.find(e => e.id === runwayId) || ends.sort((a, b) => b.lengthM - a.lengthM)[0];
+  if (!rwy) throw new Error(`${airport.code} has no runway for a circuit`);
+  // Right-hand where the left side has higher ground would be better; for now LOWS 15 flies right-hand (Gaisberg is east).
+  if (rightHand === null) rightHand = airport.code === 'LOWS' && rwy.id === '15';
+  const hdg = rwy.hdg, side = rightHand ? 90 : -90, lenKm = rwy.lengthM / 1000, wideKm = 1.85; // about 1 nm out
+  const patternFt = Math.round((airport.elev + 1000) / 100) * 100;
+  const T = { lat: rwy.lat, lon: rwy.lon };
+  const along = (km, out = 0) => { const p = offset(T, hdg, km); return out ? offset(p, hdg + side, out) : p; };
+  const legs = [
+    { ident: 'XWIND', ...along(lenKm + 1.0) },
+    { ident: 'DNWND', ...along(lenKm + 1.0, wideKm) },
+    { ident: 'ABEAM', ...along(-1.5, wideKm) },
+    { ident: 'BASE', ...along(-2.5, wideKm) },
+  ];
+  const points = [
+    { kind: 'airport', ident: airport.code, name: airport.name, lat: airport.lat, lon: airport.lon, elev: airport.elev },
+    ...legs.map(l => ({ kind: 'latlon', ident: l.ident, lat: l.lat, lon: l.lon, altFt: patternFt })),
+    { kind: 'airport', ident: airport.code, name: airport.name, lat: airport.lat, lon: airport.lon, elev: airport.elev },
+  ];
+  let cum = 0;
+  points.forEach((p, i) => {
+    if (i) { const leg = distanceKm(points[i - 1], p); cum += leg; p.legKm = +leg.toFixed(1); p.courseDeg = Math.round(bearingDeg(points[i - 1], p)); }
+    p.cumKm = +cum.toFixed(1);
+  });
+  const climbKmh = type.cruiseKmh * 0.8;
+  const tocKm = +((((patternFt - airport.elev) / type.climbFpm) / 60) * climbKmh).toFixed(1);
+  const airMin = (cum / type.cruiseKmh) * 60 + 2;
+  return {
+    version: 1, rules: 'VFR', aircraftType: type.id, icaoHint: type.icaoHint, circuit: true,
+    from: airport.code, to: airport.code, depRunway: rwy, arrRunway: rwy,
+    directKm: 0, routeKm: +cum.toFixed(1), routeNm: +(cum / KM_PER_NM).toFixed(1),
+    cruiseFt: patternFt, topFt: patternFt, tocKm, todKm: tocKm, finalKm: 2.5,
+    cruiseKt: Math.round(type.cruiseKmh / KM_PER_NM), eteMin: Math.round(airMin),
+    fuel: { tripKg: Math.round((airMin / 60) * type.fuelKgH), reserveKg: Math.round(0.75 * type.fuelKgH), blockKg: Math.round((airMin / 60 + 0.75) * type.fuelKgH) },
+    route: `${airport.code}/${rwy.id} ${rightHand ? 'right' : 'left'}-hand circuit at ${patternFt.toLocaleString('en-US')} ft ${airport.code}/${rwy.id}`,
+    waypoints: points,
+    notes: [`Traffic circuit on runway ${rwy.id}, ${rightHand ? 'right' : 'left'}-hand, pattern altitude ${patternFt} ft.`],
+  };
+}

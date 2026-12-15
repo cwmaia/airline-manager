@@ -20,7 +20,7 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) =>
 const SERVER = (args.server || 'http://localhost:8080').replace(/\/$/, '');
 const XP = args.xplane || 'http://127.0.0.1:8086';
 const XP_DIR = args['xplane-dir'] || 'C:/X-Plane 12';
-const HZ = Number(args.hz || 30);
+const HZ = Number(args.hz || 60);
 const FT = 0.3048;
 
 const api = async (path, init) => {
@@ -31,7 +31,7 @@ const api = async (path, init) => {
 };
 
 const P = 'sim/flightmodel/position/';
-const READ = [`${P}latitude`, `${P}longitude`, `${P}elevation`, `${P}local_x`, `${P}local_y`, `${P}local_z`, `${P}y_agl`, 'sim/time/paused'];
+const READ = [`${P}latitude`, `${P}longitude`, `${P}elevation`, `${P}local_x`, `${P}local_y`, `${P}local_z`, `${P}y_agl`, `${P}lat_ref`, `${P}lon_ref`, 'sim/time/paused'];
 const WRITE = [`${P}local_x`, `${P}local_y`, `${P}local_z`, `${P}psi`, `${P}theta`, `${P}phi`, `${P}q`, `${P}local_vx`, `${P}local_vy`, `${P}local_vz`, 'sim/operation/override/override_planepath'];
 
 // Metres per degree at latitude `lat` (WGS84).
@@ -98,8 +98,14 @@ async function main() {
   console.log(`Aircraft ${icao || '?'}, resting height ${groundAgl.toFixed(2)} m. Taking over (override_planepath).`);
 
   const history = []; // [realMs, elevation m] from the sim, for the landing rate
+  // X-Plane moves its local origin (lat_ref/lon_ref) when it loads new scenery, and pauses while it
+  // loads. Local coordinates read before the move are then wrong, so writes wait for a fresh sample.
+  let refKey = `${v(`${P}lat_ref`)},${v(`${P}lon_ref`)}`, holdUntilUpdate = false, skipped = 0;
   xp.listeners.add(e => {
     if (!e.update) return;
+    const k = `${v(`${P}lat_ref`)},${v(`${P}lon_ref`)}`;
+    if (k !== refKey) { refKey = k; holdUntilUpdate = true; console.log('X-Plane moved its scenery origin; re-syncing position.'); }
+    else holdUntilUpdate = false;
     history.push([Date.now(), v(`${P}elevation`), v(`${P}y_agl`)]);
     while (history.length > 60) history.shift();
   });
@@ -114,10 +120,12 @@ async function main() {
   process.on('SIGINT', () => { console.log('\nStopping, handing the aircraft back.'); finish(0); });
 
   xp.set([['sim/operation/override/override_planepath', 1, 0]]);
+  const startedAt = Date.now();
 
   const gameNow = (dtMs = 0) => flight.gameTime + (Date.now() + dtMs - syncedAt) * flight.timeScale;
   const at = dtMs => sampleAt(path, kmAt(path, progressAt(flight, gameNow(dtMs))));
 
+  const att = { bank: 0, pitch: 0 };
   let wasAirborne = false, reported = false, landedAt = 0, lastLog = 0;
 
   // Keep the game clock in sync and notice when the flight has finished taxiing in.
@@ -150,9 +158,10 @@ async function main() {
 
   setInterval(() => {
     if (done) return;
+    if (v('sim/time/paused') || holdUntilUpdate) return; // paused or loading scenery: write nothing
     const lat = v(`${P}latitude`), lon = v(`${P}longitude`), elev = v(`${P}elevation`);
     const x = v(`${P}local_x`), y = v(`${P}local_y`), z = v(`${P}local_z`), agl = v(`${P}y_agl`);
-    const s = at(0), s2 = at(500), s3 = at(1000);
+    const s = at(0), s2 = at(500), s0 = at(-500), s3 = at(500);
     const mLat = mPerDegLat(lat), mLon = mPerDegLon(lat);
 
     // Position: correct the current local x/z by the lat/lon error (east = +x, north = -z).
@@ -161,14 +170,28 @@ async function main() {
     const yAgl = y + (s.aglFt * FT + groundAgl - agl);
     let ty = s.aglWeight * yAgl + (1 - s.aglWeight) * yMsl;
     if (!s.onGround && s.aglWeight < 1) ty = Math.max(ty, y + (150 - agl)); // never closer than ~500 ft to terrain en route
+    // A correction far bigger than one tick of travel means the sample is out of step with the sim
+    // (or the sim jumped): skip it rather than throw the aircraft somewhere. Allowed in the first seconds,
+    // when the aircraft is moved to the departure runway.
+    const jump = Math.hypot(tx - x, tz - z), climb = Math.abs(ty - y);
+    if (Date.now() - startedAt > 4000 && (jump > 1500 || climb > 400)) {
+      if (++skipped % 30 === 1) console.log(`Skipping a ${Math.round(jump)} m / ${Math.round(climb)} m correction (sim out of step)`);
+      return;
+    }
 
     // Velocity over the next half second (scaled game speed), heading rate for the bank angle.
     const ve = (s2.lon - s.lon) * mLon / 0.5, vn = (s2.lat - s.lat) * mLat / 0.5;
     const vu = (s.onGround ? 0 : ((s2.altFt - s.altFt) * FT) / 0.5);
     const gs = Math.hypot(ve, vn);
-    const dpsi = (((s3.headingDeg - s.headingDeg + 540) % 360) - 180) / 1;
-    const bank = s.onGround ? 0 : Math.max(-25, Math.min(25, (Math.atan((gs * dpsi * Math.PI / 180) / 9.81) * 180) / Math.PI));
-    const pitch = s.onGround ? 0 : (Math.atan2(vu, Math.max(gs, 1)) * 180) / Math.PI + 2.5;
+    // Heading rate over a one-second window centred on now gives the bank a coordinated turn needs.
+    const dpsi = ((((s3.headingDeg - s0.headingDeg) + 540) % 360) - 180) / 1.0;
+    const bankTarget = s.onGround ? 0 : Math.max(-25, Math.min(25, (Math.atan((gs * dpsi * Math.PI / 180) / 9.81) * 180) / Math.PI));
+    const pitchTarget = s.onGround ? 0 : (Math.atan2(vu, Math.max(gs, 1)) * 180) / Math.PI + 2.5;
+    // Ease bank and pitch toward their targets (time constant ~0.6 s) so the attitude never snaps.
+    const k = 1 - Math.exp(-(1 / HZ) / 0.6);
+    att.bank += (bankTarget - att.bank) * k;
+    att.pitch += (pitchTarget - att.pitch) * k;
+    const bank = att.bank, pitch = att.pitch;
     const psi = s.headingDeg;
 
     xp.set([

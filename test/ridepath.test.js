@@ -52,3 +52,26 @@ test('helicopters go airport to airport without runways', () => {
   assert.equal(p.depRunway, null);
   assert.equal(sampleAt(p, kmAt(p, 1)).phase, 'stopped');
 });
+
+test('turns are rounded: heading changes gradually in the air', () => {
+  const p = buildRidePath(flightFor('LOWS', 'EDPC'));
+  let prev = null, worst = 0;
+  for (let km = p.liftoffKm + 0.1; km < p.touchdownKm - 0.1; km += 0.05) {
+    const s = sampleAt(p, km);
+    if (prev !== null) worst = Math.max(worst, Math.abs(((s.headingDeg - prev + 540) % 360) - 180));
+    prev = s.headingDeg;
+  }
+  assert.ok(worst < 6, `largest heading step per 50 m was ${worst.toFixed(1)} deg`);
+});
+
+test('a circuit takes off and lands on the same runway', async () => {
+  const { planCircuit } = await import('../src/flightplan/plan.js');
+  const a = airports.get('LOWS');
+  const plan = planCircuit({ airport: a, type: AIRCRAFT_TYPES.skylark, runwayId: '33' });
+  assert.equal(plan.depRunway.id, '33');
+  assert.equal(plan.topFt, 2400);
+  const p = buildRidePath({ id: 'c', plan, fromAirport: a, toAirport: a });
+  const end = sampleAt(p, kmAt(p, 1));
+  assert.ok(Math.abs(end.headingDeg - 337) < 5);
+  assert.ok(Math.max(...Array.from({ length: 50 }, (_, i) => sampleAt(p, (p.totalKm * i) / 50).altFt)) <= 2400);
+});
