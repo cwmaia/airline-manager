@@ -78,3 +78,16 @@ test('autopilot modes are pressed only when off', async () => {
   assert.deepEqual(x.commands, ['sim/autopilot/NAV']);
   await assert.rejects(() => new Systems(x, profileFor('Cessna_172SP.acf'), quiet).engage('vnav'));
 });
+
+test('the G1000 plan load presses the manual\'s keys and finds the plan in the catalog', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { catalogIndex, loadKeys } = await import('../src/bridge/xplane/g1000.js');
+  const dir = mkdtempSync(join(tmpdir(), 'xp-'));
+  mkdirSync(join(dir, 'Output', 'FMS plans'), { recursive: true });
+  for (const f of ['LOWSLOWS.fms', 'SBSGSBJP.fms', 'KLAXKSFO.fms', 'notes.txt']) writeFileSync(join(dir, 'Output', 'FMS plans', f), '');
+  assert.equal(catalogIndex(dir, 'SBSGSBJP.fms').index, 2);
+  assert.throws(() => catalogIndex(dir, 'XXXXYYYY.fms'));
+  assert.deepEqual(loadKeys(2).map(k => k.split('_').slice(1).join('_')), ['fpl', 'fms_inner_up', 'cursor', 'fms_outer_up', 'fms_outer_up', 'ent']);
+});

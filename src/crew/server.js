@@ -10,6 +10,7 @@ import { fetchLatestOfp, ofpToPlan, briefing } from './simbrief.js';
 import { writeFms, loadFuelAndPayload } from './simload.js';
 import { XPlaneClient } from '../bridge/xplane/webapi.js';
 import { decodeBytes, profileFor } from '../bridge/xplane/aircraft.js';
+import { loadPlanIntoG1000 } from '../bridge/xplane/g1000.js';
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript' };
@@ -65,6 +66,16 @@ export function createCrewApp({ settingsPath = SETTINGS_PATH, fetchImpl = fetch 
         } finally { x.close(); }
       }
       return out;
+    },
+
+    'POST /api/crew/g1000/load': async () => {
+      if (!lastPlan) throw Object.assign(new Error('Fetch a SimBrief plan first'), { status: 409 });
+      const s = loadSettings(settingsPath);
+      const x = xplane(s);
+      const path = decodeBytes(await x.get('sim/aircraft/view/acf_relative_path'));
+      if (profileFor(path)?.avionics !== 'G1000') throw Object.assign(new Error('The loaded aircraft has no G1000'), { status: 409 });
+      writeFms(lastPlan, s.xplane.folder);
+      return loadPlanIntoG1000(x, s.xplane.folder, lastPlan);
     },
   };
 

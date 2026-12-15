@@ -67,6 +67,7 @@ $('#fetch').addEventListener('click', async () => {
     }));
     $('#plan').hidden = false;
     $('#send').disabled = false;
+    $('#g1000').disabled = false;
     say($('#pmsg'), plan.generatedAt ? `Plan made ${new Date(plan.generatedAt).toLocaleString()}.` : '', 'ok');
   } catch (e) { say($('#pmsg'), e.message, 'err'); }
 });
@@ -80,6 +81,14 @@ $('#send').addEventListener('click', async () => {
     else if (r.load) parts.push(`Fuel and payload not set: ${r.load.reason}.`);
     if (r.load?.note) parts.push(r.load.note + '.');
     say($('#pmsg'), parts.join(' '), r.load && !r.load.ok ? 'err' : 'ok');
+  } catch (e) { say($('#pmsg'), e.message, 'err'); }
+});
+
+$('#g1000').addEventListener('click', async () => {
+  say($('#pmsg'), 'Pressing the G1000 keys…');
+  try {
+    const r = await api('/api/crew/g1000/load', {});
+    say($('#pmsg'), r.looksLoaded ? `Loaded ${r.file}. The GPS shows ${r.gpsWaypoint}.` : `Pressed the keys for ${r.file} (catalog entry ${r.catalogPosition} of ${r.catalogSize}) but the GPS shows "${r.gpsWaypoint || 'nothing'}". Check the MFD.`, r.looksLoaded ? 'ok' : 'err');
   } catch (e) { say($('#pmsg'), e.message, 'err'); }
 });
 
