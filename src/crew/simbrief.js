@@ -23,6 +23,13 @@ export async function fetchLatestOfp({ username, pilotId }, fetchImpl = fetch) {
   return j;
 }
 
+// v2 sends an ISO time; older layouts sent Unix seconds.
+function generatedAt(v) {
+  if (!v) return null;
+  const d = /^\d+$/.test(String(v)) ? new Date(Number(v) * 1000) : new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 const KIND = { apt: 'airport', vor: 'vor', ndb: 'ndb', wpt: 'fix' };
 
 // OFP JSON → our plan shape (the one toFms writes) plus the numbers the crew uses.
@@ -31,7 +38,7 @@ export function ofpToPlan(ofp) {
   const units = ofp.params?.units === 'kgs' ? 'kgs' : 'lbs';
   const kg = v => (v === null ? null : Math.round(units === 'kgs' ? v : v * LB_TO_KG));
   const cruiseFt = num(ofp.general?.initial_altitude);
-  const fixes = asList(ofp.navlog?.fix).filter(f => !['TOC', 'TOD'].includes(f.ident) && f.type !== 'apt');
+  const fixes = asList(Array.isArray(ofp.navlog) ? ofp.navlog : ofp.navlog?.fix).filter(f => !['TOC', 'TOD'].includes(f.ident) && f.type !== 'apt');
   const waypoints = [
     { kind: 'airport', ident: o.icao_code, lat: num(o.pos_lat), lon: num(o.pos_long), elev: num(o.elevation) ?? 0 },
     ...fixes.map(f => ({
@@ -57,7 +64,7 @@ export function ofpToPlan(ofp) {
     callsign: ofp.atc?.callsign ?? null,
     fuelKg: { ramp: kg(num(ofp.fuel?.plan_ramp)), takeoff: kg(num(ofp.fuel?.plan_takeoff)), landing: kg(num(ofp.fuel?.plan_landing)) },
     payloadKg: kg(num(ofp.weights?.payload)),
-    generatedAt: num(ofp.params?.time_generated) ? new Date(num(ofp.params.time_generated) * 1000).toISOString() : null,
+    generatedAt: generatedAt(ofp.params?.time_generated),
     source: 'simbrief',
   };
 }

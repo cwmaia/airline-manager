@@ -53,6 +53,14 @@ test('a SimBrief OFP becomes a plan with fuel and payload in kg', () => {
   assert.match(briefing(plan), /AFK12: LOWS runway 15 to LOWL runway 26, cruise 6500 ft, fuel 91 kg/);
 });
 
+test('json=v2 sends the navlog as a plain list and an ISO time', () => {
+  const v2 = { ...OFP, params: { units: 'kgs', time_generated: '2026-12-15T01:43:40Z' }, navlog: OFP.navlog.fix };
+  const plan = ofpToPlan(v2);
+  assert.deepEqual(plan.waypoints.map(w => w.ident), ['LOWS', 'SBG', 'LOWL']);
+  assert.equal(plan.generatedAt, '2026-12-15T01:43:40.000Z');
+  assert.equal(plan.fuelKg.ramp, 200);
+});
+
 test('the .fms written from a SimBrief plan reads back', () => {
   const dir = tmp();
   const file = writeFms(ofpToPlan(OFP), dir);
