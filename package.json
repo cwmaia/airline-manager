@@ -9,7 +9,8 @@
     "start": "node --no-warnings=ExperimentalWarning src/server.js",
     "dev": "TIME_SCALE=60 node --no-warnings=ExperimentalWarning src/server.js",
     "test": "node --no-warnings=ExperimentalWarning --test test/*.test.js",
-    "import-airports": "node scripts/import-airports.mjs"
+    "import-airports": "node scripts/import-airports.mjs",
+    "crew": "node --no-warnings=ExperimentalWarning scripts/crew.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0"

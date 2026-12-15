@@ -93,3 +93,7 @@ Speed follows the game clock, so at `TIME_SCALE=2` the C172 flies at twice its s
 `src/bridge/xplane/aircraft.js` holds one profile per aircraft type: speeds, flap detents, the panel switches (dataref and index), the autopilot buttons it has, and its checklists. `src/bridge/xplane/systems.js` uses a profile to read the panel and change it one switch at a time: `runChecklist('before takeoff')` skips items already set and calls out the rest, `setFlaps('20')` refuses above the flap limit speed, and `engage('nav')` presses an autopilot mode only when it is off (the buttons toggle).
 
 `node scripts/xplane-panel.mjs` prints the loaded aircraft's panel; add `--checklist "before start"` to run one. Profiles so far: Cessna 172 SP and 172 SP G1000.
+
+### Crew room (settings and SimBrief)
+
+`npm run crew` starts the crew room on http://localhost:8090 (127.0.0.1 only). Settings (SimBrief username or pilot ID, career service, X-Plane folder and web API, aircraft) are saved in `~/.afk-crew/settings.json` (override with `CREW_SETTINGS`); no passwords are stored. "Fetch latest SimBrief plan" downloads the OFP as JSON, and "Send to X-Plane" writes `Output/FMS plans/<FROM><TO>.fms` and sets fuel and payload, only while the aircraft is parked.

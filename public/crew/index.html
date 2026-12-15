@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crew room</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;600;700&family=Press+Start+2P&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/hub.css">
+<style>
+  .hero.small{padding:22px 16px}
+  .hero.small .t{position:static;padding:0}
+  .status{display:flex;flex-wrap:wrap;gap:10px}
+  .pill{border:3px solid var(--line);padding:2px 10px;font-weight:600;background:var(--bg)}
+  .pill.ok{background:var(--ok);color:#fff}.pill.bad{background:var(--bad);color:#fff}
+  .note{color:var(--mute);font-size:15px;margin:6px 0 0}
+  .msg{min-height:1.5em;font-weight:600}.msg.err{color:var(--bad)}.msg.ok{color:var(--ok)}
+  .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+  ol.route{margin:8px 0 0;padding-left:22px;columns:3 180px;font-size:15px}
+  @media(max-width:600px){ol.route{columns:1}}
+</style>
+</head>
+<body>
+<header class="hero small">
+  <div class="t">
+    <h1>Crew room</h1>
+    <p>Captain Carlos and his copilot. Your accounts, today's plan, and the sim.</p>
+  </div>
+</header>
+<main>
+  <section aria-labelledby="st">
+    <div class="head"><h2 id="st">Status</h2><button class="g s" id="refresh">Check again</button></div>
+    <div class="status" id="status"><span class="pill">Checking…</span></div>
+  </section>
+
+  <section aria-labelledby="acc">
+    <div class="head"><h2 id="acc">Accounts and settings</h2></div>
+    <p class="note">Saved only on this PC, in <code id="where">your home folder</code>. No passwords are asked for or stored.</p>
+    <form id="settings">
+      <h3 style="margin-top:14px">SimBrief</h3>
+      <div class="grid2">
+        <label>Username (your Navigraph alias)<input name="simbrief.username" autocomplete="off" maxlength="40"></label>
+        <label>or Pilot ID (digits, on SimBrief's Account page)<input name="simbrief.pilotId" inputmode="numeric" pattern="\d{1,7}" maxlength="7"></label>
+      </div>
+      <h3 style="margin-top:14px">Career service</h3>
+      <div class="grid2">
+        <label>Service<select name="career.service">
+          <option value="fscharter">FSCharter</option><option value="onair">OnAir</option><option value="none">None yet</option>
+        </select></label>
+        <label>Your username there (for our logs only)<input name="career.username" autocomplete="off" maxlength="60"></label>
+      </div>
+      <p class="note">You sign in to FSCharter inside its X-Plane plugin, and to OnAir in its own app. The crew room never sees those passwords.</p>
+      <h3 style="margin-top:14px">X-Plane</h3>
+      <div class="grid2">
+        <label>X-Plane folder<input name="xplane.folder"></label>
+        <label>Web API host<input name="xplane.host"></label>
+        <label>Web API port<input name="xplane.port" type="number" min="1" max="65535"></label>
+        <label>Aircraft<select name="aircraft">
+          <option value="c172-g1000">Cessna 172 SP, G1000</option><option value="c172">Cessna 172 SP, classic gauges</option>
+        </select></label>
+      </div>
+      <div class="actions"><button class="p" type="submit">Save settings</button></div>
+      <p class="msg" id="smsg" role="status"></p>
+    </form>
+  </section>
+
+  <section aria-labelledby="pl">
+    <div class="head"><h2 id="pl">Today's plan</h2></div>
+    <p class="note">Make the plan on simbrief.com first. The copilot fetches your latest one.</p>
+    <div class="actions">
+      <button id="fetch">Fetch latest SimBrief plan</button>
+      <button class="p" id="send" disabled>Send to X-Plane</button>
+    </div>
+    <p class="msg" id="pmsg" role="status"></p>
+    <div id="plan" hidden>
+      <p id="brief" style="font-size:19px;font-weight:600;margin:6px 0 0"></p>
+      <p class="note" id="routeText"></p>
+      <ol class="route" id="route"></ol>
+    </div>
+  </section>
+</main>
+<script src="/crew/crew.js"></script>
+</body>
+</html>
