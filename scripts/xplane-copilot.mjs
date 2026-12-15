@@ -104,8 +104,10 @@ async function main() {
   const set = obj => xp.set(Object.entries(obj).map(([k, val]) => [W[k], val]));
 
   const pos0 = { lat: v('lat'), lon: v('lon') };
-  if (!v('ground')) throw new Error('Start on the ground, on the departure runway.');
-  if (distanceKm(pos0, dep) > 0.5 || Math.abs(wrap(v('psi') - depCourse)) > 20) {
+  // Airborne at start = resuming a saved flight: take over on the autopilot where we are.
+  const resume = !v('ground');
+  if (resume && distanceKm(pos0, td) < 7) throw new Error('Too close to the runway to take over; please land this one by hand.');
+  if (!resume && (distanceKm(pos0, dep) > 0.5 || Math.abs(wrap(v('psi') - depCourse)) > 20)) {
     throw new Error(`Line up on runway ${dep.id} at ${plan.from} first (you are ${Math.round(distanceKm(pos0, dep) * 1000)} m from its threshold, heading ${Math.round(v('psi'))} true).`);
   }
   if (!(v('rpm') > 300)) throw new Error('Start the engine first, then run me again.');
@@ -119,7 +121,8 @@ async function main() {
   process.on('SIGINT', () => { say('Your controls. Yoke released, autopilot left as it is.'); finish(0); });
 
   // ---- Before takeoff.
-  const restAgl = v('agl') > 0.3 && v('agl') < 4 ? v('agl') : 1.2;
+  const restAgl = !resume && v('agl') > 0.3 && v('agl') < 4 ? v('agl') : 1.0;
+  if (!resume) {
   await sys.disconnect();
   await sys.runChecklist('before takeoff');
   set({ hsi: 2 });
@@ -136,6 +139,7 @@ async function main() {
   set({ joy: 1, pitch: 0, roll: 0, yaw: 0, throttle: 0, lbrake: 0, rbrake: 0 });
   sys.setSwitch('parkingBrake', 0);
   say(`Runway ${dep.id}, full power. Airspeed alive.`);
+  }
 
   // ---- Flying.
   const pitchPid = pid(0.05, 0.02, 0.015), rollPid = pid(0.035, 0.005, 0.01), powerPid = pid(0.04, 0.01, 0, 0, 1);
@@ -175,6 +179,21 @@ async function main() {
   async function disconnectAutopilot(msg) {
     busy = true;
     try { set({ joy: 1 }); await sys.disconnect(); apOn = false; say(msg); } finally { busy = false; }
+  }
+
+  if (resume) {
+    // Pick the leg we are on: the first one we have not passed yet.
+    while (leg < legs.length - 1 && legGeometry(legs[leg - 1], legs[leg], pos0).along > legGeometry(legs[leg - 1], legs[leg], pos0).len - 0.5) leg++;
+    const alt0 = v('elev') / FT;
+    phase = pathFt(pos0) < cruiseFt - 50 ? 'approach' : alt0 < cruiseFt - 50 ? 'climb' : 'cruise';
+    set({ hsi: 2 });
+    sys.setDial('altitude', phase === 'approach' ? Math.round((arrElev + 400) / 100) * 100 : cruiseFt);
+    sys.setDial('heading', (v('mpsi') + 360) % 360);
+    say(`Resuming AFK at ${Math.round(alt0)} ft, ${(distanceKm(pos0, td) * 0.54).toFixed(1)} nm to go, next ${legs[leg] === faf ? 'final' : legs[leg].ident}. Phase: ${phase}.`);
+    powerPid.reset(0.75);
+    if (sys.apStatus('servos') > 0) { apOn = true; set({ joy: 0 }); await sys.engage('hdg'); await sys.engage('vs'); say('Autopilot already on, I have it: heading and vertical speed.'); }
+    else await engageAutopilot();
+    if (phase === 'cruise' && apOn) await sys.engage('alt');
   }
 
   const tick = setInterval(async () => {
