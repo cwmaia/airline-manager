@@ -10,6 +10,7 @@ import { distanceKm, bearingDeg, interpolate } from './world/geo.js';
 import { JobBoard } from './world/jobs.js';
 import { InfluenceLedger } from './world/influence.js';
 import { buildOptions } from './pilots/planner.js';
+import { planFlight, positionOnPlan } from './flightplan/plan.js';
 
 const pick = (arr, r = Math.random) => arr[Math.floor(r() * arr.length)];
 const shortId = () => randomUUID().slice(0, 8);
@@ -20,10 +21,11 @@ export class GameError extends Error {
 }
 
 export class Game extends EventEmitter {
-  constructor({ store, airports, decider, timeScale = 1, rng = Math.random }) {
+  constructor({ store, airports, navaids = null, decider, timeScale = 1, rng = Math.random }) {
     super();
     this.store = store;
     this.airports = airports;
+    this.navaids = navaids;
     this.decider = decider;
     this.rng = rng;
     this.airlines = new Map();
@@ -295,11 +297,12 @@ export class Game extends EventEmitter {
     const jobs = opt.jobIds.map(id => this.jobs.jobs.get(id));
     opt.jobIds.forEach(id => this.jobs.remove(id));
     opt.jobIds.forEach(id => this.store?.del('jobs', id));
-    const durMs = (opt.km / type.cruiseKmh) * T.HOUR + type.turnaroundMin * T.MIN;
+    const plan = planFlight({ from: this.airports.get(pilot.location), to: this.airports.get(opt.to), type, navaids: this.navaids });
+    const durMs = plan.eteMin * T.MIN + type.turnaroundMin * T.MIN;
     const f = {
       id: `fl_${shortId()}`, airlineId: pilot.airlineId, pilotId: pilot.id, aircraftId: ac.id, type: ac.type,
       from: pilot.location, to: opt.to, km: opt.km, departAt: now, arriveAt: now + durMs,
-      jobs, revenue: opt.revenue, cost: opt.cost, ferry: !!opt.ferry, provider: decision.provider, radio: decision.radio,
+      plan, jobs, revenue: opt.revenue, cost: opt.cost, ferry: !!opt.ferry, provider: decision.provider, radio: decision.radio,
     };
     this.flights.set(f.id, f);
     this.#save('flights', f);
@@ -309,7 +312,7 @@ export class Game extends EventEmitter {
     const airline = this.airlines.get(pilot.airlineId);
     if (airline.isPlayer) {
       const load = f.ferry ? 'empty' : `${opt.pax ? `${opt.pax} pax` : ''}${opt.pax && opt.kg ? ', ' : ''}${opt.kg ? `${opt.kg} kg` : ''}`;
-      this.log('depart', `${pilot.name} departs ${f.from} → ${f.to} (${f.km} km, ${load}, ~${Math.round(durMs / T.MIN)} min).`, { airlineId: airline.id, pilotId: pilot.id, flightId: f.id });
+      this.log('depart', `${pilot.name} departs ${f.from} → ${f.to} (${load}, ~${Math.round(durMs / T.MIN)} min). Route ${plan.route} at ${plan.rules === 'IFR' ? `FL${String(Math.round(plan.cruiseFt / 100)).padStart(3, '0')}` : `${plan.cruiseFt.toLocaleString('en-US')} ft`}.`, { airlineId: airline.id, pilotId: pilot.id, flightId: f.id });
       if (decision.radio) this.log('radio', decision.radio, { airlineId: airline.id, pilotId: pilot.id, who: pilot.name, provider: decision.provider });
     }
     return f;
@@ -415,6 +418,14 @@ export class Game extends EventEmitter {
     const airMs = Math.max(1, f.arriveAt - f.departAt - turnMs);
     const tAir = now - f.departAt - turnMs / 2; // half the turnaround is boarding, half is taxi-in
     const frac = Math.min(1, Math.max(0, tAir / airMs));
+    if (f.plan) {
+      if (tAir < 0 || frac >= 1) {
+        const ap = tAir < 0 ? from : to;
+        return { lat: ap.lat, lon: ap.lon, altFt: ap.elev, headingDeg: Math.round(f.plan.waypoints[1]?.courseDeg ?? 0), groundSpeedKt: 0, phase: tAir < 0 ? 'boarding' : 'taxi-in', progress: +frac.toFixed(3) };
+      }
+      const p = positionOnPlan(f.plan, frac);
+      return { lat: +p.lat.toFixed(5), lon: +p.lon.toFixed(5), altFt: Math.round(p.altFt), headingDeg: Math.round(p.headingDeg), groundSpeedKt: Math.round(type.cruiseKmh / 1.852), phase: p.phase, progress: +frac.toFixed(3) };
+    }
     const pos = interpolate(from, to, frac);
     let phase = 'boarding', altFt = from.elev;
     const climb = 0.12, descent = 0.85;
@@ -450,6 +461,7 @@ export class Game extends EventEmitter {
     const flights = [...this.flights.values()].map(f => ({
       id: f.id, airlineId: f.airlineId, mine: f.airlineId === me.id, pilotId: f.pilotId, type: f.type, from: f.from, to: f.to, km: f.km,
       departAt: f.departAt, arriveAt: f.arriveAt, revenue: f.airlineId === me.id ? f.revenue : undefined, pos: this.flightPosition(f, now),
+      path: f.plan ? f.plan.waypoints.map(w => [w.lat, w.lon]) : null, route: f.plan?.route,
     }));
     const contested = new Set([...this.influence.airports(), ...me.focusAirports, me.hub]);
     const airports = [...contested].map(c => this.airportView(c)).filter(Boolean)

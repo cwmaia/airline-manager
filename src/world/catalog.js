@@ -1,22 +1,34 @@
 // All tuning numbers live here. They are this game's own values.
 
+// fuelKgH: average burn. climbFpm/descentFpm: for the flight-plan profile.
+// minRunwayM: shortest runway it will use (helicopters need none).
 export const AIRCRAFT_TYPES = {
+  skylark: {
+    id: 'skylark', name: 'Skylark P4', kind: 'piston', simClass: 'single-piston', icaoHint: 'C172', rules: 'VFR',
+    cruiseKmh: 205, cruiseAltFt: 5500, rangeKm: 1000, seats: 3, cargoKg: 120,
+    price: 95_000, costPerKm: 1.6, turnaroundMin: 6, minRank: 0,
+    fuelKgH: 28, climbFpm: 600, descentFpm: 500, minRunwayM: 450,
+    blurb: 'Four-seat single piston (Cessna 172 class). The one to fly yourself in the sim.',
+  },
   wren: {
     id: 'wren', name: 'Wren R4', kind: 'helicopter', simClass: 'helicopter-light', icaoHint: 'EC35',
     cruiseKmh: 230, cruiseAltFt: 1500, rangeKm: 520, seats: 4, cargoKg: 350,
-    price: 140_000, costPerKm: 2.4, turnaroundMin: 8, minRank: 0,
+    price: 140_000, costPerKm: 2.4, turnaroundMin: 8, minRank: 0, rules: 'VFR',
+    fuelKgH: 120, climbFpm: 900, descentFpm: 700, minRunwayM: 0,
     blurb: 'Light helicopter. Short hops, lands anywhere, back in under an hour.',
   },
   kestrel: {
     id: 'kestrel', name: 'Kestrel T12', kind: 'turboprop', simClass: 'turboprop-twin', icaoHint: 'DHC6',
     cruiseKmh: 450, cruiseAltFt: 16000, rangeKm: 1800, seats: 12, cargoKg: 1500,
-    price: 450_000, costPerKm: 6, turnaroundMin: 15, minRank: 0,
+    price: 450_000, costPerKm: 6, turnaroundMin: 15, minRank: 0, rules: 'IFR',
+    fuelKgH: 300, climbFpm: 1500, descentFpm: 1500, minRunwayM: 800,
     blurb: 'Twin turboprop. Regional workhorse for islands and short strips.',
   },
   albatross: {
     id: 'albatross', name: 'Albatross J50', kind: 'jet', simClass: 'regional-jet', icaoHint: 'CRJ7',
     cruiseKmh: 780, cruiseAltFt: 33000, rangeKm: 3600, seats: 50, cargoKg: 5000,
-    price: 2_400_000, costPerKm: 30, turnaroundMin: 30, minRank: 2,
+    price: 2_400_000, costPerKm: 30, turnaroundMin: 30, minRank: 2, rules: 'IFR',
+    fuelKgH: 1500, climbFpm: 2200, descentFpm: 2000, minRunwayM: 1500,
     blurb: 'Regional jet. Needs a Captain. Big money, long legs.',
   },
 };

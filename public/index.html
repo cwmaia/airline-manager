@@ -85,6 +85,19 @@
     </div>
 
     <section>
+      <div class="head"><h2>Flight planner</h2><span class="note">Real routes from open airport and navaid data. Exports X-Plane .fms files.</span></div>
+      <form id="planForm" class="grid2">
+        <label>From<input id="planFrom" autocomplete="off" placeholder="ICAO or name" required></label>
+        <label>To<input id="planTo" autocomplete="off" placeholder="ICAO or name" required></label>
+        <label>Aircraft<select id="planType"></select></label>
+        <div class="acts" style="margin:0;align-self:end"><button class="p" type="submit">Plan route</button></div>
+      </form>
+      <ul id="planFromResults" class="picker"></ul><ul id="planToResults" class="picker"></ul>
+      <div class="acts"><label class="inline">Or import a plan from Little Navmap or X-Plane (.lnmpln, .fms)<input id="planFile" type="file" accept=".fms,.lnmpln,.txt,.xml" style="width:auto"></label></div>
+      <div id="planOut"></div>
+    </section>
+
+    <section>
       <div class="head"><h2>Crew room</h2><span class="note">Radio calls and the airline log</span></div>
       <ul class="log" id="log"></ul>
     </section>

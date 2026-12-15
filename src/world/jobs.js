@@ -2,6 +2,7 @@ import { ECONOMY, JOB_TAGS } from './catalog.js';
 import { T } from './clock.js';
 
 const MAX_JOB_KM = 3600;
+const SHORT_KM = 400, MIN_SHORT = 3;
 const bandWeight = km => (km < 150 ? 3 : km < 500 ? 2.6 : km < 1200 ? 1.5 : km < 2400 ? 0.8 : 0.4);
 
 export class JobBoard {
@@ -31,15 +32,19 @@ export class JobBoard {
   #cands(code) {
     if (!this.candidates.has(code)) {
       const from = this.airports.get(code);
-      const list = this.airports.within(from, MAX_JOB_KM, 15).map(c => ({ ...c, w: c.airport.size ** 1.6 * bandWeight(c.km) }));
+      const list = this.airports.within(from, MAX_JOB_KM, 15).map(c => ({ ...c, w: c.airport.size ** 2.2 * bandWeight(c.km) }));
       let acc = 0;
       for (const c of list) c.cum = acc += c.w;
       this.candidates.set(code, list);
     }
     return this.candidates.get(code);
   }
-  #pick(code) {
-    const list = this.#cands(code);
+  #pick(code, maxKm) {
+    let list = this.#cands(code);
+    if (maxKm) { // short-haul pick: re-weight just the nearby part of the list
+      let acc = 0;
+      list = list.filter(c => c.km <= maxKm).map(c => ({ ...c, cum: acc += c.w }));
+    }
     if (!list.length) return null;
     const r = this.rng() * list[list.length - 1].cum;
     let lo = 0, hi = list.length - 1;
@@ -47,9 +52,9 @@ export class JobBoard {
     return list[lo];
   }
 
-  generate(code, now) {
+  generate(code, now, maxKm) {
     const from = this.airports.get(code);
-    const dest = this.#pick(code);
+    const dest = this.#pick(code, maxKm);
     if (!dest) return null;
     const r = this.rng;
     const km = Math.round(dest.km);
@@ -82,6 +87,10 @@ export class JobBoard {
     const target = Math.round(ECONOMY.jobsPerAirport * (a ? Math.max(0.6, a.size / 2) : 1));
     let have = (this.byAirport.get(code) || new Set()).size;
     while (have < target) { if (!this.generate(code, now)) break; have++; }
+    // Every board keeps a few short hops, so small aircraft never get stranded.
+    const ids = () => [...(this.byAirport.get(code) || [])].map(id => this.jobs.get(id));
+    let short = ids().filter(j => j.km <= SHORT_KM).length;
+    for (let i = 0; short < MIN_SHORT && i < MIN_SHORT; i++) if (this.generate(code, now, SHORT_KM)) short++;
     return [...(this.byAirport.get(code) || [])].map(id => this.jobs.get(id));
   }
 

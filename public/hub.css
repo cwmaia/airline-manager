@@ -68,6 +68,8 @@ dialog::backdrop{background:rgba(13,23,51,.55)}
 .types{display:grid;gap:12px}
 .fleetrow{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 0;border-bottom:2px solid color-mix(in srgb,var(--line) 25%,transparent)}
 .fleetrow small{color:var(--mute);display:block}
+.plan-sum{display:flex;flex-wrap:wrap;gap:6px 22px;margin:12px 0}.plan-sum b{display:block;font-size:20px}.plan-sum span{color:var(--mute);font-size:13px}
+.route{font-family:"Press Start 2P",monospace;font-size:11px;line-height:1.8;word-break:break-word;background:var(--bg);border:2px solid var(--line);padding:8px}
 .swatch{display:inline-block;width:12px;height:12px;border:2px solid var(--line);vertical-align:middle;margin-right:4px}
 @media(prefers-reduced-motion:no-preference){.plane{animation:bob 3s steps(4) infinite}@keyframes bob{50%{transform:translateY(-6px)}}}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px}.stack td{border:0;padding:2px 0}}

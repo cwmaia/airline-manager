@@ -45,7 +45,7 @@ export function bridgeRoutes(game, airports) {
     'GET /api/bridge/flight': (_, q) => {
       const f = game.flights.get(q.get('id'));
       if (!f) throw new GameError('Flight not found (it may have landed)', 404);
-      return { id: f.id, from: f.from, to: f.to, type: f.type, ...game.flightPosition(f), fromAirport: airports.get(f.from), toAirport: airports.get(f.to) };
+      return { id: f.id, from: f.from, to: f.to, type: f.type, ...game.flightPosition(f), plan: f.plan || null, fromAirport: airports.get(f.from), toAirport: airports.get(f.to) };
     },
     // Human-flown jobs arrive in step 4. The shape is fixed now so bridges can be written against it.
     'POST /api/bridge/report': () => { throw new GameError('Human flight reports arrive in step 4 (see docs/bridge.md)', 501); },

@@ -103,6 +103,7 @@ function render() {
       <div class="row"><span>Hours</span>${p.hours.toFixed(1)} h${p.nextRank ? ` (${esc(p.nextRank.name)} at ${p.nextRank.hours})` : ''}</div>
       <div class="meter" title="Progress to next rank"><i style="width:${next}%"></i></div>
       <div class="row"><span>Flights</span>${p.stats.flights} · ${money(p.stats.revenue)} earned</div>
+      ${flight?.route ? `<div class="row"><span>Route</span><button class="g s" data-plan-flight="${flight.id}">${esc(flight.route.length > 34 ? flight.route.slice(0, 32) + '…' : flight.route)}</button></div>` : ''}
       ${p.lastRadio ? `<div class="radio">“${esc(p.lastRadio)}”</div>` : ''}
       <label>Focus<select data-focus>${Object.entries(S.focuses).map(([k, v]) => `<option value="${k}" ${k === p.focus ? 'selected' : ''} title="${esc(v)}">${k}: ${esc(v)}</option>`).join('')}</select></label>
       <label>Aircraft<select data-assign ${p.state === 'flying' || p.planning ? 'disabled' : ''}>
@@ -144,6 +145,7 @@ function render() {
       ${aiStatus.lastError && aiStatus.provider !== 'rules' ? `<p class="note bad">Last error: ${esc(aiStatus.lastError)}</p>` : ''}
       <p class="note">Rival airlines always use the rule-based brain. Any AI failure falls back to rules for that decision.</p>`;
   }
+  if (!$('#planType').options.length) $('#planType').innerHTML = S.aircraftTypes.map(t => `<option value="${t.id}">${esc(t.name)} (${esc(t.icaoHint)}, ${esc(t.rules)})</option>`).join('');
   renderLog();
   drawMap();
 }
@@ -209,13 +211,16 @@ function drawMap() {
   for (const f of S.flights) {
     const a = apByCode.get(f.from), b = apByCode.get(f.to);
     if (!a || !b) continue;
-    const [x1, y1] = proj(a[1], a[2]), [x2, y2] = proj(b[1], b[2]);
-    const fr = Math.min(1, Math.max(0, (t - f.departAt) / (f.arriveAt - f.departAt)));
-    const x = x1 + (x2 - x1) * fr, y = y1 + (y2 - y1) * fr;
+    const pts = (f.path || [[a[1], a[2]], [b[1], b[2]]]).map(([la, lo]) => proj(la, lo));
+    const [x, y] = proj(f.pos.lat, f.pos.lon);
     cx.globalAlpha = f.mine ? 0.8 : 0.35;
     cx.fillStyle = colors[f.airlineId];
-    const steps = Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 8);
-    for (let i = 0; i <= steps; i += 1) { const q = i / steps; if (q > fr) cx.fillRect(Math.round(x1 + (x2 - x1) * q), Math.round(y1 + (y2 - y1) * q), 2, 2); }
+    for (let k = 1; k < pts.length; k++) {
+      const [x1, y1] = pts[k - 1], [x2, y2] = pts[k];
+      const steps = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 8));
+      for (let i = 0; i <= steps; i++) cx.fillRect(Math.round(x1 + (x2 - x1) * i / steps), Math.round(y1 + (y2 - y1) * i / steps), 2, 2);
+      if (f.mine && k < pts.length - 1) { cx.fillRect(Math.round(x2) - 2, Math.round(y2) - 2, 4, 4); }
+    }
     cx.globalAlpha = 1;
     const s = f.mine ? 8 : 6;
     cx.fillStyle = '#0a1230'; cx.fillRect(Math.round(x - s / 2) - 1, Math.round(y - s / 2) - 1, s + 2, s + 2);
@@ -231,6 +236,51 @@ cv.addEventListener('click', e => {
   let best = null, bd = 14 ** 2;
   for (const a of allAirports) { const [x, y] = proj(a[1], a[2]); const d = (x - mx) ** 2 + (y - my) ** 2; if (d < bd || (d < bd * 1.5 && best && a[3] > best[3])) { bd = Math.min(bd, d); best = a; } }
   if (best) openAirport(best[0]);
+});
+
+// ---------- flight plans ----------
+const nm = km => Math.round(km / 1.852);
+const altLabel = (ft, rules) => (rules === 'IFR' && ft >= 18000 ? `FL${String(Math.round(ft / 100)).padStart(3, '0')}` : `${num(ft)} ft`);
+function planHtml(p, fmsUrl) {
+  const wps = p.waypoints;
+  const type = S?.aircraftTypes.find(t => t.id === p.aircraftType);
+  return `<div class="plan-sum">
+      <div><b>${esc(p.from)} → ${esc(p.to)}</b><span>${p.rules ? esc(p.rules) : 'Imported'}${type ? ` · ${esc(type.name)} (${esc(type.icaoHint)})` : ''}</span></div>
+      <div><b>${nm(p.routeKm)} nm</b><span>${num(p.routeKm)} km${p.directKm ? `, direct ${nm(p.directKm)} nm` : ''}</span></div>
+      ${p.cruiseFt ? `<div><b>${altLabel(p.cruiseFt, p.rules)}</b><span>cruise${p.topFt && p.topFt < p.cruiseFt ? `, short hop tops at ${num(p.topFt)} ft` : ''}</span></div>` : ''}
+      ${p.eteMin ? `<div><b>${Math.floor(p.eteMin / 60)}:${String(p.eteMin % 60).padStart(2, '0')}</b><span>en route at ${p.cruiseKt} kt</span></div>` : ''}
+      ${p.fuel ? `<div><b>${num(p.fuel.blockKg)} kg</b><span>block fuel (trip ${num(p.fuel.tripKg)}, reserve ${num(p.fuel.reserveKg)})</span></div>` : ''}
+      ${p.depRunway || p.arrRunway ? `<div><b>${esc(p.depRunway?.id || p.depRunway || '-')} / ${esc(p.arrRunway?.id || p.arrRunway || '-')}</b><span>departure / arrival runway</span></div>` : ''}
+    </div>
+    <div class="route">${esc(p.route)}</div>
+    <div class="scroll"><table style="margin-top:10px"><tr><th>Waypoint</th><th>Type</th><th class="num">Leg</th><th class="num">Course</th><th class="num">Altitude</th></tr>
+    ${wps.map((w, i) => `<tr><td><b>${esc(w.ident)}</b> ${w.name ? `<span class="note">${esc(w.name)}</span>` : ''}${w.freqKhz ? ` <span class="note">${w.kind === 'vor' ? (w.freqKhz / 1000).toFixed(2) : w.freqKhz}</span>` : ''}</td>
+      <td>${esc(w.kind.toUpperCase())}</td><td class="num">${i ? `${nm(w.legKm)} nm` : ''}</td><td class="num">${w.courseDeg !== undefined ? `${String(w.courseDeg).padStart(3, '0')}°T` : ''}</td>
+      <td class="num">${w.kind === 'airport' ? `${num(w.elev ?? w.altFt ?? 0)} ft elev` : w.altFt ? num(w.altFt) + ' ft' : ''}</td></tr>`).join('')}</table></div>
+    ${(p.notes || []).map(n => `<p class="note">${esc(n)}</p>`).join('')}
+    ${fmsUrl ? `<div class="acts"><a href="${fmsUrl}" download><button class="p" type="button">Download X-Plane .fms</button></a><span class="note">Put it in X-Plane 12/Output/FMS plans/</span></div>` : ''}`;
+}
+async function openFlightPlan(flightId) {
+  try {
+    const p = await api(`/api/flightplan?flight=${flightId}`);
+    openDialog(`<h2>Flight plan</h2>${planHtml(p, `/api/flightplan.fms?flight=${flightId}`)}`);
+  } catch (e) { toast(e.message); }
+}
+let planFromCode = null, planToCode = null;
+airportPicker($('#planFrom'), $('#planFromResults'), (code, label) => { planFromCode = code; $('#planFrom').value = label; $('#planFromResults').innerHTML = ''; });
+airportPicker($('#planTo'), $('#planToResults'), (code, label) => { planToCode = code; $('#planTo').value = label; $('#planToResults').innerHTML = ''; });
+const codeOf = (picked, input) => picked || input.value.trim().split(/\s/)[0].toUpperCase();
+$('#planForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const q = `from=${encodeURIComponent(codeOf(planFromCode, $('#planFrom')))}&to=${encodeURIComponent(codeOf(planToCode, $('#planTo')))}&type=${$('#planType').value}`;
+  try { $('#planOut').innerHTML = planHtml(await api(`/api/flightplan?${q}`), `/api/flightplan.fms?${q}`); }
+  catch (err) { $('#planOut').innerHTML = `<p class="bad">${esc(err.message)}</p>`; }
+});
+$('#planFile').addEventListener('change', async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try { $('#planOut').innerHTML = planHtml(await api('/api/flightplan/import', { text: await file.text() })); }
+  catch (err) { $('#planOut').innerHTML = `<p class="bad">${esc(err.message)}</p>`; }
 });
 
 // ---------- dialogs ----------
@@ -281,6 +331,7 @@ document.addEventListener('click', act(async e => {
   if (b.id === 'hireBtn') return openHire();
   if (b.id === 'buyBtn') return openBuy();
   if (b.dataset.airport) return openAirport(b.dataset.airport);
+  if (b.dataset.planFlight) return openFlightPlan(b.dataset.planFlight);
   if (b.dataset.hire) { await api('/api/hire', { candidateId: b.dataset.hire }); dlg.close(); }
   if (b.dataset.buy) { await api('/api/buy', { type: b.dataset.buy }); dlg.close(); }
   if (b.dataset.sell && confirmInline(b, 'Sell?')) await api('/api/sell', { aircraftId: b.dataset.sell });

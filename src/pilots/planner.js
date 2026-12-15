@@ -22,6 +22,7 @@ export function buildOptions({ pilot, aircraft, airline, jobs, airports }) {
   const byDest = new Map();
   for (const j of jobs) {
     if (j.km > type.rangeKm) continue;
+    if (type.minRunwayM && (airports.get(j.to)?.rwyM || 0) < type.minRunwayM) continue;
     if (!byDest.has(j.to)) byDest.set(j.to, []);
     byDest.get(j.to).push(j);
   }
@@ -52,6 +53,14 @@ export function buildOptions({ pilot, aircraft, airline, jobs, airports }) {
   for (const to of new Set(ferries)) {
     const km = distanceKm(here, airports.get(to));
     if (km <= type.rangeKm && !plans.some(p => p.to === to)) plans.push({ ...mk(to, km, { picked: [], pax: 0, kg: 0 }), ferry: true });
+  }
+
+  // Stranded (no paying work, hub out of range): reposition toward the hub.
+  if (!plans.some(p => p.revenue > 0) && !plans.some(p => p.ferry && p.to === airline.hub)) {
+    const step = airports.within(here, type.rangeKm, 30)
+      .filter(c => c.airport.size >= 2 && (!type.minRunwayM || c.airport.rwyM >= type.minRunwayM))
+      .sort((a, b) => distanceKm(a.airport, hub) - distanceKm(b.airport, hub))[0];
+    if (step && distanceKm(step.airport, hub) < distanceKm(here, hub)) plans.push({ ...mk(step.airport.code, step.km, { picked: [], pax: 0, kg: 0 }), ferry: true });
   }
 
   // Shortlist: a few of the best by different measures, so every focus has a fair pick.

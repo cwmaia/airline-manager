@@ -18,7 +18,11 @@ than real time (`timeScale`).
   Positions follow the great circle; poll about once a second and interpolate.
 
 `GET /api/bridge/flight?id=<flightId>`
-: one flight plus both airports, for ride-along.
+: one flight plus both airports and its full flight plan (`plan.waypoints` with
+  lat/lon/altitude, runways, cruise altitude, top of climb and descent), for ride-along.
+
+`GET /api/flightplan.fms?flight=<flightId>`
+: the same plan as an X-Plane 11/12 `.fms` file (v1100) to load into the sim's FMS.
 
 `GET /api/events`
 : server-sent events: departures, landings, radio calls, influence changes.
