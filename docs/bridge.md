@@ -87,3 +87,9 @@ matching local coordinates and moves local x/z (and y) by the remaining error, s
 need for X-Plane's world-to-local projection. Near the runways height follows the real ground
 (`y_agl`); en route it flies the planned MSL altitude but never closer than ~500 ft to terrain.
 Speed follows the game clock, so at `TIME_SCALE=2` the C172 flies at twice its speed.
+
+### Aircraft profiles and the systems layer
+
+`src/bridge/xplane/aircraft.js` holds one profile per aircraft type: speeds, flap detents, the panel switches (dataref and index), the autopilot buttons it has, and its checklists. `src/bridge/xplane/systems.js` uses a profile to read the panel and change it one switch at a time: `runChecklist('before takeoff')` skips items already set and calls out the rest, `setFlaps('20')` refuses above the flap limit speed, and `engage('nav')` presses an autopilot mode only when it is off (the buttons toggle).
+
+`node scripts/xplane-panel.mjs` prints the loaded aircraft's panel; add `--checklist "before start"` to run one. Profiles so far: Cessna 172 SP and 172 SP G1000.

@@ -1,0 +1,136 @@
+// The systems layer: the copilot's hands on the panel. It reads switch and
+// autopilot state from X-Plane and changes it the way a pilot would, one
+// switch or button at a time, using the aircraft profile (aircraft.js).
+import { AUTOPILOT_DIALS } from './aircraft.js';
+
+const FLAP_HANDLE = 'sim/cockpit2/controls/flap_ratio';
+const IAS = 'sim/cockpit2/gauges/indicators/airspeed_kts_pilot';
+
+export class Systems {
+  // client: an XPlaneClient (or anything with lookup, subscribe, set, command, values)
+  // opts.pause: ms between checklist items, so switches move one by one like a person's hand
+  constructor(client, profile, opts = {}) {
+    this.x = client;
+    this.p = profile;
+    this.pauseMs = opts.pauseMs ?? 400;
+    this.say = opts.say ?? (line => console.log(`  copilot: ${line}`));
+  }
+
+  datarefs() {
+    const sw = Object.values(this.p.switches).map(s => s.dataref);
+    const ap = Object.values(this.p.autopilot).map(a => a.status);
+    return [...new Set([...sw, ...ap, ...Object.values(AUTOPILOT_DIALS), FLAP_HANDLE, IAS])];
+  }
+
+  async attach() {
+    const names = this.datarefs();
+    await this.x.lookup(names);
+    await this.x.subscribe(names);
+  }
+
+  raw(name, index) {
+    const v = this.x.values.get(name);
+    return index === undefined || !Array.isArray(v) ? v : v[index];
+  }
+
+  // Current value of a panel item, e.g. switch('beacon') → 1
+  switch(item) {
+    const s = this.p.switches[item];
+    if (!s) throw new Error(`${this.p.name} has no ${item} switch`);
+    return this.raw(s.dataref, s.index);
+  }
+
+  setSwitch(item, value) {
+    const s = this.p.switches[item];
+    if (!s) throw new Error(`${this.p.name} has no ${item} switch`);
+    this.x.set([[s.dataref, value, s.index]]);
+  }
+
+  flapsLabel() {
+    const r = this.raw(FLAP_HANDLE);
+    if (r === undefined) return undefined;
+    let best = null;
+    for (const [label, ratio] of Object.entries(this.p.flaps)) {
+      if (best === null || Math.abs(ratio - r) < Math.abs(this.p.flaps[best] - r)) best = label;
+    }
+    return best;
+  }
+
+  // Refuses to extend flaps above their limit speed, as a copilot would.
+  setFlaps(label) {
+    const ratio = this.p.flaps[label];
+    if (ratio === undefined) throw new Error(`${this.p.name} has no flaps ${label}; it has ${Object.keys(this.p.flaps).join(', ')}`);
+    const vfe = this.p.speeds.vfe?.[label];
+    const ias = this.raw(IAS);
+    if (vfe && ias !== undefined && ias > vfe) return { ok: false, reason: `speed ${Math.round(ias)} kt is above flaps ${label} limit ${vfe} kt` };
+    this.x.set([[FLAP_HANDLE, ratio]]);
+    return { ok: true };
+  }
+
+  apStatus(mode) {
+    const a = this.p.autopilot[mode];
+    return a ? (this.raw(a.status) ?? 0) : undefined;
+  }
+
+  // Engage an autopilot mode (or the servos / flight director) only if it is
+  // not already armed or active, since the buttons toggle.
+  async engage(mode) {
+    const a = this.p.autopilot[mode];
+    if (!a) throw new Error(`${this.p.name} autopilot has no ${mode.toUpperCase()} mode`);
+    if (this.apStatus(mode) > 0) return false;
+    await this.x.command(a.command);
+    return true;
+  }
+
+  async disconnect() {
+    const a = this.p.autopilot.servos;
+    if (a?.off && this.apStatus('servos') > 0) await this.x.command(a.off);
+  }
+
+  setDial(dial, value) {
+    const name = AUTOPILOT_DIALS[dial];
+    if (!name) throw new Error(`no autopilot dial ${dial}`);
+    this.x.set([[name, value]]);
+  }
+
+  // One line per panel area, for a status report.
+  snapshot() {
+    const sw = {};
+    for (const k of Object.keys(this.p.switches)) sw[k] = this.switch(k);
+    const ap = {};
+    for (const k of Object.keys(this.p.autopilot)) ap[k] = this.apStatus(k);
+    const dials = {};
+    for (const [k, n] of Object.entries(AUTOPILOT_DIALS)) dials[k] = this.raw(n);
+    return { aircraft: this.p.name, flaps: this.flapsLabel(), ias: this.raw(IAS), switches: sw, autopilot: ap, dials };
+  }
+
+  // Runs a named checklist: skips items already in the right state, calls out
+  // each one, and pauses between switches. Returns what it did.
+  async runChecklist(name) {
+    const list = this.p.checklists[name];
+    if (!list) throw new Error(`${this.p.name} has no "${name}" checklist`);
+    this.say(`${name} checklist`);
+    const done = [];
+    for (const item of list) {
+      let changed = false;
+      if (item.set) {
+        for (const [k, v] of [item.set, ...(item.also ?? [])]) {
+          if (this.switch(k) !== v) { this.setSwitch(k, v); changed = true; }
+        }
+      } else if (item.flaps !== undefined) {
+        if (this.flapsLabel() !== item.flaps) {
+          const r = this.setFlaps(item.flaps);
+          if (!r.ok) { this.say(`${item.say}: unable, ${r.reason}`); done.push({ ...item, result: 'unable' }); continue; }
+          changed = true;
+        }
+      } else if (item.ap) {
+        changed = await this.engage(item.ap);
+      }
+      this.say(`${item.say}${changed ? '' : ', checked'}`);
+      done.push({ say: item.say, result: changed ? 'done' : 'checked' });
+      if (changed && this.pauseMs) await new Promise(r => setTimeout(r, this.pauseMs));
+    }
+    this.say(`${name} checklist complete`);
+    return done;
+  }
+}
