@@ -291,8 +291,12 @@ export class TaxiPilot {
     const rate = v * k / DEG;
     // What the nosewheel really does with the pedals, when the aircraft tells us.
     if (Number.isFinite(s.steerDeg) && Math.abs(this.yaw ?? 0) > 0.04) this.steerDeg += (clamp(s.steerDeg / this.yaw, 7, 90) - this.steerDeg) * Math.min(1, dt);
-    if (v > 1.5) this.fix = clamp(this.fix + (rate - s.r) * 0.02 * dt, -0.3, 0.3);
-    const yaw = clamp(Math.atan(this.L * k) / DEG / this.steerDeg + this.fix + (v > 1.5 ? (rate - s.r) * 0.012 : 0), -1, 1);
+    // The same pedal turns the nose faster the faster we roll, so correct less:
+    // a fixed share of the pedal that would give the missing turn rate. More
+    // than that swings from side to side at speed.
+    const pedal = this.L / (Math.max(v, 1.5) * this.steerDeg), miss = rate - s.r;
+    if (v > 1.5) this.fix = clamp(this.fix + miss * Math.min(0.02, pedal * 0.6) * dt, -0.3, 0.3);
+    const yaw = clamp(Math.atan(this.L * k) / DEG / this.steerDeg + this.fix + (v > 1.5 ? miss * Math.min(0.012, pedal * 0.35) : 0), -1, 1);
 
     this.yaw = yaw;
     // Another aircraft on our line, or about to be: wait for it.

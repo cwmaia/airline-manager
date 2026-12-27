@@ -8,7 +8,7 @@ import { JetFlight, offsetNm, onLeg, machToKts, arrivalPoints, clamp, wrap } fro
 import { Fmc, lineKey, typeKeys, overlay } from '../src/bridge/xplane/fmc.js';
 import { parseLocalizerRow, findIls } from '../src/bridge/xplane/navdat.js';
 import { parseTaxi } from '../src/bridge/xplane/aptdat.js';
-import { planTaxi } from '../src/bridge/xplane/taxi.js';
+import { planTaxi, buildPath, TaxiPilot } from '../src/bridge/xplane/taxi.js';
 import { TaxiOut } from '../src/bridge/xplane/taxiout.js';
 import { Systems } from '../src/bridge/xplane/systems.js';
 import { bearingDeg } from '../src/world/geo.js';
@@ -572,4 +572,28 @@ test('taxi out: to the start of the runway, lined up, crossing another runway', 
   }
   const away = new TaxiOut({ profile: profile('zibo738'), airport: net, dep: rw, crew: {}, state: { ...at(3000, 900), hdg: 0 } });
   assert.match(away.reason, /no taxiway leads on/);
+});
+
+// A nosewheel that keeps its full reach at speed and answers late.
+test('taxi steering does not swing from side to side at 28 kt', () => {
+  const frame = { xy: p => ({ x: p.lon, y: p.lat }) };
+  for (const lag of [1, 4]) {
+    const path = buildPath([{ x: 0, y: 0 }, { x: 0, y: 1200 }, { x: 300, y: 1500 }, { x: 300, y: 2500 }], { radius: 30 });
+    const pilot = new TaxiPilot(path, frame, { wheelbaseM: 15.4, steerDeg: 78 });
+    let x = 1, y = 0, hdg = 0, v = 0, wheel = 0, r = 0, swings = 0, side = 0, off = 0, fast = 0;
+    const late = [];
+    for (let t = 0; t < 400; t += 0.1) {
+      const o = pilot.step({ lat: y, lon: x, hdg, gs: v / KT, r, steerDeg: wheel }, 0.1);
+      if (o.stopped) break;
+      late.push(o.yaw);
+      const yaw = late.length > lag ? late.shift() : 0;
+      v += clamp(o.limit * KT - v, -0.8, 0.4) * 0.1;
+      wheel += clamp(yaw * 78 - wheel, -6, 6);
+      r = v / 15.4 * Math.tan(wheel * Math.PI / 180) * 180 / Math.PI; hdg += r * 0.1;
+      x += v * Math.sin(hdg * Math.PI / 180) * 0.1; y += v * Math.cos(hdg * Math.PI / 180) * 0.1;
+      if (Math.abs(r) > 1.5 && Math.sign(r) !== side) { swings++; side = Math.sign(r); }
+      off = Math.max(off, Math.abs(o.off)); fast = Math.max(fast, v / KT);
+    }
+    assert.ok(swings <= 4 && off < 3 && fast > 26, `${swings} swings, ${off} m off, ${fast} kt`);
+  }
 });
