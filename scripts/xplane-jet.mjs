@@ -129,7 +129,7 @@ async function practiceStart(xp) {
     engine_status: { all_engines: { running: true } }, use_system_time: true, weather: 'use_real_weather',
   });
   let fresh = Date.now() - asked > 4000;
-  for (let i = 0; i < 180; i++) {
+  for (let i = 0; i < 480; i++) {
     await sleep(1000);
     const t0 = Date.now();
     const [lat, lon, agl, clock, paused] = await Promise.all([R.lat, R.lon, R.agl, CLOCK, R.paused].map(n => xp.get(n).catch(() => null)));
@@ -149,7 +149,7 @@ async function practiceStart(xp) {
     await loadFuelAndPayload(xp, { ...plan, fuelKg: { ramp: plan.fuelKg.landing } }, { airborne: true });
     return;
   }
-  throw new Error('X-Plane did not reach the practice position within 3 minutes.');
+  throw new Error('X-Plane did not reach the practice position within 8 minutes.');
 }
 
 async function main() {
