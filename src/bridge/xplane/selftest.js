@@ -71,10 +71,10 @@ export async function selfTest(xp, profile, { say = console.log } = {}) {
   } else say(`--   thrust and reversers skipped: engines are not running (N1 ${show(n1)})`);
 
   for (const [k, value] of [['heading', 123], ['altitude', 7000], ['speed', 170], ['vs', -700]]) {
-    const was = sys.raw(sys.dials[k]);
+    const was = sys.dialShows(k);
     if (k === 'vs') { say('--   V/S dial skipped: it only works with V/S engaged'); continue; }
     sys.setDial(k, value); await sleep(700);
-    const now = sys.raw(sys.dials[k]);
+    const now = sys.dialShows(k);
     say(`${Math.abs(now - value) < 1 ? 'OK  ' : 'NO  '} ${k} dial: ${show(was)} to ${show(now)}`);
     if (was !== undefined) sys.setDial(k, was);
   }

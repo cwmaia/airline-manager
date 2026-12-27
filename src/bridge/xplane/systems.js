@@ -23,7 +23,7 @@ export class Systems {
   datarefs() {
     const sw = Object.values(this.p.switches).map(s => s.dataref);
     const ap = Object.values(this.p.autopilot).map(a => a.status);
-    return [...new Set([...sw, ...ap, ...Object.values(this.dials), ...(this.p.modeDatarefs ?? []), ...(this.p.modeNumbers ?? []), ...(this.p.machFlag ? [this.p.machFlag] : []),
+    return [...new Set([...sw, ...ap, ...Object.values(this.dials), ...Object.values(this.p.dialShows ?? {}), ...(this.p.modeDatarefs ?? []), ...(this.p.modeNumbers ?? []), ...(this.p.machFlag ? [this.p.machFlag] : []),
       ...(this.p.parkBrake?.read ? [this.p.parkBrake.read] : []), ...(this.p.parkBrake?.valve ? [this.p.parkBrake.valve, ...PEDALS] : []), this.flapHandle, IAS])];
   }
 
@@ -140,6 +140,17 @@ export class Systems {
     const name = this.dials[dial];
     if (!name) throw new Error(`no autopilot dial ${dial}`);
     this.x.set([[name, value]]);
+  }
+
+  // What the window shows, where that is not the value we write.
+  dialShows(dial) { return this.raw(this.p.dialShows?.[dial] ?? this.dials[dial]); }
+
+  // Panel lights on, so the captain can read the instruments at night.
+  async cockpitLights() {
+    if (!this.p.cockpitLights) return false;
+    await this.x.lookup([...new Set(this.p.cockpitLights.map(w => w[0]))]);
+    this.x.set(this.p.cockpitLights);
+    return true;
   }
 
   // One line per panel area, for a status report.

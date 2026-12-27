@@ -88,6 +88,8 @@ async function check(xp, profile) {
 
 const flightPlan = async () => replan(ofpToPlan(await fetchLatestOfp(settings.simbrief)), { dep: args.dep, arr: args.arr, direct: !!args.direct });
 
+const lateWrites = [];   // set once the connection is open
+
 // Puts the loaded aircraft on final for the plan's arrival runway and waits for the sim.
 async function practiceStart(xp) {
   const nm = Number(args.practice) || 12, plan = await flightPlan();
@@ -120,6 +122,8 @@ async function practiceStart(xp) {
     for (let j = 0; j < 30 && !turning; j++) { await sleep(500); turning = Math.min(...(await xp.get(R.n1).catch(() => [0])).slice(0, 2)) > 15 && await xp.get(R.ias).catch(() => 0) > 60; }
     await xp.command('sim/operation/pause_toggle');
     if (!turning) throw new Error('The engines did not come up within 15 seconds of the practice start. X-Plane is paused.');
+    // Midday at the runway, so the landing can be seen (--night leaves the clock alone).
+    if (!args.night) { await xp.lookup(['sim/time/use_system_time', 'sim/time/zulu_time_sec']); lateWrites.push(['sim/time/use_system_time', 0], ['sim/time/zulu_time_sec', ((12 - runway.lon / 15 + 24) % 24) * 3600]); }
     say('In position and paused while I get ready.');
     await loadFuelAndPayload(xp, { ...plan, fuelKg: { ramp: plan.fuelKg.landing } }, { airborne: true });
     return;
@@ -271,6 +275,8 @@ async function main() {
 
   set({ hsi: 0 });
   // A switched-off autothrottle ignores the speed button.
+  if (lateWrites.length) xp.set(lateWrites);
+  if (await sys.cockpitLights()) say('Cockpit lights on.');
   if (profile.autopilot.at.arm && sys.apStatus('at') < 0) { await xp.command(profile.autopilot.at.arm); say('Autothrottle armed.'); }
   if (airborne) {
     if (args.practice && v('paused')) {
@@ -315,7 +321,7 @@ async function main() {
     if (now - lastLog > 10000) {
       lastLog = now;
       const on = Object.entries(s.ap).filter(([, x]) => x > 0).map(([k, x]) => k.toUpperCase() + (x === 1 && k !== 'at' ? '*' : '')).join(' ');
-      say(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ${(profile.modeNumbers ?? []).map(n => [sys.raw(n)].flat()[0]).join(',')} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)} vs ${Math.round(s.vs)} thr ${s.throttle.toFixed(2)} | ${flight.phase === 'taxi' ? `gs ${s.gs.toFixed(0)}, ${Math.round(flight.pilot.path.at(-1).s - flight.pilot.path[flight.pilot.i].s)} m to ${flight.route.stand.name}` : `${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`}`);
+      say(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ${(profile.modeNumbers ?? []).map(n => [sys.raw(n)].flat()[0]).join(',')} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)}${profile.dialShows ? ` (window ${Math.round(sys.dialShows('speed'))})` : ''} vs ${Math.round(s.vs)} thr ${s.throttle.toFixed(2)} | ${flight.phase === 'taxi' ? `gs ${s.gs.toFixed(0)}, ${Math.round(flight.pilot.path.at(-1).s - flight.pilot.path[flight.pilot.i].s)} m to ${flight.route.stand.name}` : `${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`}`);
     }
     if (flight.phase === 'done') { clearInterval(tick); setTimeout(() => flows.then(() => finish(0)), 6000); }
   }, 50);

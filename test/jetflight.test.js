@@ -99,7 +99,7 @@ class FakeJet {
       this.pc = clamp(this.pc, -8, 18); pitchT = this.pc; this.li = s.ias;
     } else this.pc = null;
     if (a.at === 2 && a.flc) this.thr = 0.92, this.ati = null;
-    else if (a.at) this.thr = clamp((this.ati ??= this.thr) + (this.d.speed - s.ias) * 0.05 , 0, 0.95), this.ati = clamp(this.ati + (this.d.speed - s.ias) * 0.004 * dt, 0, 0.95); else this.ati = null;
+    else if (a.at) this.thr = clamp((this.ati ??= this.thr) + ((this.stuckWindow ?? this.d.speed) - s.ias) * 0.05 , 0, 0.95), this.ati = clamp(this.ati + ((this.stuckWindow ?? this.d.speed) - s.ias) * 0.004 * dt, 0, 0.95); else this.ati = null;
     // attitude: the stick commands a rate that builds up over a third of a second
     const lag = 1 - Math.exp(-dt / (this.lagS ?? 0.35)), eff = clamp(s.ias / 110, 0, 1.2);
     const qT = apOn ? clamp((pitchT - this.pitch) * 1.2, -3, 3) : (this.h.pitch ?? 0) * 9 * eff * (this.elevator ?? 1);
@@ -329,6 +329,12 @@ for (const [name, below] of [['on the glideslope', 0], ['below it', 500], ['abov
   goodLanding(r);
   assert.ok(r.text.includes('Glideslope captured'), r.text);
   assert.ok(r.text.includes('500, stable'), r.text);
+});
+
+test('an autothrottle that holds the wrong speed is switched off', () => {
+  const r = fly({ id: 'zibo738', legsNm: 85, cruiseFt: 12000, each: (jet, f) => { if (f.phase === 'approach') jet.stuckWindow = 122; } });
+  assert.match(r.text, /Autothrottle off, I have the thrust/);
+  goodLanding(r);
 });
 
 test('a dead LNAV or level change button does not end the flight', () => goodLanding(fly({ broken: ['gpss', 'flc'] })));

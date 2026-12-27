@@ -64,7 +64,11 @@ export const ZIBO = {
     },
   },
   toga: AP('left_toga_press'),
-  dials: { heading: AP('mcp_hdg_dial'), altitude: ALT_DIAL, vs: 'sim/cockpit2/autopilot/vvi_dial_fpm', speed: 'sim/cockpit2/autopilot/airspeed_dial_kts_mach' },
+  dials: { heading: AP('mcp_hdg_dial'), altitude: ALT_DIAL, vs: 'sim/cockpit2/autopilot/vvi_dial_fpm', speed: AP('mcp_speed_dial_kts_mach') },
+  // what the windows really show; X-Plane's own speed dial does not reach them
+  dialShows: { speed: AP('mcp_speed_dial_kts2') },
+  // panel and flood lights, for flights in the dark
+  cockpitLights: [...[0, 1, 2, 3].map(i => [Z('electric/panel_brightness'), 0.75, i]), [Z('electric/generic_brightness'), 0.35, 6], [Z('electric/generic_brightness'), 0.3, 7], [Z('electric/generic_brightness'), 0.3, 8]],
   machFlag: 'sim/cockpit2/autopilot/airspeed_is_mach',
   courses: [AP('course_pilot'), AP('course_copilot')],
   parkBrake: { toggle: 'sim/flight_controls/brakes_toggle_max', read: Z('parking_brake_pos') },

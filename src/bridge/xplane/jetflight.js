@@ -341,7 +341,20 @@ export class JetFlight {
   }
 
   // Autothrottle holds the speed; if it will not engage, our own hand does.
-  thrustForSpeed(s) { if (!this.want('at', s) && this.stuck('at')) this.manualThrust(s); }
+  // If it lets the speed sag well below what we asked for, it is not doing its job.
+  thrustForSpeed(s) {
+    if (!this.atFailed) {
+      const sagging = s.ias < this.spd - 12 && s.ias - (this.iasWas ?? s.ias) < 0.02;
+      this.iasWas = s.ias;
+      this.sagFor = sagging ? (this.sagFor ?? s.t) : null;
+      if (this.sagFor !== null && s.t - this.sagFor > 5) {
+        this.atFailed = true; this.thr = Math.max(0.5, s.throttle);
+        this.crew.thrustManual();
+        this.say(`Speed ${Math.round(s.ias)}, should be ${Math.round(this.spd)}. Autothrottle off, I have the thrust.`);
+      }
+    }
+    if (this.atFailed || (!this.want('at', s) && this.stuck('at'))) this.manualThrust(s);
+  }
   manualThrust(s) {
     this.thr = clamp((this.thr ?? 0.5) + ((this.spd - s.ias) * 0.0006 - (s.accel ?? 0) * 0.01), 0, 0.95);
     this.crew.throttle(this.thr);
