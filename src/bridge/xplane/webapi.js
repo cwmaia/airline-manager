@@ -90,7 +90,8 @@ export class XPlaneClient {
   }
 
   // Runs a sim command once (like pressing a button), e.g. sim/autopilot/servos_on.
-  async command(name) {
+  // duration: seconds to hold it.
+  async command(name, duration = 0) {
     if (!this.cmdIds) this.cmdIds = new Map();
     if (!this.cmdIds.has(name)) {
       const d = await this.rest(`/commands?filter[name]=${encodeURIComponent(name)}`);
@@ -98,7 +99,7 @@ export class XPlaneClient {
       this.cmdIds.set(name, d[0].id);
     }
     const r = await fetch(`${this.base}/api/v3/command/${this.cmdIds.get(name)}/activate`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ duration: 0 }),
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ duration }),
     });
     if (!r.ok) throw new Error(`Command ${name} failed: ${r.status} ${await r.text()}`);
   }

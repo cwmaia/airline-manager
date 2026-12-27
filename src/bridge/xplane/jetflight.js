@@ -476,7 +476,9 @@ export class JetFlight {
   // and the yoke moves until the nose really turns at that rate, however heavy
   // the elevator feels at this speed.
   flareYoke(s, dt, cmdRate) {
-    const rate = clamp(1.3 * (this.pitchCmd - s.pitch) + cmdRate, -2.5, 3.5);
+    // the commanded rate comes in steps: smooth it, or the yoke shakes
+    this.cmdRate = (this.cmdRate ?? 0) + (cmdRate - (this.cmdRate ?? 0)) * Math.min(1, dt / 0.4);
+    const rate = clamp(1.3 * (this.pitchCmd - s.pitch) + this.cmdRate, -2.5, 3.5);
     this.yokeTrim = clamp((this.yokeTrim ?? 0) + 0.12 * (rate - s.q) * dt, -0.6, 0.8);
     return clamp(this.yokeTrim + 0.09 * (rate - s.q), -0.6, 0.9);
   }
@@ -497,7 +499,11 @@ export class JetFlight {
       const path = -Math.asin(clamp(sink * FT_M / v, 0, 0.2)) * 180 / Math.PI;
       const bend = 15 * L.flareRate * sink * FT_M / G;
       const want = this.flareAlpha + path + bend + clamp((-sink * 60 - this.vs) * 0.007, -1.5, 3) + clamp((this.vapp - s.ias) * 0.2, 0, 3);
-      this.pitchCmd += clamp(clamp(want, -1, L.maxPitch) - this.pitchCmd, -1.5 * dt, 3 * dt);
+      // Once raised, the nose stays up: lowering it near the ground only makes
+      // the sink grow again. Unless we float.
+      this.flarePeak = Math.max(this.flarePeak ?? -9, this.pitchCmd);
+      const low = this.vs > -90 ? -1 : this.flarePeak - 0.4;
+      this.pitchCmd += clamp(clamp(want, low, L.maxPitch) - this.pitchCmd, -0.8 * dt, 3 * dt);
     } else this.pitchCmd = clamp(this.pitchCmd + clamp((this.approachVs - this.vs) * 0.003, -1, 1) * dt, -4, 6);
     const bank = clamp(wrap(track - s.trk) * 1.5, -8, 8);
     // Straighten the nose along the runway just before the wheels touch.
@@ -519,7 +525,7 @@ export class JetFlight {
   pickExit(s) {
     this.route = null;
     if (!this.airport) return;
-    const r = planTaxi(this.airport, { runway: this.arr, position: s, speedKt: s.gs, size: this.p.taxi.size, standName: this.standName, decel: 1.6 });
+    const r = planTaxi(this.airport, { runway: this.arr, position: s, speedKt: s.gs, size: this.p.taxi.size, standName: this.standName, traffic: s.traffic, decel: 1.6 });
     if (r.reason) { this.say(`I will stop on the runway: ${r.reason}.`); return; }
     const along = r.onRunway(r.frame.xy(s)).along;
     const path = buildPath(r.points, { radius: this.p.taxi.radiusM, runwayM: Math.max(0, r.exitAlong - along) });
@@ -579,6 +585,7 @@ this.brk = squeeze(this.brk, Math.min(goal * 1.08, 2.4) - this.slowing, dt);
   taxi(s, dt) {
     const c = this.pilot.last = this.pilot.step(s, dt), r = this.route;
     if (Math.abs(r.onRunway(r.frame.xy(s)).right) > (this.arr.widthM ?? 45) / 2 + 35) this.once('clear', () => { this.say(`Clear of runway ${this.arr.id}.`); this.crew.checklist('after landing'); });
+    if (c.blocked !== !!this.waiting) { this.waiting = c.blocked; this.say(c.blocked ? 'Traffic ahead, holding.' : 'Traffic is clear, moving on.'); }
     if (c.left < 80) this.once('turnin', () => this.say(`${r.stand.name} ahead, slowly in.`));
     if (c.lost || c.stuck) {
       this.crew.throttle(0);

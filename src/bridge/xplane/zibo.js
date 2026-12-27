@@ -48,7 +48,7 @@ export const ZIBO = {
   autothrottleClimbs: true,
   engageNeutralMs: 700,
   autopilot: {
-    servos: { command: AP('cmd_a_press'), off: twice(AP('capt_disco_press')), status: LAMPS.cmd },
+    servos: { command: AP('cmd_a_press'), off: AP('capt_disco_press'), status: LAMPS.cmd },
     fd: { command: AP('flight_director_toggle'), status: LAMPS.fd },
     hdg: { command: AP('hdg_sel_press'), status: LAMPS.hdg },
     gpss: { command: AP('lnav_press'), status: LAMPS.lnav },
@@ -63,6 +63,8 @@ export const ZIBO = {
       commands: [AP('autothrottle_arm_toggle'), AP('speed_press'), AP('n1_press')], off: twice(AP('left_at_dis_press')), status: LAMPS.spd,
     },
   },
+  // the disconnect warning sounds until the captain's P/RST light is pressed
+  warning: { command: Z('push_button/ap_light_pilot'), read: 'laminar/b738/fmodpack/fmod_ap_disconnect' },
   toga: AP('left_toga_press'),
   dials: { heading: AP('mcp_hdg_dial'), altitude: ALT_DIAL, vs: 'sim/cockpit2/autopilot/vvi_dial_fpm', speed: AP('mcp_speed_dial_kts_mach') },
   // what the windows really show; X-Plane's own speed dial does not reach them
@@ -80,6 +82,9 @@ export const ZIBO = {
   // (tried parked: tiller 0.4 gives 31 degrees, pedals 0.5 give 0.158 of the brakes).
   // Pedals alone turn the nosewheel 7 degrees; the tiller does the rest.
   tiller: Z('axis/nosewheel'),
+  // X-Plane's own yoke input is reset to zero between our writes, so the yoke
+  // flickers; these hold steady.
+  yokeAxes: { pitch: Z('axis/pitch'), roll: Z('axis/roll'), yaw: Z('axis/heading') },
   brakeAxis: { datarefs: [Z('axis/left_toe_brake'), Z('axis/right_toe_brake')], curve: 2.66 },
   switches: {
     beacon: { dataref: 'sim/cockpit2/switches/beacon_on' },

@@ -52,7 +52,7 @@ function leadIn(stand, edges, node) {
 
 // position: { lat, lon }, runway: { lat, lon, far }, speedKt: now, decel: what the
 // brakes may do (m/s²). Returns { points, stand, exit, names, metres } or { reason }.
-export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', standName = null, decel = 2 }) {
+export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', standName = null, traffic = [], decel = 2 }) {
   const f = localFrame(runway), far = f.xy(runway.far), course = dir({ x: 0, y: 0 }, far), rwLen = Math.hypot(far.x, far.y);
   const onRunway = p => ({ along: p.x * Math.sin(course) + p.y * Math.cos(course), right: p.x * Math.cos(course) - p.y * Math.sin(course) });
   const nodes = new Map(airport.nodes.map(n => [n.id, f.xy(n)]));
@@ -62,6 +62,9 @@ export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', s
   if (!edges.length) return { reason: 'this airport has no taxi routes in X-Plane' };
 
   let stands = usableStands(airport, size);
+  // not where another aircraft stands
+  const taken = s => traffic.some(t => dist(f.xy(s), f.xy(t)) < 40);
+  stands = stands.filter(s => !taken(s));
   if (standName) stands = airport.stands.filter(s => s.name.toLowerCase() === String(standName).toLowerCase());
   if (!stands.length) return { reason: standName ? `there is no stand called ${standName}` : 'there is no stand big enough' };
 
@@ -143,7 +146,7 @@ export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', s
 
 // Rounds each corner with an arc and returns a point about every metre:
 // { x, y, brg, s, k: 1/radius, v: speed limit in m/s }.
-export function buildPath(points, { radius = 32, straightKt = 18, decel = 0.45, runwayM = 0, runwayKt = 35, runwayDecel = 0.9 } = {}) {
+export function buildPath(points, { radius = 32, straightKt = 18, decel = 0.4, runwayM = 0, runwayKt = 35, runwayDecel = 0.65 } = {}) {
   const raw = [{ ...points[0], k: 0 }];
   const seg = (to, k) => {
     const a = raw.at(-1), d = dist(a, to), n = Math.ceil(d);
@@ -219,8 +222,11 @@ export class TaxiPilot {
     const yaw = clamp(Math.atan(this.L * k) / DEG / this.steerDeg + this.fix + (v > 1.5 ? (rate - s.r) * 0.012 : 0), -1, 1);
 
     this.yaw = yaw;
-    const want = left <= 0.3 ? 0 : path[Math.min(path.length - 1, at + Math.round(v * 0.7))].v;
-    const target = left <= 0.3 ? 0 : Math.max(want, 0.6);
+    // Another aircraft on our line, or about to be: wait for it.
+    const others = (s.traffic ?? []).map(t => this.frame.xy(t)).filter(t => dist(p, t) < 150 && dist(p, t) > 5);
+    this.blocked = others.length > 0 && path.slice(at).some(q => q.s - here.s < 20 + v * 6 + this.L * 2 && others.some(t => dist(q, t) < 28));
+    const want = this.blocked || left <= 0.3 ? 0 : path[Math.min(path.length - 1, at + Math.round(v * 0.7))].v;
+    const target = this.blocked || left <= 0.3 ? 0 : Math.max(want, 0.6);
     const over = v - target;
     this.slowing = (this.slowing ?? 0) + (((this.v0 ?? v) - v) / Math.max(dt, 0.01) - (this.slowing ?? 0)) * Math.min(1, dt / 0.4);
     this.v0 = v;
@@ -233,7 +239,7 @@ export class TaxiPilot {
     if (this.braking) {
       this.thr = 0;
       // Squeezed by the slowdown we feel, and eased off just before standstill.
-      const goal = target === 0 ? clamp(v * 0.8, 0.2, 0.8) : clamp(need * 1.1, 0.3, 1.3);
+      const goal = target === 0 ? clamp(v * 0.8, 0.2, 0.8) : clamp(need * 1.1, 0.3, 0.95);
       this.pedal = squeeze(this.pedal || (this.lastPedal ?? 0) * 0.5, goal - this.slowing, dt);
       this.lastPedal = this.pedal;
       brake = target === 0 && v < 0.15 ? Math.max(this.pedal, 0.12) : this.pedal;
@@ -245,6 +251,6 @@ export class TaxiPilot {
       else this.thr = Math.max(0, this.thr - 0.06 * dt);
     }
     this.stillFor = v < 0.3 && !this.braking ? this.stillFor + dt : 0;
-    return { yaw, throttle: this.thr, brake, off, left, limit: target / KT, stopped: target === 0 && v < 0.15, lost: Math.abs(off) > 12, stuck: this.stillFor > 40 };
+    return { yaw, throttle: this.thr, brake, off, left, limit: target / KT, stopped: !this.blocked && target === 0 && v < 0.15, blocked: this.blocked, lost: Math.abs(off) > 12, stuck: this.stillFor > 40 };
   }
 }

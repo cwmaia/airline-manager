@@ -89,6 +89,23 @@ export class Systems {
     this.x.set((a?.datarefs ?? PEDALS).map(n => [n, a ? Math.max(0, ratio) ** (1 / a.curve) : ratio]));
   }
 
+  // Holds the yoke and pedals where the aircraft has inputs of its own; false
+  // where X-Plane's standard ones do.
+  yoke({ pitch, roll, yaw }) {
+    const a = this.p.yokeAxes;
+    if (!a) return false;
+    this.x.set([[a.pitch, pitch], [a.roll, roll], [a.yaw, yaw]]);
+    return true;
+  }
+
+  // Turns off the autopilot disconnect warning, once it has had time to start.
+  async silenceWarning() {
+    const w = this.p.warning, wait = ms => new Promise(r => setTimeout(r, this.pauseMs && ms));
+    if (!w) return;
+    await wait(1200);
+    for (let i = 0; i < 4 && await this.x.get(w.read) > 0; i++) { await this.x.command(w.command, 0.2); await wait(700); }
+  }
+
   // Turns the nosewheel, -1 left to 1 right, where the aircraft has its own tiller.
   tiller(ratio) { if (this.p.tiller) this.x.set([[this.p.tiller, ratio]]); }
 

@@ -40,14 +40,15 @@ export async function selfTest(xp, profile, { say = console.log } = {}) {
   if (!await sys.parkingBrake(true)) { say('NO   parking brake: it does not read set. Stopping here, because the next tests use thrust.'); return results; }
   say('OK   parking brake set');
 
-  await write([[JOY, 1]]);
-  const Y = 'sim/joystick/yoke_';
-  await move('yoke pitch', [[`${Y}pitch_ratio`, 0.5]], [[`${Y}pitch_ratio`, 0]], `${C2}controls/total_pitch_ratio`);
-  await move('yoke roll', [[`${Y}roll_ratio`, 0.5]], [[`${Y}roll_ratio`, 0]], `${C2}controls/total_roll_ratio`);
+  const own = profile.yokeAxes, Y = 'sim/joystick/yoke_';
+  const axis = { pitch: own?.pitch ?? `${Y}pitch_ratio`, roll: own?.roll ?? `${Y}roll_ratio`, yaw: own?.yaw ?? `${Y}heading_ratio` };
+  if (!own) await write([[JOY, 1]]);
+  await move('yoke pitch', [[axis.pitch, 0.5]], [[axis.pitch, 0]], `${C2}controls/total_pitch_ratio`);
+  await move('yoke roll', [[axis.roll, 0.5]], [[axis.roll, 0]], `${C2}controls/total_roll_ratio`);
   const wheel = `${M2}gear/tire_steer_command_deg`;
-  await move('nosewheel by pedals', [[`${Y}heading_ratio`, 0.4]], [[`${Y}heading_ratio`, 0]], wheel);
+  await move('nosewheel by pedals', [[axis.yaw, 0.4]], [[axis.yaw, 0]], wheel);
   if (profile.tiller) await move('nosewheel by tiller', [[profile.tiller, 0.4]], [[profile.tiller, 0]], wheel);
-  await write([[JOY, 0]]);
+  if (!own) await write([[JOY, 0]]);
 
   const pedals = sys.groundDatarefs().slice(0, 2);
   await move('brake pedals (levers only, not the brakes themselves)', pedals.map(n => [n, 0.6]), pedals.map(n => [n, 0]), `${C2}controls/left_brake_ratio`, 600);

@@ -158,9 +158,11 @@ function fly({ id = 'b738', depCourse = 119, arrCourse = 160, legsNm = 200, rout
   jet.fmsLegs = plan.waypoints;
   const flight = new JetFlight({ profile: p, plan, dep, arr, arrElevFt: 200, crew: jet.crew(), massKg, ils: ils ? { ident: 'ITST', freq: 11030, hasGlideslope: true } : null });
   setup?.(jet, flight);
-  const dt = 0.05; let maxAlt = 0;
+  const dt = 0.05; let maxAlt = 0, n = 0;
   while (flight.phase !== 'done' && jet.t < maxMin * 60) {
-    flight.step(jet.state(), dt); jet.step(dt, flight); each?.(jet, flight);
+    // new readings ten times a second, like X-Plane's
+    if (n++ % 2 === 0) flight.step(jet.state(), 2 * dt);
+    jet.step(dt, flight); each?.(jet, flight);
     maxAlt = Math.max(maxAlt, jet.alt);
     if (process.env.TRACE && (flight.phase === 'landing' && Math.round(jet.t / dt) % 10 === 0 || Math.round(jet.t / dt) % (20 * Number(process.env.TRACE)) === 0)) { const s = jet.state(); jet.log.push(`   ${jet.t.toFixed(0)} ${flight.phase} alt ${s.alt | 0} ias ${s.ias | 0}/${jet.d.speed} vs ${s.vs | 0} pit ${s.pitch.toFixed(1)} rol ${s.roll | 0} trk ${s.trk | 0} thr ${jet.thr.toFixed(2)} nm ${flight.distanceToGo(s).toFixed(1)} f${jet.flapsLabel} ${Object.entries(jet.ap).filter(e => e[1]).join(' ')} path ${flight.pathFt(flight.distanceToGo(s)) | 0}`); }
   }
@@ -196,8 +198,17 @@ for (const id of ['b738', 'zibo738', 'a333']) {
 }
 
 test('the flare still works with a heavy, slow elevator', () => {
-  for (const [elevator, lagS] of [[0.5, 0.35], [1, 0.7], [0.4, 0.6], [1.6, 0.3]]) {
-    const r = fly({ each: (jet, f) => { if (f.phase === 'landing') Object.assign(jet, { elevator, lagS }); } });
+  for (const [elevator, lagS] of [[0.5, 0.35], [1, 0.7], [0.4, 0.6], [1.6, 0.3], [2.5, 0.35], [2, 0.6]]) {
+    let was, shake = 0, worst = 0;
+    const r = fly({ each: (jet, f) => {
+      if (f.phase !== 'landing') return;
+      Object.assign(jet, { elevator, lagS });
+      const y = jet.h.pitch;
+      if (was !== undefined && y !== was) { shake += Math.abs(y - was); worst = Math.max(worst, Math.abs(y - was)); }
+      was = y;
+    } });
+    if (process.env.FLARE) console.log({ elevator, lagS, fpm: r.jet.tdVs, shake, worst });
+    assert.ok(worst < 0.15, `yoke jumped ${worst}`);
     assert.ok(jetVs(r) < 320, `elevator ${elevator}, lag ${lagS}: ${jetVs(r)} fpm`);
   }
 });
@@ -255,6 +266,21 @@ for (const [name, opts, change] of [
   assert.ok(Math.abs(wrap(r.jet.hdg - s.heading)) < 6, `heading ${r.jet.hdg}, stand ${s.heading}`);
   assert.ok(maxOff < 6, `${maxOff} m off the line`);
   assert.ok(maxTurnKt < 16, `turned at ${maxTurnKt} kt`);
+});
+
+test('taxi in: another gate when one is taken, and waits for traffic on the line', () => {
+  let gate, blocker, held = 0;
+  const r = fly({ legsNm: 85, cruiseFt: 12000, setup: (jet, f) => {
+    f.airport = airport(f.arr); gate = f.airport.stands.find(x => x.name === 'Gate 2');
+    const state = jet.state.bind(jet); jet.state = () => ({ ...state(), traffic: [gate, ...(blocker ? [blocker] : [])] });
+  }, each: (jet, f) => {
+    if (f.phase !== 'taxi' || held > 30) { blocker = null; return; }
+    const q = f.pilot.path.find(x => x.s > f.pilot.path.at(-1).s - 200);
+    blocker ??= f.route.frame.ll(q); if (f.waiting) { held += 0.05; assert.ok(jet.state().gs < 20); }
+  } });
+  assert.ok(r.jet.isParked, r.text);
+  assert.equal(r.flight.route.stand.name, 'Gate 1');
+  assert.ok(r.text.includes('Traffic ahead, holding.') && r.text.includes('Traffic is clear'), r.text);
 });
 
 test('taxi routes keep to wide enough taxiways and say why when there is none', () => {

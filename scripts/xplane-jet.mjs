@@ -53,7 +53,8 @@ const R = {
   ias: `${C2}gauges/indicators/airspeed_kts_pilot`, alt: `${C2}gauges/indicators/altitude_ft_pilot`,
   n1: `${C2}engine/indicators/N1_percent`, thr: `${C2}engine/actuators/throttle_ratio_all`,
   loc: `${C2}radios/indicators/nav1_hdef_dots_pilot`, gsd: `${C2}radios/indicators/nav1_vdef_dots_pilot`,
-  steer: 'sim/flightmodel2/gear/tire_steer_command_deg', ground: 'sim/flightmodel/failures/onground_any', paused: 'sim/time/paused', mass: 'sim/flightmodel/weight/m_total',
+  steer: 'sim/flightmodel2/gear/tire_steer_command_deg', tlat: `${C2}tcas/targets/position/lat`, tlon: `${C2}tcas/targets/position/lon`, twow: `${C2}tcas/targets/position/weight_on_wheels`,
+  ground: 'sim/flightmodel/failures/onground_any', paused: 'sim/time/paused', mass: 'sim/flightmodel/weight/m_total',
 };
 const W = {
   joy: 'sim/operation/override/override_joystick',
@@ -71,7 +72,7 @@ const EXTRA_COMMANDS = ['sim/flight_controls/pitch_trim_takeoff', 'sim/autopilot
 async function check(xp, profile) {
   const sys = new Systems(xp, profile);
   const missing = [];
-  for (const n of [...Object.values(R), ...Object.values(W), QNH, ...sys.datarefs(), ...Object.values(profile.checklists).flat().flatMap(i => [i.read?.[0], ...(i.write ?? []).map(w => w[0])].filter(Boolean)), ...(profile.courses ?? []), ...sys.groundDatarefs(), ...[profile.thrustLever, profile.reverseLever].filter(Boolean)]) await xp.lookup([n]).catch(() => missing.push(n));
+  for (const n of [...Object.values(R), ...Object.values(W), QNH, ...sys.datarefs(), ...Object.values(profile.checklists).flat().flatMap(i => [i.read?.[0], ...(i.write ?? []).map(w => w[0])].filter(Boolean)), ...(profile.courses ?? []), ...sys.groundDatarefs(), ...Object.values(profile.yokeAxes ?? {}), ...[profile.thrustLever, profile.reverseLever].filter(Boolean)]) await xp.lookup([n]).catch(() => missing.push(n));
   const commands = [...Object.values(profile.autopilot).flatMap(a => [a.commands ?? a.command, a.off, a.arm].flat()).filter(Boolean), ...Object.values(profile.switches).flatMap(s => Object.values(s.press ?? {})), profile.parkBrake.toggle, profile.toga,
     ...Object.values(profile.checklists).flat().flatMap(i => i.press ?? []).filter((c, i, all) => all.indexOf(c) === i), profile.parkBrake.set, profile.parkBrake.release, ...EXTRA_COMMANDS].filter(Boolean);
   for (const n of commands) {
@@ -172,7 +173,7 @@ async function main() {
   // ---- Hands on the aircraft
   const sys = new Systems(xp, profile, { say: m => say(`  ${m}`) });
   await sys.attach();
-  await xp.lookup([...Object.values(W), QNH, ...(profile.courses ?? []), ...sys.groundDatarefs(), ...[profile.thrustLever, profile.reverseLever].filter(Boolean)]);
+  await xp.lookup([...Object.values(W), QNH, ...(profile.courses ?? []), ...sys.groundDatarefs(), ...Object.values(profile.yokeAxes ?? {}), ...[profile.thrustLever, profile.reverseLever].filter(Boolean)]);
   await xp.subscribe([...Object.values(R), QNH]);
   for (let i = 0; i < 50 && !Object.values(R).every(n => xp.values.has(n)); i++) await sleep(100);
   const v = k => xp.values.get(R[k]);
@@ -203,12 +204,15 @@ async function main() {
       sent = h;
       const still = Date.now() < neutralUntil;
       const w = { pitch: still ? 0 : h.pitch ?? 0, roll: still ? 0 : h.roll ?? 0, yaw: h.yaw ?? 0 };
-      if (h.tiller !== undefined) sys.tiller(h.tiller);
-      if (!holding) { holding = true; w.joy = 1; }
       if (h.brake !== undefined) sys.brakes(h.brake);
+      if (h.tiller !== undefined) sys.tiller(h.tiller);
+      const first = !holding;
+      holding = true;
+      if (sys.yoke(w)) return;
+      if (first) w.joy = 1;
       set(w);
     },
-    release: () => { holding = false; set({ pitch: 0, roll: 0, yaw: 0, joy: 0 }); },
+    release: () => { holding = false; sent = {}; if (!sys.yoke({ pitch: 0, roll: 0, yaw: 0 })) set({ pitch: 0, roll: 0, yaw: 0, joy: 0 }); },
     throttle: t => { set({ throttle: t }); if (profile.thrustLever) xp.set([[profile.thrustLever, t]]); },
     thrustManual: () => pressAll(profile.autopilot.at.off),
     flaps: label => sys.setFlaps(label).ok,
@@ -222,7 +226,7 @@ async function main() {
       set({ hsi: 0, nav1: i.freq, nav2: i.freq });
       xp.set(profile.courses ? profile.courses.map(n => [n, Math.round(course)]) : [[W.crs, course, 0], [W.crs, course, 1]]);
     },
-    disconnect: () => { pressAll(profile.autopilot.servos.off); pressAll(profile.autopilot.at.off); },
+    disconnect: () => { pressAll(profile.autopilot.servos.off); pressAll(profile.autopilot.at.off); sys.silenceWarning().catch(e => say(e.message)); },
     goAround: () => { press(profile.toga ?? 'sim/autopilot/take_off_go_around'); pressAll(profile.autopilot.at.off); },
     reverse: r => { set({ reverse: -r }); if (profile.reverseLever) xp.set([[profile.reverseLever, r]]); },
     stopped: () => { crew.reverse(0); flows = flows.then(() => sys.parkingBrake(true)).then(ok => say(ok ? 'Parking brake set.' : 'Please set the parking brake.')).catch(e => say(e.message)); },
@@ -243,6 +247,10 @@ async function main() {
     box.write([f(s.t), flight.phase, f(s.ra, 1), f(s.ias, 1), f(s.gs, 1), f(s.vs, 0), f(flight.vs, 0), f(s.pitch), f(flight.pitchCmd), f(s.q), f(sent.pitch, 3), f(s.roll), f(sent.roll, 3), f(sent.yaw, 3), f(s.hdg), f(s.trk), f(s.throttle), f(s.n1[0], 1), s.onGround ? 1 : 0, f(sent.brake), f(s.steerDeg, 1), f(flight.pilot?.last?.off, 1), f(flight.pilot?.last?.left, 0), f(flight.pilot?.last?.limit, 1)].join(',') + '\n');
   };
 
+  // Other aircraft on the ground that X-Plane knows about; the first one is us.
+  // Aircraft the scenery only draws at the gates are not among them.
+  const traffic = () => (v('tlat') ?? []).map((lat, i) => ({ lat, lon: v('tlon')?.[i], ground: v('twow')?.[i] })).filter((t, i) => i > 0 && t.lat && t.lon && t.ground);
+
   const started = Date.now();
   let lastGs = null;
   const state = dt => {
@@ -252,7 +260,7 @@ async function main() {
       t: (Date.now() - started) / 1000, lat: v('lat'), lon: v('lon'), alt: v('alt'), ra: Math.max(0, (v('agl') - restAgl) / FT),
       ias: v('ias'), gs, vs: v('vs'), accel, hdg: psi, trk: v('gs') > 5 ? (Math.atan2(v('vx'), -v('vz')) * 180 / Math.PI + 360) % 360 : psi,
       magvar: wrap(v('mpsi') - psi), pitch: v('theta'), roll: v('phi'), p: v('p'), q: v('q'), r: v('r'),
-      onGround: !!v('ground'), steerDeg: v('steer')?.[0], n1: v('n1').slice(0, profile.engines), throttle: v('thr'), gearDown: sys.switch('gear') === 1,
+      onGround: !!v('ground'), traffic: traffic(), steerDeg: v('steer')?.[0], n1: v('n1').slice(0, profile.engines), throttle: v('thr'), gearDown: sys.switch('gear') === 1,
       locDots: v('loc'), gsDots: v('gsd'),
       ap: Object.fromEntries(Object.keys(profile.autopilot).map(k => [k, sys.apStatus(k)])),
     };
@@ -262,7 +270,7 @@ async function main() {
   const finish = code => {
     if (done) return; done = true;
     clearInterval(tick);
-    set({ joy: 0 }); sys.brakes(0); sys.tiller(0);
+    crew.release(); sys.brakes(0); sys.tiller(0);
     setTimeout(() => { xp.close(); process.exit(code); }, 400);
   };
   process.on('SIGINT', () => { say('Your controls. Autopilot left as it is.'); finish(0); });
@@ -310,11 +318,17 @@ async function main() {
     say('Parking brake released.');
   }
 
-  let last = Date.now(), lastLog = 0;
+  // X-Plane sends new readings about ten times a second. Think once per reading,
+  // and between readings just keep holding the controls.
+  let last = Date.now(), lastLog = 0, fresh = true;
+  xp.listeners.add(e => { if (e.update) fresh = true; });
   tick = setInterval(() => {
-    const now = Date.now(), dt = Math.min(0.2, (now - last) / 1000);
-    last = now;
-    if (done || v('paused') || dt < 0.005) return;
+    const now = Date.now();
+    if (done) return;
+    if (v('paused')) { last = now; return; }
+    if (now - last < 30 || (!fresh && now - last < 250)) { if (holding) crew.hands(sent); return; }
+    const dt = Math.min(0.25, (now - last) / 1000);
+    last = now; fresh = false;
     const s = state(dt);
     try { flight.step(s, dt); } catch (e) { console.error(e); say('Something went wrong on my side. Your controls.'); finish(1); return; }
     if (s.ra < 300 && ['approach', 'landing', 'rollout', 'taxi'].includes(flight.phase)) record(s, flight);
