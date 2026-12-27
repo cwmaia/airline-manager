@@ -611,7 +611,9 @@ export class JetFlight {
     const path = buildPath(r.points, { radius: this.p.taxi.radiusM, stopShort: this.noseM, runwayM: Math.max(0, r.exitAlong - along) });
     // the speed the turn off the runway allows
     const exitV = Math.min(...path.filter(q => Math.abs(q.s - (r.exitAlong - along)) < 25).map(q => q.v));
-    this.route = { ...r, path, exitV };
+    // where the line starts to bend: by then we must be down to that speed
+    const bend = path.find(q => q.k && q.s > r.exitAlong - along - 120)?.s ?? r.exitAlong - along;
+    this.route = { ...r, path, exitV, bendAlong: along + Math.min(bend, r.exitAlong - along) };
     this.say(`Exit ${Math.round(r.exitAlong)} metres down the runway, then ${r.stand.name}.`);
   }
 
@@ -640,11 +642,11 @@ export class JetFlight {
     let brake = 0, turnoff = true;
     if (this.rejected) brake = 0.9;
     else if (s.pitch < 2.5) {
-      const toExit = this.route ? this.route.exitAlong - g.along * 1852 - 20 : (g.len - g.along) * 1852 - 150;
+      const toExit = this.route ? this.route.bendAlong - g.along * 1852 - 10 : (g.len - g.along) * 1852 - 150;
       const need = (v * v - (this.route?.exitV ?? 0) ** 2) / (2 * Math.max(5, toExit));
       if (this.route && need > 3 && s.gs > 25) { this.say('Too fast for that exit, taking a later one.'); this.pickExit(s); }
       // Still too fast for the exit: slow down here, straight ahead.
-      turnoff = (need < 0.7 && s.gs < 30) || toExit < 60;
+      turnoff = (s.gs < 30 && v < (this.route?.exitV ?? 0) + 1.5) || toExit < 0;
       const goal = this.route ? need : Math.max(need, s.gs < 60 ? 1.2 : 0.8);
       // squeezed on slowly, and never harder than a firm normal stop
       this.brk = squeeze(this.brk, Math.min(goal * 1.08, 2.4) - this.slowing, dt);
@@ -658,6 +660,8 @@ export class JetFlight {
     if (this.route && this.stowed && turnoff) {
       const r = this.route;
       this.pilot = new TaxiPilot(r.path, r.frame, this.p.taxi).join(s);
+      // the brakes carry on as they are, or we would roll into the turn too fast
+      if (brake > 0) Object.assign(this.pilot, { braking: true, pedal: this.brk, slowing: this.slowing, v0: v });
       this.phase = 'taxi';
       this.say(`Taxi to ${r.stand.name}${r.names.length ? ` via ${r.names.join(', ')}` : ''}.${r.crossesRunway ? ' This route uses a runway, watch for traffic.' : ''}`);
       return;

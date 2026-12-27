@@ -129,7 +129,7 @@ class FakeJet {
       this.r += (((this.h.yaw ?? 0) - vane) * 14 * clamp(s.gs / 60, 0.3, 1) - this.r) * lag; this.hdg = (this.hdg + this.r * dt + 360) % 360;
       // slow enough, the nosewheel steers it like a bicycle; its reach shrinks with speed
       if (s.gs < 45) {
-        const w = clamp((this.h.yaw ?? 0), -1, 1) * clamp(78 - s.gs * 1.6, 7, 78) * (this.tiller ?? 1);
+        const w = clamp((this.h.yaw ?? 0), -1, 1) * (this.fullReach ? 78 : clamp(78 - s.gs * 1.6, 7, 78)) * (this.tiller ?? 1);
         this.wheel = (this.wheel ?? 0) + clamp(w - (this.wheel ?? 0), -25 * dt, 25 * dt);
         this.r = this.v / 15.4 * Math.tan(this.wheel * Math.PI / 180) * 180 / Math.PI;
       }
@@ -257,7 +257,7 @@ ${stand(2460, 'Gate 3', 'B')}`.split('\n'));
 
 for (const [name, opts, change] of [
   ['parks at the handiest gate that fits', {}, {}], ['a named gate', { stand: 'Gate 1' }, {}],
-  ['with weak nosewheel steering', {}, { tiller: 0.6 }], ['with sharp nosewheel steering', {}, { tiller: 1.3 }], ['with fierce brakes', {}, { bite: 5 }], ['with weak brakes', {}, { bite: 0.8 }], ['an A330', { id: 'a333' }, {}],
+  ['with weak nosewheel steering', {}, { tiller: 0.6 }], ['with sharp nosewheel steering', {}, { tiller: 1.3 }], ['with fierce brakes', {}, { bite: 5 }], ['with weak brakes', {}, { bite: 0.8 }], ['with a nosewheel that keeps its full reach at speed', { id: 'zibo738' }, { fullReach: true }], ['an A330', { id: 'a333' }, {}],
 ]) test(`taxi in: ${name}`, () => {
   let maxOff = 0, maxTurnKt = 0, hardest = 0, hardestTaxi = 0, joinedAt, last = [];
   const { id, stand } = opts;
