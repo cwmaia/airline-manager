@@ -181,7 +181,10 @@ export class JetFlight {
   steerHeading(s, track) {
     this.want('hdg', s);
     // the bug is a magnetic heading: add the drift and the variation
-    this.crew.dial('heading', norm(track + wrap(s.hdg - s.trk) + s.magvar));
+    const want = norm(track + wrap(s.hdg - s.trk) + s.magvar);
+    // Whole degrees, and only when it matters: the knob clicks on every change.
+    if (this.bug === undefined || Math.abs(wrap(want - this.bug)) > 0.7) this.bug = Math.round(want) % 360;
+    this.crew.dial('heading', this.bug);
   }
 
   cruiseSpeed(alt, descending) {

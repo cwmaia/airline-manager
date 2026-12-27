@@ -185,6 +185,13 @@ for (const id of ['b738', 'a333']) {
   });
 }
 
+test('the heading knob is not turned all the time', () => {
+  let turns = 0, last, hdgSeconds = 0;
+  const r = fly({ wind: { n: -3, e: -10 }, each: jet => { if (jet.ap.hdg) { hdgSeconds += 0.05; if (jet.d.heading !== last) turns++; last = jet.d.heading; } } });
+  goodLanding(r);
+  assert.ok(turns / hdgSeconds < 0.2, `${turns} turns in ${Math.round(hdgSeconds)} s`);
+});
+
 test('a short hop at a low cruise works too', () => goodLanding(fly({ legsNm: 85, cruiseFt: 12000 })));
 test('a runway without an ILS is flown on our own 3 degree path', () => goodLanding(fly({ ils: false })));
 
