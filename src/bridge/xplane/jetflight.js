@@ -551,10 +551,10 @@ export class JetFlight {
     const g = onLeg(this.arr, this.arr.far, s);
     const track = this.arrCourse + clamp(-g.right * 1852 * 0.12, -5, 5);
     const v = Math.max(40, s.gs * KT), fps = this.vs / 60;
-    // The flare lets the sink rate shrink with height: 160 ft/min at the wheels,
+    // The flare lets the sink rate shrink with height: 190 ft/min at the wheels,
     // plus a share of the height left. Half a second of lead covers the lag of
     // the aircraft. It begins once that curve asks for less than we have.
-    const sink = 2.7 + L.flareRate * Math.max(0, s.ra + fps * 0.5);
+    const sink = 3.2 + L.flareRate * Math.max(0, s.ra + fps * 0.5);
     if (!this.flaring && s.ra < 90 && sink < -fps) { this.flaring = true; this.flareAlpha = s.pitch - Math.asin(clamp(fps * FT_M / v, -0.2, 0.2)) * 180 / Math.PI; this.say('Flare.'); }
     const before = this.pitchCmd;
     // where the sink rate will be in half a second
@@ -565,14 +565,17 @@ export class JetFlight {
       // nose for that sink rate, for bending the path, and for the speed bleeding off
       const path = -Math.asin(clamp(sink * FT_M / v, 0, 0.2)) * 180 / Math.PI;
       const bend = 15 * L.flareRate * sink * FT_M / G;
-      const want = this.flareAlpha + path + bend + clamp((-sink * 60 - ahead) * 0.007, -1.5, 3) + clamp((this.vapp - s.ias) * 0.2, 0, 3);
+      const want = this.flareAlpha + path + bend + clamp((-sink * 60 - ahead) * 0.007, -1.5, 3) + clamp((this.vapp - s.ias) * 0.17, 0, 3);
       // Once raised, the nose stays up: lowering it near the ground only makes
       // the sink grow again. If the cushion of air holds us up, ease it down a
       // little and early, and in the last few feet only while we hardly sink.
       this.flarePeak = Math.max(this.flarePeak ?? -9, this.pitchCmd);
       const floating = ahead > -sink * 60 * 0.85;
       const low = s.ra < 5 && this.vs < -110 ? this.pitchCmd : this.flarePeak - (floating ? 1.8 : 0.4);
-      this.pitchCmd += clamp(clamp(want, low, L.maxPitch) - this.pitchCmd, -0.5 * dt, 3 * dt);
+      // Close to the runway and sinking gently is good enough: pulling more only
+      // makes us hover along the runway.
+      const close = s.ra < 6, top = close && this.vs > -180 ? Math.max(low, Math.min(this.pitchCmd, L.maxPitch)) : L.maxPitch;
+      this.pitchCmd += clamp(clamp(want, low, top) - this.pitchCmd, (close ? -0.8 : -0.5) * dt, 3 * dt);
     } else this.pitchCmd = clamp(this.pitchCmd + clamp((this.approachVs - this.vs) * 0.003, -1, 1) * dt, -4, 6);
     // In a crosswind the nose points into the wind until just before the wheels
     // touch. Pushing it straight makes the wind carry us sideways, so lower the

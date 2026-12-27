@@ -22,7 +22,7 @@
 //
 // After landing it taxies to a stand and shuts the aircraft down (--no-taxi: it
 // stops on the runway instead). It does not see other traffic: keep watch.
-// From 300 ft to the stand every step is recorded in ~/.afk-crew/landing-<time>.csv.
+// The takeoff and climb, and from 4,000 ft to the stand, every step is recorded in ~/.afk-crew/landing-<time>.csv.
 // Ctrl+C hands you the aircraft; the autopilot stays as it is.
 import { XPlaneClient } from '../src/bridge/xplane/webapi.js';
 import { profileFor, decodeBytes } from '../src/bridge/xplane/aircraft.js';
@@ -56,7 +56,7 @@ const R = {
   ias: `${C2}gauges/indicators/airspeed_kts_pilot`, alt: `${C2}gauges/indicators/altitude_ft_pilot`,
   n1: `${C2}engine/indicators/N1_percent`, thr: `${C2}engine/actuators/throttle_ratio_all`,
   loc: `${C2}radios/indicators/nav1_hdef_dots_pilot`, gsd: `${C2}radios/indicators/nav1_vdef_dots_pilot`,
-  g: 'sim/flightmodel/forces/g_nrml', wind: `${C2}gauges/indicators/wind_speed_kts`, windDir: `${C2}gauges/indicators/wind_heading_deg_mag`,
+  g: 'sim/flightmodel/forces/g_nrml', trim: `${C2}controls/elevator_trim`, wind: `${C2}gauges/indicators/wind_speed_kts`, windDir: `${C2}gauges/indicators/wind_heading_deg_mag`,
   steer: 'sim/flightmodel2/gear/tire_steer_command_deg', tlat: `${C2}tcas/targets/position/lat`, tlon: `${C2}tcas/targets/position/lon`, twow: `${C2}tcas/targets/position/weight_on_wheels`,
   ground: 'sim/flightmodel/failures/onground_any', paused: 'sim/time/paused', mass: 'sim/flightmodel/weight/m_total',
 };
@@ -250,18 +250,18 @@ async function main() {
     parked: () => { crew.throttle(0); crew.stopped(); if (profile.checklists.parking) crew.checklist('parking'); },
   };
 
-  // Black box: one row per step from 300 ft to the stand.
+  // Black box: one row per step in the takeoff, climb, approach, landing and taxi.
   let box = null;
   const record = (s, flight) => {
     if (!box) {
       const file = join(dirname(SETTINGS_PATH), `landing-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`);
       mkdirSync(dirname(file), { recursive: true });
       box = createWriteStream(file);
-      box.write('t,phase,ra,ias,gs,vs,vsSmooth,pitch,pitchCmd,q,yokePitch,roll,yokeRoll,yaw,hdg,trk,throttle,n1,onGround,brake,wheelDeg,taxiOffM,taxiLeftM,taxiLimitKt,centreM,locDots,g,windKt,windDirMag\n');
-      say(`Recording the landing in ${file}`);
+      box.write('t,phase,ra,ias,gs,vs,vsSmooth,pitch,pitchCmd,q,yokePitch,roll,yokeRoll,yaw,hdg,trk,throttle,n1,onGround,brake,wheelDeg,taxiOffM,taxiLeftM,taxiLimitKt,centreM,locDots,g,windKt,windDirMag,trim\n');
+      say(`Recording the flight in ${file}`);
     }
     const f = (x, d = 2) => (typeof x === 'number' ? x.toFixed(d) : '');
-    box.write([f(s.t), flight.phase, f(s.ra, 1), f(s.ias, 1), f(s.gs, 1), f(s.vs, 0), f(flight.vs, 0), f(s.pitch), f(flight.pitchCmd), f(s.q), f(sent.pitch, 3), f(s.roll), f(sent.roll, 3), f(sent.yaw, 3), f(s.hdg), f(s.trk), f(s.throttle), f(s.n1[0], 1), s.onGround ? 1 : 0, f(sent.brake), f(s.steerDeg, 1), f(flight.pilot?.last?.off, 1), f(flight.pilot?.last?.left, 0), f(flight.pilot?.last?.limit, 1), f(onLeg(arr, arr.far, s).right * 1852, 1), f(s.locDots), f(v('g')), f(v('wind'), 1), f(v('windDir'), 0)].join(',') + '\n');
+    box.write([f(s.t), flight.phase, f(s.ra, 1), f(s.ias, 1), f(s.gs, 1), f(s.vs, 0), f(flight.vs, 0), f(s.pitch), f(flight.pitchCmd), f(s.q), f(sent.pitch, 3), f(s.roll), f(sent.roll, 3), f(sent.yaw, 3), f(s.hdg), f(s.trk), f(s.throttle), f(s.n1[0], 1), s.onGround ? 1 : 0, f(sent.brake), f(s.steerDeg, 1), f(flight.pilot?.last?.off, 1), f(flight.pilot?.last?.left, 0), f(flight.pilot?.last?.limit, 1), f(onLeg(arr, arr.far, s).right * 1852, 1), f(s.locDots), f(v('g')), f(v('wind'), 1), f(v('windDir'), 0), f(v('trim'), 4)].join(',') + '\n');
   };
 
   // Other aircraft on the ground that X-Plane knows about; the first one is us.
@@ -349,7 +349,7 @@ async function main() {
     last = now; fresh = false;
     const s = state(dt);
     try { flight.step(s, dt); } catch (e) { console.error(e); say('Something went wrong on my side. Your controls.'); finish(1); return; }
-    if (s.ra < 300 && ['approach', 'landing', 'rollout', 'taxi'].includes(flight.phase)) record(s, flight);
+    if (['takeoff', 'initial', 'climb', 'landing', 'rollout', 'taxi'].includes(flight.phase) && s.ra < 6000 || flight.phase === 'approach' && s.ra < 4000) record(s, flight);
     if (now - lastLog > 10000) {
       lastLog = now;
       const on = Object.entries(s.ap).filter(([, x]) => x > 0).map(([k, x]) => k.toUpperCase() + (x === 1 && k !== 'at' ? '*' : '')).join(' ');
