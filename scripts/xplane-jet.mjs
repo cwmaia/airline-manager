@@ -16,6 +16,7 @@
 //   --direct             leave out the plan's departure and arrival procedures
 //   --stand "Gate 9"     park here; otherwise it picks the handiest stand
 //   --practice 12        landing practice: starts a NEW flight 12 nm out on final
+//   --at CYYZ            practise at this airport instead of the plan's (needs --arr)
 //
 // After landing it taxies to a stand and shuts the aircraft down (--no-taxi: it
 // stops on the runway instead). It does not see other traffic: keep watch.
@@ -24,10 +25,10 @@
 import { XPlaneClient } from '../src/bridge/xplane/webapi.js';
 import { profileFor, decodeBytes } from '../src/bridge/xplane/aircraft.js';
 import { Systems } from '../src/bridge/xplane/systems.js';
-import { findRunway, findTaxi } from '../src/bridge/xplane/aptdat.js';
+import { findRunway, findTaxi, findElevation } from '../src/bridge/xplane/aptdat.js';
 import { findIls } from '../src/bridge/xplane/navdat.js';
 import { Fmc } from '../src/bridge/xplane/fmc.js';
-import { JetFlight, onLeg, wrap, ktsToMach } from '../src/bridge/xplane/jetflight.js';
+import { JetFlight, offsetNm, onLeg, wrap, ktsToMach } from '../src/bridge/xplane/jetflight.js';
 import { selfTest, rollTest } from '../src/bridge/xplane/selftest.js';
 import { createWriteStream, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -53,6 +54,7 @@ const R = {
   ias: `${C2}gauges/indicators/airspeed_kts_pilot`, alt: `${C2}gauges/indicators/altitude_ft_pilot`,
   n1: `${C2}engine/indicators/N1_percent`, thr: `${C2}engine/actuators/throttle_ratio_all`,
   loc: `${C2}radios/indicators/nav1_hdef_dots_pilot`, gsd: `${C2}radios/indicators/nav1_vdef_dots_pilot`,
+  g: 'sim/flightmodel/forces/g_nrml', wind: `${C2}gauges/indicators/wind_speed_kts`, windDir: `${C2}gauges/indicators/wind_heading_deg_mag`,
   steer: 'sim/flightmodel2/gear/tire_steer_command_deg', tlat: `${C2}tcas/targets/position/lat`, tlon: `${C2}tcas/targets/position/lon`, twow: `${C2}tcas/targets/position/weight_on_wheels`,
   ground: 'sim/flightmodel/failures/onground_any', paused: 'sim/time/paused', mass: 'sim/flightmodel/weight/m_total',
 };
@@ -87,7 +89,19 @@ async function check(xp, profile) {
   console.log('Flight computer screen:\n' + (await new Fmc(xp, profile.fmc).screen()).map(l => `  |${l}`).join('\n'));
 }
 
-const flightPlan = async () => replan(ofpToPlan(await fetchLatestOfp(settings.simbrief)), { dep: args.dep, arr: args.arr, direct: !!args.direct });
+// Practice at any airport, without a SimBrief plan: straight in from 40 nm out.
+const practicePlan = async () => {
+  if (!args.practice || !args.arr) throw new Error('--at needs --practice and --arr, for example --practice 12 --at CYYZ --arr 23.');
+  const icao = String(args.at).toUpperCase(), folder = settings.xplane.folder;
+  const arr = await findRunway(folder, icao, String(args.arr)), elev = await findElevation(folder, icao);
+  const out = offsetNm(arr, bearingDeg(arr.far, arr), 40);
+  return {
+    from: 'practice', to: icao, depRunway: { id: arr.id }, arrRunway: { id: arr.id }, cruiseFt: 10000, route: '', aircraft: null, callsign: null,
+    waypoints: [{ kind: 'fix', ident: 'START', ...out, elev }, { kind: 'airport', ident: icao, lat: arr.lat, lon: arr.lon, elev }],
+    fuelKg: { ramp: 5000, takeoff: 5000, landing: 5000 }, payloadKg: 13000, start: { id: arr.id, ...out, far: arr },
+  };
+};
+const flightPlan = async () => args.at ? practicePlan() : replan(ofpToPlan(await fetchLatestOfp(settings.simbrief)), { dep: args.dep, arr: args.arr, direct: !!args.direct });
 
 const lateWrites = [];   // set once the connection is open
 
@@ -151,7 +165,7 @@ async function main() {
   const folder = settings.xplane.folder;
   say(`${briefing(plan)}.`);
   if (plan.aircraft && plan.aircraft !== profile.type) say(`Note: the plan is for a ${plan.aircraft}, you are in a ${profile.type}. Fuel and times will be off.`);
-  const [dep, arr] = [await findRunway(folder, plan.from, plan.depRunway.id), await findRunway(folder, plan.to, plan.arrRunway.id)];
+  const [dep, arr] = [plan.start ?? await findRunway(folder, plan.from, plan.depRunway.id), await findRunway(folder, plan.to, plan.arrRunway.id)];
   const ils = await findIls(folder, plan.to, plan.arrRunway.id);
   say(ils ? `Landing: ILS ${ils.ident} ${(ils.freq / 100).toFixed(2)}${ils.hasGlideslope ? '' : ', localizer only'}.` : `Runway ${arr.id} has no ILS. I will fly a 3 degree path by position.`);
 
@@ -237,11 +251,11 @@ async function main() {
       const file = join(dirname(SETTINGS_PATH), `landing-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`);
       mkdirSync(dirname(file), { recursive: true });
       box = createWriteStream(file);
-      box.write('t,phase,ra,ias,gs,vs,vsSmooth,pitch,pitchCmd,q,yokePitch,roll,yokeRoll,yaw,hdg,trk,throttle,n1,onGround,brake,wheelDeg,taxiOffM,taxiLeftM,taxiLimitKt,centreM,locDots\n');
+      box.write('t,phase,ra,ias,gs,vs,vsSmooth,pitch,pitchCmd,q,yokePitch,roll,yokeRoll,yaw,hdg,trk,throttle,n1,onGround,brake,wheelDeg,taxiOffM,taxiLeftM,taxiLimitKt,centreM,locDots,g,windKt,windDirMag\n');
       say(`Recording the landing in ${file}`);
     }
     const f = (x, d = 2) => (typeof x === 'number' ? x.toFixed(d) : '');
-    box.write([f(s.t), flight.phase, f(s.ra, 1), f(s.ias, 1), f(s.gs, 1), f(s.vs, 0), f(flight.vs, 0), f(s.pitch), f(flight.pitchCmd), f(s.q), f(sent.pitch, 3), f(s.roll), f(sent.roll, 3), f(sent.yaw, 3), f(s.hdg), f(s.trk), f(s.throttle), f(s.n1[0], 1), s.onGround ? 1 : 0, f(sent.brake), f(s.steerDeg, 1), f(flight.pilot?.last?.off, 1), f(flight.pilot?.last?.left, 0), f(flight.pilot?.last?.limit, 1), f(onLeg(arr, arr.far, s).right * 1852, 1), f(s.locDots)].join(',') + '\n');
+    box.write([f(s.t), flight.phase, f(s.ra, 1), f(s.ias, 1), f(s.gs, 1), f(s.vs, 0), f(flight.vs, 0), f(s.pitch), f(flight.pitchCmd), f(s.q), f(sent.pitch, 3), f(s.roll), f(sent.roll, 3), f(sent.yaw, 3), f(s.hdg), f(s.trk), f(s.throttle), f(s.n1[0], 1), s.onGround ? 1 : 0, f(sent.brake), f(s.steerDeg, 1), f(flight.pilot?.last?.off, 1), f(flight.pilot?.last?.left, 0), f(flight.pilot?.last?.limit, 1), f(onLeg(arr, arr.far, s).right * 1852, 1), f(s.locDots), f(v('g')), f(v('wind'), 1), f(v('windDir'), 0)].join(',') + '\n');
   };
 
   // Other aircraft on the ground that X-Plane knows about; the first one is us.

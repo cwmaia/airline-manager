@@ -245,9 +245,9 @@ const B737_FLYING = {
   approach: [
     { nm: 24, speed: 210, flaps: '1' },
     { nm: 18, speed: 180, flaps: '5' },
-    // 160 knots until about 4 miles, like line pilots do, and on speed by 700 ft
-    { nm: 6.5, speed: 160, flaps: '15', gear: true },
-    { nm: 4.3, speed: 'vapp', flaps: '30' },
+    // 160 knots until about 5 miles, then set up and on speed by 1,000 ft
+    { nm: 7, speed: 160, flaps: '15', gear: true },
+    { nm: 5.2, speed: 'vapp', flaps: '30' },
   ],
   goAroundFlaps: '15',
   landing: { flareRate: 0.22, retardFt: 28, maxPitch: 7 },

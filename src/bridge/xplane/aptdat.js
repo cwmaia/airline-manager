@@ -48,6 +48,7 @@ async function airportRows(folder, icao) {
       if (/^(1|16|17)\s/.test(line)) {
         if (inside) break;
         inside = line.trim().split(/\s+/)[4] === icao;
+        if (inside) rows.push(line);
       } else if (inside) rows.push(line);
     }
   } finally { rl.close(); }
@@ -65,4 +66,10 @@ export async function findRunway(folder, icao, id) {
     if (i >= 0) return { ...r.ends[i], far: r.ends[1 - i], widthM: r.widthM };
   }
   throw new Error(`Runway ${id} at ${icao} not found in apt.dat`);
+}
+
+// Field elevation in feet, from the airport's header row.
+export async function findElevation(folder, icao) {
+  const head = (await airportRows(folder, icao)).find(l => /^1\s/.test(l));
+  return Number(head?.trim().split(/\s+/)[1]) || 0;
 }

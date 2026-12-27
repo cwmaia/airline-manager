@@ -608,7 +608,7 @@ export class JetFlight {
       const need = (v * v - (this.route?.exitV ?? 0) ** 2) / (2 * Math.max(5, toExit));
       if (this.route && need > 3 && s.gs > 25) { this.say('Too fast for that exit, taking a later one.'); this.pickExit(s); }
       // Still too fast for the exit: slow down here, straight ahead.
-      turnoff = need < 0.7 || toExit < 60;
+      turnoff = (need < 0.7 && s.gs < 30) || toExit < 60;
       const goal = this.route ? need : Math.max(need, s.gs < 60 ? 1.2 : 0.8);
       // squeezed on slowly, and never harder than a firm normal stop
       this.brk = squeeze(this.brk, Math.min(goal * 1.08, 2.4) - this.slowing, dt);

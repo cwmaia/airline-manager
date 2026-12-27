@@ -148,7 +148,7 @@ export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', s
 
 // Rounds each corner with an arc and returns a point about every metre:
 // { x, y, brg, s, k: 1/radius, v: speed limit in m/s }.
-export function buildPath(points, { radius = 32, straightKt = 18, decel = 0.4, runwayM = 0, runwayKt = 35, runwayDecel = 0.65, stopShort = 0 } = {}) {
+export function buildPath(points, { radius = 32, straightKt = 18, decel = 0.4, runwayM = 0, runwayKt = 28, runwayDecel = 0.65, stopShort = 0 } = {}) {
   const raw = [{ ...points[0], k: 0 }];
   const seg = (to, k) => {
     const a = raw.at(-1), d = dist(a, to), n = Math.ceil(d);

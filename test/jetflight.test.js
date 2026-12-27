@@ -408,6 +408,18 @@ test('the approach speed follows the real weight, not the planned one', () => {
   goodLanding(r);
 });
 
+test('practice at an airport without a plan: straight in, set up and on speed by 1,000 feet', () => {
+  let at1000;
+  const r = fly({ id: 'zibo738', setup: (jet, f) => {
+    const c = bearingDeg(jet.arr, jet.arr.far), start = { ...offsetNm(jet.arr, c + 180, 40) };
+    Object.assign(f, new JetFlight({ profile: f.p, plan: { ...f.plan, cruiseFt: 10000, waypoints: [start, { ident: 'X', ...jet.arr }] }, dep: { ...start, id: '16', far: jet.arr }, arr: jet.arr, arrElevFt: 200, crew: jet.crew(), massKg: 64000, ils: f.ils }));
+    Object.assign(jet, offsetNm(jet.arr, c + 180, 12), { alt: 200 + 12 * 318 - 1500, v: 76, hdg: c, pitch: 3, gear: false, flapsLabel: '0', n1: [22, 22], thr: 0.45 });
+    f.resumeAt(jet.state());
+  }, each: (jet, f) => { const s = jet.state(); if (f.phase === 'approach' && s.ra < 1000) at1000 ??= { over: s.ias - f.vapp, gear: jet.gear, flaps: jet.flapsLabel }; } });
+  goodLanding(r);
+  assert.ok(at1000.over < 8 && at1000.gear && at1000.flaps === '30', JSON.stringify(at1000));
+});
+
 test('an autothrottle that holds the wrong speed is switched off', () => {
   const r = fly({ id: 'zibo738', legsNm: 85, cruiseFt: 12000, each: (jet, f) => { if (f.phase === 'approach') jet.stuckWindow = 122; } });
   assert.match(r.text, /Autothrottle off, I have the thrust/);
