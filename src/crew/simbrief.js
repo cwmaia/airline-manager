@@ -87,3 +87,29 @@ export function briefing(plan) {
   parts.push(`${plan.waypoints.length - 2} waypoints`);
   return parts.join(', ');
 }
+
+// Reads a downloaded SimBrief XML plan into the shape its JSON has: repeated
+// elements become arrays, empty ones {}. SimBrief uses no attributes we need.
+export function parseOfpXml(xml) {
+  const entity = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
+  const text = t => t.replace(/&(\w+);/g, (m, k) => entity[k] ?? m).trim();
+  const root = {}, stack = [{ node: root, text: '' }];
+  for (const [, cdata, close, name, empty, chars] of xml.matchAll(/<!\[CDATA\[([\s\S]*?)\]\]>|<(?:[?!][^>]*|(\/?)([\w.:-]+)[^>]*?(\/?))>|([^<]+)/g)) {
+    const top = stack.at(-1);
+    if (cdata !== undefined) top.text += cdata;
+    else if (chars !== undefined) top.text += text(chars) ? chars : '';
+    else if (name && !close) {
+      stack.push({ name, node: {}, text: '' });
+      if (empty) add(stack.pop());
+    } else if (name) {
+      if (top.name !== name) throw new Error(`The plan file is damaged near <${name}>`);
+      add(stack.pop());
+    }
+  }
+  function add({ name, node, text: t }) {
+    const value = Object.keys(node).length ? node : t ? text(t) : {}, parent = stack.at(-1).node;
+    if (name in parent) parent[name] = [parent[name]].flat().concat([value]); else parent[name] = value;
+  }
+  if (!root.OFP) throw new Error('This is not a SimBrief plan file');
+  return root.OFP;
+}

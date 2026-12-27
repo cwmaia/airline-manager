@@ -349,9 +349,11 @@ export class JetFlight {
       return;
     }
     if (this.p.autothrottleClimbs && !this.stuck('at')) this.want('at', s);
-    // A short climb to a low altitude: a steady vertical speed with the
-    // autothrottle on the speed. A light jet in level change goes up like a rocket.
-    const short = this.cruiseFt - this.elev < 6000;
+    // Near the ground, and in a short climb to a low altitude: a steady vertical
+    // speed with the autothrottle on the speed. A light jet in level change goes
+    // up like a rocket, so if the nose gets high up there, back to this too.
+    if (s.pitch > 20 && s.ap.flc > 0) this.once('steep', () => { this.steep = true; this.say(`Nose ${Math.round(s.pitch)} degrees up, too steep. Climbing in vertical speed instead.`); });
+    const short = this.cruiseFt - this.elev < 6000 || s.ra < 3000 || (this.steep && s.alt < 25000);
     // Level change: pitch holds the speed, so the thrust is ours to set.
     if (short || this.stuck('flc')) { if (this.want('vs', s)) { this.crew.dial('vs', clamp((s.ias - target) * 60 + 1800, 300, 2500)); this.want('at', s); } return; }
     if (this.want('flc', s) && s.ap.at === 1 && !this.p.autothrottleClimbs) this.crew.thrustManual();

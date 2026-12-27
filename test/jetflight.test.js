@@ -352,7 +352,7 @@ test('a glideslope that never captures is flown in vertical speed', () => {
 });
 
 test('an unstable approach goes around once and lands from the second try', () => {
-  const r = fly({ each: (jet, f) => { if (!f.goArounds && f.phase === 'approach' && jet.alt < 900) jet.v += 0.085; } });
+  const r = fly({ each: (jet, f) => { if (!f.goArounds && f.phase === 'approach' && jet.alt < 900) jet.v += 0.07; } });
   assert.match(r.text, /Going around: \d+ knots fast/);
   goodLanding(r);
 });
@@ -531,4 +531,18 @@ test('arrival points turn a head-on arrival into a short final', () => {
   const td = { lat: 0, lon: 0 };
   assert.deepEqual(arrivalPoints({ lat: 1, lon: 0 }, td, 180).map(p => p.ident), ['FINAL']);
   assert.deepEqual(arrivalPoints({ lat: -1, lon: 0 }, td, 180).map(p => p.ident), ['DOWNWIND', 'BASE', 'FINAL']);
+});
+
+test('a downloaded SimBrief XML gives the same plan as its JSON', async () => {
+  const { parseOfpXml, ofpToPlan } = await import('../src/crew/simbrief.js');
+  const fix = (i, la, lo, sid) => `<fix><ident>${i}</ident><type>wpt</type><pos_lat>${la}</pos_lat><pos_long>${lo}</pos_long><altitude_feet>35000</altitude_feet><is_sid_star>${sid}</is_sid_star></fix>`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<OFP><params><units>kgs</units><time_generated>1767000000</time_generated></params>
+    <general><initial_altitude>35000</initial_altitude><route>AAA &amp; BBB</route><stepclimb_string/></general>
+    <origin><icao_code>CYYZ</icao_code><pos_lat>43.67</pos_lat><pos_long>-79.63</pos_long><elevation>569</elevation><plan_rwy>05</plan_rwy></origin>
+    <destination><icao_code>CYHZ</icao_code><pos_lat>44.88</pos_lat><pos_long>-63.5</pos_long><elevation>477</elevation><plan_rwy>23</plan_rwy></destination>
+    <navlog>${fix('AAA', 44, -78, 1)}${fix('BBB', 45, -70, 0)}</navlog><fuel><plan_ramp>7492</plan_ramp></fuel><weights><payload>19300</payload></weights><atc><callsign>FLE654</callsign></atc><text><plan_html><![CDATA[<div>x</div>]]></plan_html></text></OFP>`;
+  const plan = ofpToPlan(parseOfpXml(xml));
+  assert.deepEqual([plan.from, plan.to, plan.depRunway.id, plan.arrRunway.id, plan.cruiseFt, plan.fuelKg.ramp, plan.payloadKg, plan.route, plan.callsign], ['CYYZ', 'CYHZ', '05', '23', 35000, 7492, 19300, 'AAA & BBB', 'FLE654']);
+  assert.deepEqual(plan.waypoints.map(w => [w.ident, !!w.sidStar]), [['CYYZ', false], ['AAA', true], ['BBB', false], ['CYHZ', false]]);
+  assert.throws(() => parseOfpXml('<html><p>no</p></html>'), /not a SimBrief/);
 });

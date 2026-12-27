@@ -14,6 +14,8 @@
 // Use the same options for --load and for the flight:
 //   --arr 18, --dep 12   use these runways instead of the plan's
 //   --direct             leave out the plan's departure and arrival procedures
+//   --ofp plan.xml       use this downloaded SimBrief XML instead of the latest plan online
+//   --no-lnav            steer the route with the heading knob, not the flight computer
 //   --stand "Gate 9"     park here; otherwise it picks the handiest stand
 //   --practice 12        landing practice: starts a NEW flight 12 nm out on final
 //   --at CYYZ            practise at this airport instead of the plan's (needs --arr)
@@ -32,10 +34,10 @@ import { findIls } from '../src/bridge/xplane/navdat.js';
 import { Fmc } from '../src/bridge/xplane/fmc.js';
 import { JetFlight, offsetNm, onLeg, wrap, ktsToMach } from '../src/bridge/xplane/jetflight.js';
 import { selfTest, rollTest } from '../src/bridge/xplane/selftest.js';
-import { createWriteStream, mkdirSync } from 'node:fs';
+import { createWriteStream, mkdirSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { loadSettings, SETTINGS_PATH } from '../src/crew/settings.js';
-import { fetchLatestOfp, ofpToPlan, replan, briefing } from '../src/crew/simbrief.js';
+import { fetchLatestOfp, parseOfpXml, ofpToPlan, replan, briefing } from '../src/crew/simbrief.js';
 import { writeFms, loadFuelAndPayload } from '../src/crew/simload.js';
 import { distanceKm, bearingDeg } from '../src/world/geo.js';
 
@@ -107,7 +109,7 @@ const practicePlan = async () => {
     fuelKg: { ramp: 5000, takeoff: 5000, landing: 5000 }, payloadKg: 13000, start: { id: arr.id, ...out, far: arr },
   };
 };
-const flightPlan = async () => args.at || args.circuit ? practicePlan() : replan(ofpToPlan(await fetchLatestOfp(settings.simbrief)), { dep: args.dep, arr: args.arr, direct: !!args.direct });
+const flightPlan = async () => args.at || args.circuit ? practicePlan() : replan(ofpToPlan(args.ofp ? parseOfpXml(readFileSync(String(args.ofp), 'utf8')) : await fetchLatestOfp(settings.simbrief)), { dep: args.dep, arr: args.arr, direct: !!args.direct });
 
 const lateWrites = [];   // set once the connection is open
 
@@ -299,6 +301,7 @@ async function main() {
   const burn = plan.fuelKg.takeoff && plan.fuelKg.landing ? plan.fuelKg.takeoff - plan.fuelKg.landing : 0;
   const flight = new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, airport, stand: args.stand, noseM: nose > 2 && nose < 40 ? nose : undefined, landingMassKg: airborne ? massKg : massKg - burn });
 
+  if (args['no-lnav']) { flight.lnav = 'failed'; say('I steer the route myself in heading mode.'); }
   set({ hsi: 0 });
   // A switched-off autothrottle ignores the speed button.
   if (lateWrites.length) xp.set(lateWrites);

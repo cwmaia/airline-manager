@@ -234,7 +234,7 @@ const byWeight = (refKg, kts) => massKg => Math.round(kts * Math.sqrt(massKg / r
 const B737_FLYING = {
   flaps: evenDetents(['0', '1', '2', '5', '10', '15', '25', '30', '40']),
   speeds: {
-    vr: byWeight(70000, 141), v2: byWeight(70000, 147), vref: byWeight(65000, 143),
+    vr: byWeight(70000, 154), v2: byWeight(70000, 160), vref: byWeight(65000, 148),
     climb: 290, climbMach: 0.77, cruiseMach: 0.78, descent: 280,
     vfe: { 1: 250, 2: 250, 5: 250, 10: 210, 15: 200, 25: 190, 30: 175, 40: 162 },
   },
