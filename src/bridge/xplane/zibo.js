@@ -72,8 +72,11 @@ export const ZIBO = {
   // its plugin owns the thrust levers, so these are moved along with X-Plane's own
   thrustLever: Z('engine/thrust12_leveler'),
   reverseLever: Z('flt_ctrls/reverse_lever12'),
-  // pedals alone turn the nosewheel 7 degrees; the tiller does the rest
-  tiller: Z('nosewheel_steer_ratio'),
+  // Its plugin ignores X-Plane's pedals and tiller but listens to its own axes
+  // (tried parked: tiller 0.4 gives 31 degrees, pedals 0.5 give 0.158 of the brakes).
+  // Pedals alone turn the nosewheel 7 degrees; the tiller does the rest.
+  tiller: Z('axis/nosewheel'),
+  brakeAxis: { datarefs: [Z('axis/left_toe_brake'), Z('axis/right_toe_brake')], curve: 2.66 },
   switches: {
     beacon: { dataref: 'sim/cockpit2/switches/beacon_on' },
     parkingBrake: { dataref: 'sim/cockpit2/controls/parking_brake_ratio', kind: 'ratio' },

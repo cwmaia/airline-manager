@@ -117,6 +117,7 @@ npm run jet              # lined up, engines running; or airborne, to take over 
 - `jetflight.js` makes the decisions and has no simulator code. Hand-flown takeoff; autopilot at 500 ft with LNAV on the flight computer's route; level change up; a 3 degree path down in vertical speed; heading mode onto a 13 nm final; ILS; autopilot off at 100 ft; hand-flown flare, full reverse to 60 kt, and only as much brake as the chosen exit needs. It rejects a takeoff with uneven engines, falls back to heading mode when LNAV goes the wrong way, and goes around once from an approach that is not stable at 500 ft.
 - `taxi.js` picks an exit it can slow down for, a stand that fits the aircraft and the shortest way there on the airport's taxi network (`apt.dat` rows 1201, 1202, 1300, 1301), then steers with the nosewheel at 18 kt or less, slower in turns. It stops and hands over when it is 12 m off the line or not moving.
 - Clear of the runway it runs the `after landing` checklist; at the stand it sets the parking brake and runs `parking` (737 only so far).
+- `selftest.js` holds the parked test (`--selftest`) and the slow roll (`--rolltest`), for an aircraft we have not flown yet.
 - `~/.afk-crew/landing-<time>.csv` records every step from 300 ft to the stand, for tuning.
 - `test/jetflight.test.js` flies whole trips against a rough jet model with toggle buttons like X-Plane's.
 

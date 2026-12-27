@@ -7,6 +7,7 @@
 //   npm run jet -- --load      parked: fuel, payload and the route into the FMC
 //   npm run jet -- --selftest  parked, engines running: moves each control a little and
 //                              reports what answers. For an aircraft we have not flown yet.
+//   npm run jet -- --rolltest  lined up on an empty runway: rolls to 8 kt, steers, brakes
 //   npm run jet                lined up on the departure runway, engines running
 //                              (or already in the air: it takes over from there)
 //
@@ -27,7 +28,7 @@ import { findRunway, findTaxi } from '../src/bridge/xplane/aptdat.js';
 import { findIls } from '../src/bridge/xplane/navdat.js';
 import { Fmc } from '../src/bridge/xplane/fmc.js';
 import { JetFlight, wrap, ktsToMach } from '../src/bridge/xplane/jetflight.js';
-import { selfTest } from '../src/bridge/xplane/selftest.js';
+import { selfTest, rollTest } from '../src/bridge/xplane/selftest.js';
 import { createWriteStream, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { loadSettings, SETTINGS_PATH } from '../src/crew/settings.js';
@@ -58,7 +59,6 @@ const W = {
   joy: 'sim/operation/override/override_joystick',
   pitch: 'sim/joystick/yoke_pitch_ratio', roll: 'sim/joystick/yoke_roll_ratio', yaw: 'sim/joystick/yoke_heading_ratio',
   throttle: `${C2}engine/actuators/throttle_ratio_all`, reverse: `${C2}engine/actuators/throttle_jet_rev_ratio_all`,
-  lbrake: `${C2}controls/left_brake_ratio`, rbrake: `${C2}controls/right_brake_ratio`,
   hsi: `${C2}radios/actuators/HSI_source_select_pilot`,
   nav1: `${C2}radios/actuators/nav1_frequency_hz`, nav2: `${C2}radios/actuators/nav2_frequency_hz`,
   crs: `${C2}radios/actuators/nav_course_deg_mag_pilot`,
@@ -71,7 +71,7 @@ const EXTRA_COMMANDS = ['sim/flight_controls/pitch_trim_takeoff', 'sim/autopilot
 async function check(xp, profile) {
   const sys = new Systems(xp, profile);
   const missing = [];
-  for (const n of [...Object.values(R), ...Object.values(W), QNH, ...sys.datarefs(), ...Object.values(profile.checklists).flat().flatMap(i => [i.read?.[0], ...(i.write ?? []).map(w => w[0])].filter(Boolean)), ...(profile.courses ?? []), ...[profile.tiller, profile.thrustLever, profile.reverseLever].filter(Boolean)]) await xp.lookup([n]).catch(() => missing.push(n));
+  for (const n of [...Object.values(R), ...Object.values(W), QNH, ...sys.datarefs(), ...Object.values(profile.checklists).flat().flatMap(i => [i.read?.[0], ...(i.write ?? []).map(w => w[0])].filter(Boolean)), ...(profile.courses ?? []), ...sys.groundDatarefs(), ...[profile.thrustLever, profile.reverseLever].filter(Boolean)]) await xp.lookup([n]).catch(() => missing.push(n));
   const commands = [...Object.values(profile.autopilot).flatMap(a => [a.commands ?? a.command, a.off, a.arm].flat()).filter(Boolean), ...Object.values(profile.switches).flatMap(s => Object.values(s.press ?? {})), profile.parkBrake.toggle, profile.toga,
     ...Object.values(profile.checklists).flat().flatMap(i => i.press ?? []).filter((c, i, all) => all.indexOf(c) === i), profile.parkBrake.set, profile.parkBrake.release, ...EXTRA_COMMANDS].filter(Boolean);
   for (const n of commands) {
@@ -104,7 +104,13 @@ async function practiceStart(xp) {
   for (let i = 0; i < 180; i++) {
     await sleep(1000);
     const [lat, lon, agl] = await Promise.all([R.lat, R.lon, R.agl].map(n => xp.get(n).catch(() => null)));
-    if (lat !== null && agl > 200 && distanceKm({ lat, lon }, runway) < (nm + 3) * 1.852) { await loadFuelAndPayload(xp, { ...plan, fuelKg: { ramp: plan.fuelKg.landing } }, { airborne: true }); return; }
+    if (lat !== null && agl > 200 && !(await xp.get(R.paused).catch(() => 1)) && distanceKm({ lat, lon }, runway) < (nm + 3) * 1.852) {
+      // Hold still while the hands get ready; the flight continues at takeover.
+      await xp.command('sim/operation/pause_toggle');
+      say('In position and paused while I get ready.');
+      await loadFuelAndPayload(xp, { ...plan, fuelKg: { ramp: plan.fuelKg.landing } }, { airborne: true });
+      return;
+    }
   }
   throw new Error('X-Plane did not reach the practice position within 3 minutes.');
 }
@@ -118,6 +124,7 @@ async function main() {
   if (profile?.kind !== 'jet') throw new Error(`Load X-Plane's own Boeing 737-800 or Airbus A330-300, or the Zibo 737, first (found ${profile?.name ?? path}).`);
   if (args.check) { await check(xp, profile); xp.close(); return; }
 
+  if (args.rolltest) { await rollTest(xp, profile, { say }); xp.close(); process.exit(0); }
   if (args.selftest) { await selfTest(xp, profile, { say }); xp.close(); process.exit(0); }
 
   // ---- Brief
@@ -149,7 +156,7 @@ async function main() {
   // ---- Hands on the aircraft
   const sys = new Systems(xp, profile, { say: m => say(`  ${m}`) });
   await sys.attach();
-  await xp.lookup([...Object.values(W), QNH, ...(profile.courses ?? []), ...[profile.tiller, profile.thrustLever, profile.reverseLever].filter(Boolean)]);
+  await xp.lookup([...Object.values(W), QNH, ...(profile.courses ?? []), ...sys.groundDatarefs(), ...[profile.thrustLever, profile.reverseLever].filter(Boolean)]);
   await xp.subscribe([...Object.values(R), QNH]);
   for (let i = 0; i < 50 && !Object.values(R).every(n => xp.values.has(n)); i++) await sleep(100);
   const v = k => xp.values.get(R[k]);
@@ -180,9 +187,9 @@ async function main() {
       sent = h;
       const still = Date.now() < neutralUntil;
       const w = { pitch: still ? 0 : h.pitch ?? 0, roll: still ? 0 : h.roll ?? 0, yaw: h.yaw ?? 0 };
-      if (h.tiller !== undefined && profile.tiller) xp.set([[profile.tiller, h.tiller]]);
+      if (h.tiller !== undefined) sys.tiller(h.tiller);
       if (!holding) { holding = true; w.joy = 1; }
-      if (h.brake !== undefined) { w.lbrake = h.brake; w.rbrake = h.brake; }
+      if (h.brake !== undefined) sys.brakes(h.brake);
       set(w);
     },
     release: () => { holding = false; set({ pitch: 0, roll: 0, yaw: 0, joy: 0 }); },
@@ -239,7 +246,7 @@ async function main() {
   const finish = code => {
     if (done) return; done = true;
     clearInterval(tick);
-    set({ joy: 0, lbrake: 0, rbrake: 0 });
+    set({ joy: 0 }); sys.brakes(0); sys.tiller(0);
     setTimeout(() => { xp.close(); process.exit(code); }, 400);
   };
   process.on('SIGINT', () => { say('Your controls. Autopilot left as it is.'); finish(0); });
@@ -253,7 +260,13 @@ async function main() {
   set({ hsi: 0 });
   // A switched-off autothrottle ignores the speed button.
   if (profile.autopilot.at.arm && sys.apStatus('at') < 0) { await xp.command(profile.autopilot.at.arm); say('Autothrottle armed.'); }
-  if (airborne) flight.resumeAt(state(0));
+  if (airborne) {
+    if (args.practice && v('paused')) {
+      if (Math.min(...v('n1').slice(0, profile.engines)) < 15) throw new Error('The engines are not running in the practice start. X-Plane is paused.');
+      await xp.command('sim/operation/pause_toggle');
+    }
+    flight.resumeAt(state(0));
+  }
   else {
     const off = distanceKm({ lat: v('lat'), lon: v('lon') }, dep);
     if (off > 0.6 || Math.abs(wrap(v('psi') - bearingDeg(dep, dep.far))) > 15) throw new Error(`Line up on runway ${dep.id} at ${plan.from} first (you are ${Math.round(off * 1000)} m from its threshold).`);
@@ -273,7 +286,7 @@ async function main() {
     say(`Takeoff in ${wait} seconds. Ctrl+C gives you the controls.`);
     await sleep(wait * 1000);
     if (done) return;
-    set({ lbrake: 0, rbrake: 0 });
+    sys.brakes(0);
     if (!await sys.parkingBrake(false)) throw new Error('The parking brake lever did not release, so I am not taking off.');
     say('Parking brake released.');
   }

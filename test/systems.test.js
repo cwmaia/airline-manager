@@ -138,3 +138,13 @@ test('the Zibo reads its modes from the pilot display and turns on what is missi
   await s.runChecklist('parking');
   assert.ok(x.commands.includes('laminar/B738/engine/mixture1_cutoff') && x.commands.at(-1) === 'laminar/B738/switch/battery_up');
 });
+
+test('brakes and tiller use the aircraft own axes where it has them', () => {
+  const x = new FakeClient(), own = new Systems(x, PROFILES.find(p => p.id === 'zibo738'), quiet), std = new Systems(x, PROFILES.find(p => p.id === 'b738'), quiet);
+  own.brakes(0.158); own.tiller(0.4); std.brakes(0.3); std.tiller(0.4);
+  assert.ok(Math.abs(x.values.get('laminar/B738/axis/left_toe_brake') - 0.5) < 0.01);
+  assert.equal(x.values.get('laminar/B738/axis/nosewheel'), 0.4);
+  assert.equal(x.values.get('sim/cockpit2/controls/right_brake_ratio'), 0.3);
+  own.brakes(0);
+  assert.equal(x.values.get('laminar/B738/axis/right_toe_brake'), 0);
+});

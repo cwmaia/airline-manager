@@ -39,7 +39,7 @@ class FakeJet {
         if (this.broken.includes(k)) return;
         const on = this.ap[k] > 0;
         if (lat.includes(k)) { for (const x of lat) this.ap[x] = 0; this.ap.loc = 0; this.ap[k] = on ? 0 : 2; }
-        else if (ver.includes(k)) { for (const x of ver) this.ap[x] = 0; this.ap.gs = 0; this.ap[k] = on ? 0 : 2; if (k === 'vs') this.d.vs = this.vs(); if (k === 'alt') this.hold = this.d.altitude; }
+        else if (ver.includes(k)) { for (const x of ver) this.ap[x] = 0; if (this.ap.gs === 2) this.ap.gs = 0; this.ap[k] = on ? 0 : 2; if (k === 'vs') this.d.vs = this.vs(); if (k === 'alt') this.hold = this.d.altitude; }
         else if (k === 'apr') { this.ap.apr = on ? 0 : 1; if (!on) { this.ap.loc = 1; this.ap.gs = 1; } }
         else if (k === 'at') this.ap.at = on ? 0 : this.p.autothrottleClimbs ? 2 : 1;
         else if (k === 'servos') this.ap.servos = 1;
@@ -79,7 +79,7 @@ class FakeJet {
       this.gsDef = inRange ? (3 - Math.atan2((this.alt - this.elevFt) / 6076, 0.16 - g.along) * 180 / Math.PI) / 0.28 : 9;
       const c = bearingDeg(this.arr, this.arr.far);
       if (a.apr && a.loc === 1 && Math.abs(this.locHdef) < 1.5) { a.loc = 2; a.hdg = a.gpss = 0; }
-      if (a.apr && a.loc === 2 && a.gs === 1 && Math.abs(this.gsDef) < 0.3) { a.gs = 2; a.alt = a.vs = a.flc = 0; }
+      if (!this.deadGs && a.apr && a.loc === 2 && a.gs === 1 && Math.abs(this.gsDef) < 0.3) { a.gs = 2; a.alt = a.vs = a.flc = 0; }
       this.course = c; this.locNm = g.right;
     }
     if (apOn) {
@@ -286,7 +286,7 @@ test('a short hop at a low cruise works too', () => goodLanding(fly({ legsNm: 85
 test('a runway without an ILS is flown on our own 3 degree path', () => goodLanding(fly({ ils: false })));
 
 test('a glideslope that never captures is flown in vertical speed', () => {
-  const r = fly({ each: jet => { if (jet.ap.gs) jet.ap.gs = 1; } });
+  const r = fly({ setup: jet => { jet.deadGs = true; } });
   assert.ok(r.text.includes('No glideslope'), r.text);
   goodLanding(r);
 });
@@ -311,6 +311,17 @@ test('takes over a flight that is already in the air', () => {
   } });
   assert.ok(r.text.includes('next FIX50, climb'), r.text);
   goodLanding(r);
+});
+
+for (const [name, below] of [['on the glideslope', 0], ['below it', 500], ['above it', -250]]) test(`landing practice: starts 12 miles out ${name}`, () => {
+  const r = fly({ id: 'zibo738', setup: (jet, f) => {
+    const c = bearingDeg(jet.arr, jet.arr.far);
+    Object.assign(jet, offsetNm(jet.arr, c + 180, 12), { alt: 200 + 12 * 318 - below, v: 88, hdg: c, pitch: 3, gear: false, flapsLabel: '0', n1: [55, 55], thr: 0.45 });
+    f.resumeAt(jet.state());
+  } });
+  goodLanding(r);
+  assert.ok(r.text.includes('Glideslope captured'), r.text);
+  assert.ok(r.text.includes('500, stable'), r.text);
 });
 
 test('a dead LNAV or level change button does not end the flight', () => goodLanding(fly({ broken: ['gpss', 'flc'] })));

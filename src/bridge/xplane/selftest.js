@@ -49,7 +49,8 @@ export async function selfTest(xp, profile, { say = console.log } = {}) {
   if (profile.tiller) await move('nosewheel by tiller', [[profile.tiller, 0.4]], [[profile.tiller, 0]], wheel);
   await write([[JOY, 0]]);
 
-  await move('brake pedal (lever only, not the brakes themselves)', [[`${C2}controls/left_brake_ratio`, 0.5]], [[`${C2}controls/left_brake_ratio`, 0]], `${C2}controls/left_brake_ratio`, 600);
+  const pedals = sys.groundDatarefs().slice(0, 2);
+  await move('brake pedals (levers only, not the brakes themselves)', pedals.map(n => [n, 0.6]), pedals.map(n => [n, 0]), `${C2}controls/left_brake_ratio`, 600);
   const flap0 = await get(sys.flapHandle);
   await move('flap lever', [[sys.flapHandle, profile.flaps[Object.keys(profile.flaps)[1]]]], [[sys.flapHandle, flap0]], `${C2}controls/flap_handle_deploy_ratio`, 5000);
   const sb = profile.switches.speedbrake;
@@ -90,4 +91,55 @@ export async function selfTest(xp, profile, { say = console.log } = {}) {
   await sleep(300);
   say(`Self test done: ${results.filter(r => r.ok).length} of ${results.length} controls answered. Parking brake is set.`);
   return results;
+}
+
+// Lined up on an empty runway: a slow roll that proves steering and brakes.
+export async function rollTest(xp, profile, { say = console.log } = {}) {
+  const P = 'sim/flightmodel/position/', T = `${C2}engine/actuators/throttle_ratio_all`, KT = 0.514444;
+  const READ = [`${P}groundspeed`, `${P}true_psi`, `${P}R`, 'sim/flightmodel/failures/onground_any', `${M2}gear/tire_steer_command_deg`, `${C2}controls/left_brake_ratio`];
+  const sys = new Systems(xp, profile, { say: () => {} });
+  await sys.attach();
+  await xp.lookup([T, ...sys.groundDatarefs(), ...(profile.thrustLever ? [profile.thrustLever] : [])]);
+  await xp.subscribe(READ); await sleep(500);
+  const v = n => first(xp.values.get(n)), gs = () => v(READ[0]) / KT;
+  if (!v(READ[3]) || gs() > 0.5) throw new Error('The roll test starts parked on the runway.');
+  const thrust = t => xp.set([[T, t], ...(profile.thrustLever ? [[profile.thrustLever, t]] : [])]);
+  const halt = async () => {
+    thrust(0); sys.tiller(0);
+    for (let i = 0; i < 400 && gs() > 0.2; i++) { sys.brakes(0.6); await sleep(50); }
+    const held = await sys.parkingBrake(true); sys.brakes(0);
+    return held;
+  };
+  let stopped = false;
+  const stop = async () => { stopped = true; await halt(); say('Stopped, parking brake set.'); process.exit(1); };
+  process.once('SIGINT', stop);
+  // Repeats `each` every 50 ms until `until` is true; false when time ran out.
+  const loop = async (seconds, each, until = () => false) => {
+    for (let t = 0; t < seconds * 20 && !stopped; t++) {
+      if (gs() > 15) throw new Error('faster than 15 knots');
+      each(t / 20); if (until()) return true;
+      await sleep(50);
+    }
+    return false;
+  };
+  try {
+    if (!await sys.parkingBrake(false)) throw new Error('the parking brake did not release');
+    const rolling = await loop(30, t => thrust(Math.min(0.35, 0.12 + t * 0.012)), () => gs() > 8);
+    thrust(0);
+    say(`${rolling ? 'OK  ' : 'NO  '} rolling: ${gs().toFixed(1)} kt`);
+    if (!rolling) return;
+    for (const r of [0.08, -0.08]) {
+      const h0 = v(READ[1]);
+      await loop(2, () => sys.tiller(r));
+      const turned = ((v(READ[1]) - h0 + 540) % 360) - 180;
+      say(`${turned * r > 0 && Math.abs(turned) > 0.5 ? 'OK  ' : 'NO  '} tiller ${r}: wheel ${show(v(READ[4]))} deg, turned ${turned.toFixed(1)} deg at ${gs().toFixed(1)} kt`);
+    }
+    sys.tiller(0);
+    const from = gs(), t0 = Date.now();
+    const done = await loop(15, () => sys.brakes(0.3), () => gs() < 0.3);
+    say(`${done ? 'OK  ' : 'NO  '} brakes at 0.3 (pedal reads ${show(v(READ[5]))}): ${from.toFixed(1)} to ${gs().toFixed(1)} kt in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  } catch (e) { say(`NO   roll test stopped: ${e.message}`); } finally {
+    process.off('SIGINT', stop);
+    say(`${await halt() ? 'OK  ' : 'NO  '} parking brake set, ${gs().toFixed(1)} kt.`);
+  }
 }

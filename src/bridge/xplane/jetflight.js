@@ -351,6 +351,11 @@ export class JetFlight {
     const nav = this.navigate(s);
     const nm = this.distanceToGo(s);
     this.targetFt = this.pathFt(nm);
+    // Already on final above the platform: stay level until the glideslope comes
+    // down to us, then follow it, instead of diving to the platform.
+    const glide = this.elev + nm * FT_PER_NM;
+    const above = nav.final && s.alt > this.elev + 3150, onSlope = above && s.alt > glide - 100;
+    if (above) this.targetFt = Math.min(s.alt, Math.max(glide, this.targetFt));
     if (s.ra < 100 && nav.final && this.flaps === this.p.approach.at(-1).flaps) return this.takeOver(s);
     if (nav.final && nav.g.along > nav.g.len + 0.15) return this.goAround(s, 'too high to land');
     if (!this.autopilotOn(s, nav.track)) { this.manualThrust(s); return; }
@@ -377,7 +382,8 @@ export class JetFlight {
 
     // Arm APP once we are cutting towards the localizer; X-Plane captures it.
     const armable = this.ils && nav.final && Math.abs(nav.g.right) < 2.5 && Math.abs(wrap(s.trk - this.arrCourse)) < 60;
-    if (armable && !this.gsOn(s)) this.want('apr', s);
+    // Heading and a pitch mode come first, so their buttons do not cancel it.
+    if (armable && !this.gsOn(s) && (s.ap.hdg > 0 || s.ap.gpss > 0 || s.ap.loc > 0) && (s.ap.vs > 0 || s.ap.alt > 0 || s.ap.flc > 0)) this.want('apr', s);
     if (this.locOn(s)) this.once(`loc${this.goArounds}`, () => this.say('Localizer captured.'));
     else this.lateral(s, nav);
 
@@ -394,10 +400,10 @@ export class JetFlight {
       const floor = levelOff ? Math.round((this.elev + 3000) / 100) * 100 : Math.floor(this.elev / 100) * 100;
       this.crew.dial('altitude', floor);
       const err = this.targetFt - s.alt;
-      const slope = nm > 16 ? 285 : nm * FT_PER_NM < 3000 ? FT_PER_NM : 0;
+      const slope = onSlope ? FT_PER_NM : nm > 16 ? 285 : nm * FT_PER_NM < 3000 ? FT_PER_NM : 0;
       const vs = clamp(-slope * s.gs / 60 + err * (nm < 16 ? 3 : 1.5), nm < 12 ? -1100 : -2800, 0);
       if (s.ap.alt === 2 && levelOff && Math.abs(s.alt - floor) < 250) { /* level at the platform, waiting for the glideslope */ }
-      else if (vs < -100 || s.ap.vs > 0) { if (this.want('vs', s)) this.crew.dial('vs', Math.round(vs / 100) * 100); }
+      else if (vs < -100 || s.ap.vs > 0 || !s.ap.alt) { if (this.want('vs', s)) this.crew.dial('vs', Math.round(vs / 100) * 100); }
     }
 
     if (s.ra < 1000 && nav.final) this.once(`1000${this.goArounds}`, () => this.say('1,000.'));

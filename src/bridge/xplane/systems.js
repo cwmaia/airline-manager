@@ -80,6 +80,18 @@ export class Systems {
     return Math.abs((Array.isArray(v) ? v[index ?? 0] : v) - value) < 0.1;
   }
 
+  // Datarefs the ground controls below write, to look up beforehand.
+  groundDatarefs() { return [...(this.p.brakeAxis?.datarefs ?? PEDALS), ...(this.p.tiller ? [this.p.tiller] : [])]; }
+
+  // Brakes both wheels, 0 to 1 of what they can do.
+  brakes(ratio) {
+    const a = this.p.brakeAxis;
+    this.x.set((a?.datarefs ?? PEDALS).map(n => [n, a ? Math.max(0, ratio) ** (1 / a.curve) : ratio]));
+  }
+
+  // Turns the nosewheel, -1 left to 1 right, where the aircraft has its own tiller.
+  tiller(ratio) { if (this.p.tiller) this.x.set([[this.p.tiller, ratio]]); }
+
   flapsLabel() {
     const r = this.raw(this.flapHandle);
     if (r === undefined) return undefined;
