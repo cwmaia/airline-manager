@@ -7,7 +7,7 @@
 //   npm run jet -- --load      parked: fuel, payload and the route into the FMC
 //   npm run jet -- --selftest  parked, engines running: moves each control a little and
 //                              reports what answers. For an aircraft we have not flown yet.
-//   npm run jet -- --rolltest  lined up on an empty runway: rolls to 8 kt, steers, brakes
+//   npm run jet -- --rolltest  lined up on an empty runway: rolls slowly, steers, brakes
 //   npm run jet                lined up on the departure runway, engines running
 //                              (or already in the air: it takes over from there)
 //
@@ -118,7 +118,7 @@ async function practiceStart(xp) {
 async function main() {
   const xp = new XPlaneClient(args.xplane || `http://${settings.xplane.host}:${settings.xplane.port}`);
   if (args.practice) await practiceStart(xp);
-  await xp.connect();
+  await (args.practice ? xp.connectSoon() : xp.connect());
   const path = decodeBytes(await xp.get('sim/aircraft/view/acf_relative_path'));
   const profile = profileFor(path);
   if (profile?.kind !== 'jet') throw new Error(`Load X-Plane's own Boeing 737-800 or Airbus A330-300, or the Zibo 737, first (found ${profile?.name ?? path}).`);
@@ -263,6 +263,7 @@ async function main() {
   if (airborne) {
     if (args.practice && v('paused')) {
       if (Math.min(...v('n1').slice(0, profile.engines)) < 15) throw new Error('The engines are not running in the practice start. X-Plane is paused.');
+      crew.throttle(0.5);   // the engines start at idle, and need seconds to spin up
       await xp.command('sim/operation/pause_toggle');
     }
     flight.resumeAt(state(0));

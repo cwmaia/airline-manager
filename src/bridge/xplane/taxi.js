@@ -6,6 +6,12 @@ const KT = 0.514444, G = 9.81, DEG = Math.PI / 180;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapRad = a => Math.atan2(Math.sin(a), Math.cos(a));
 
+// Moves a brake pedal towards the wanted slowdown (error in m/s²). In steps of
+// its own size, so fierce brakes get small steps and weak ones large.
+export function squeeze(pedal, error, dt, max = 0.5) {
+  return clamp(Math.max(pedal || 0, 0.015) * Math.exp(clamp(error, -2, 1.5) * 0.7 * dt), 0.015, max);
+}
+
 // Flat metres east (x) and north (y) of a reference point; fine for one airport.
 export function localFrame(ref) {
   const kx = 111320 * Math.cos(ref.lat * DEG), ky = 110574 + 1120 * Math.sin(ref.lat * DEG) ** 2;
@@ -137,7 +143,7 @@ export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', s
 
 // Rounds each corner with an arc and returns a point about every metre:
 // { x, y, brg, s, k: 1/radius, v: speed limit in m/s }.
-export function buildPath(points, { radius = 32, straightKt = 18, decel = 0.45, runwayM = 0, runwayKt = 35, runwayDecel = 1.2 } = {}) {
+export function buildPath(points, { radius = 32, straightKt = 18, decel = 0.45, runwayM = 0, runwayKt = 35, runwayDecel = 0.9 } = {}) {
   const raw = [{ ...points[0], k: 0 }];
   const seg = (to, k) => {
     const a = raw.at(-1), d = dist(a, to), n = Math.ceil(d);
@@ -216,13 +222,28 @@ export class TaxiPilot {
     const want = left <= 0.3 ? 0 : path[Math.min(path.length - 1, at + Math.round(v * 0.7))].v;
     const target = left <= 0.3 ? 0 : Math.max(want, 0.6);
     const over = v - target;
-    if (over > (target > 7 ? 1.5 : 0.3)) this.braking = true;
-    if (over < (target > 7 ? -0.5 : 0)) this.braking = false;
-    if (target === 0) this.braking = true;
+    this.slowing = (this.slowing ?? 0) + (((this.v0 ?? v) - v) / Math.max(dt, 0.01) - (this.slowing ?? 0)) * Math.min(1, dt / 0.4);
+    this.v0 = v;
+    // The slowdown that the next corners and the stand ask for.
+    let need = 0;
+    for (let i = at; i < path.length && path[i].s < here.s + 300; i += 2) need = Math.max(need, (v * v - path[i].v ** 2) / (2 * Math.max(2.5, path[i].s - here.s)));
+    if (target === 0 || need > 0.4 || over > (target > 7 ? 1.5 : 0.3)) this.braking = true;
+    else if (need < 0.15 && over < 0) this.braking = false;
     let brake = 0;
-    if (this.braking) { this.thr = 0; brake = target === 0 ? 0.6 : clamp(0.05 + over * 0.12, 0.05, 0.6); }
-    else if (over < -0.4) this.thr = clamp(this.thr + clamp(-over, 0, 2) * 0.02 * dt, 0, this.maxThrottle);
-    else this.thr = Math.max(0, this.thr - 0.05 * dt);
+    if (this.braking) {
+      this.thr = 0;
+      // Squeezed by the slowdown we feel, and eased off just before standstill.
+      const goal = target === 0 ? clamp(v * 0.8, 0.2, 0.8) : clamp(need * 1.1, 0.3, 1.3);
+      this.pedal = squeeze(this.pedal || (this.lastPedal ?? 0) * 0.5, goal - this.slowing, dt);
+      this.lastPedal = this.pedal;
+      brake = target === 0 && v < 0.15 ? Math.max(this.pedal, 0.12) : this.pedal;
+    } else {
+      this.pedal = 0;
+      // Jets keep pushing for seconds after the levers close, so look ahead.
+      const soon = over - this.slowing * 4;
+      if (soon < -0.4) this.thr = clamp(this.thr + clamp(-soon, 0, 2) * 0.02 * dt, 0, this.maxThrottle);
+      else this.thr = Math.max(0, this.thr - 0.06 * dt);
+    }
     this.stillFor = v < 0.3 && !this.braking ? this.stillFor + dt : 0;
     return { yaw, throttle: this.thr, brake, off, left, limit: target / KT, stopped: target === 0 && v < 0.15, lost: Math.abs(off) > 12, stuck: this.stillFor > 40 };
   }

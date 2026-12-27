@@ -7,7 +7,7 @@
 // This file holds the decisions only. It reads a plain state object and acts
 // through `crew` (see scripts/xplane-jet.mjs), so tests fly it without the sim.
 import { distanceKm, bearingDeg } from '../../world/geo.js';
-import { planTaxi, buildPath, TaxiPilot } from './taxi.js';
+import { planTaxi, buildPath, TaxiPilot, squeeze } from './taxi.js';
 
 const NM = 1.852, G = 9.81, KT = 0.514444, FT_M = 0.3048;
 const FT_PER_NM = Math.tan(3 * Math.PI / 180) * 6076.12;   // 3 degree path
@@ -126,7 +126,7 @@ export class JetFlight {
     this.thrustSet = true;
     this.pitchCmd = s.pitch;
     const nm = this.distanceToGo(s);
-    this.phase = this.pathFt(nm) < s.alt + 500 ? 'approach' : s.alt < this.cruiseFt - 300 ? 'climb' : 'cruise';
+    this.phase = nm < 16 || this.pathFt(nm) < s.alt + 500 ? 'approach' : s.alt < this.cruiseFt - 300 ? 'climb' : 'cruise';
     if (this.phase === 'climb') { this.crew.dial('altitude', this.cruiseFt); this.pendingFlaps = '0'; }
     this.speed(this.goArounds ? 210 : this.cruiseSpeed(s.alt, this.phase === 'approach'));
     this.say(`I have it. ${Math.round(nm)} miles to go, next ${this.legs[this.leg].ident}, ${this.phase}.`);
@@ -506,7 +506,7 @@ export class JetFlight {
   pickExit(s) {
     this.route = null;
     if (!this.airport) return;
-    const r = planTaxi(this.airport, { runway: this.arr, position: s, speedKt: s.gs, size: this.p.taxi.size, standName: this.standName });
+    const r = planTaxi(this.airport, { runway: this.arr, position: s, speedKt: s.gs, size: this.p.taxi.size, standName: this.standName, decel: 1.6 });
     if (r.reason) { this.say(`I will stop on the runway: ${r.reason}.`); return; }
     const along = r.onRunway(r.frame.xy(s)).along;
     const path = buildPath(r.points, { radius: this.p.taxi.radiusM, runwayM: Math.max(0, r.exitAlong - along) });
@@ -531,7 +531,8 @@ export class JetFlight {
     this.crew.reverse(rev);
     // Brake only as much as the exit (or the runway end) needs, on top of the reversers.
     const v = s.gs * KT;
-    this.slowing = (this.slowing ?? 0) + ((-(s.accel ?? 0) * KT) - (this.slowing ?? 0)) * Math.min(1, dt / 0.5);
+    this.slowing = (this.slowing ?? 0) + (((this.v0 ?? v) - v) / Math.max(dt, 0.01) - (this.slowing ?? 0)) * Math.min(1, dt / 0.5);
+    this.v0 = v;
     let brake = 0;
     if (this.rejected) brake = 0.9;
     else if (s.pitch < 2.5) {
@@ -539,7 +540,8 @@ export class JetFlight {
       const need = (v * v - (this.route?.exitV ?? 0) ** 2) / (2 * Math.max(5, toExit));
       if (this.route && need > 3 && s.gs > 25) { this.say('Too fast for that exit, taking a later one.'); this.pickExit(s); }
       const goal = this.route ? need : Math.max(need, s.gs < 60 ? 1.2 : 0.8);
-      this.brk = clamp((this.brk ?? 0) + (Math.min(goal, 3) * 1.08 - this.slowing) * 0.12 * dt, 0, 0.6);
+      // squeezed on slowly, and never harder than a firm normal stop
+this.brk = squeeze(this.brk, Math.min(goal * 1.08, 2.4) - this.slowing, dt);
       brake = goal < 0.4 ? 0 : this.brk;
     }
     this.crew.hands({
@@ -567,7 +569,7 @@ export class JetFlight {
     if (c.left < 80) this.once('turnin', () => this.say(`${r.stand.name} ahead, slowly in.`));
     if (c.lost || c.stuck) {
       this.crew.throttle(0);
-      this.crew.hands({ pitch: 0, roll: 0, yaw: 0, brake: 0.6 });
+      this.crew.hands({ pitch: 0, roll: 0, yaw: 0, brake: 0.25 });
       this.once('giveup', () => this.say(c.lost ? 'I am off the taxi line, stopping. Your aircraft, captain.' : 'We are not moving. Your aircraft, captain.'));
       if (s.gs > 0.5) { this.pilot.path = [this.pilot.path[this.pilot.i]]; this.pilot.i = 0; return; }
       this.crew.stopped(); this.phase = 'done'; return;

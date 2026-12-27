@@ -42,6 +42,13 @@ export class XPlaneClient {
     if (!r.ok) throw new Error(`X-Plane did not start the flight: ${r.status} ${await r.text()}`);
   }
 
+  // X-Plane refuses connections for a while when it has just loaded a flight.
+  async connectSoon(seconds = 90) {
+    for (let i = 0; ; i++) {
+      try { return await this.connect(); } catch (e) { if (i >= seconds / 2) throw e; await new Promise(r => setTimeout(r, 2000)); }
+    }
+  }
+
   connect() {
     const url = this.base.replace(/^http/, 'ws') + '/api/v3';
     return new Promise((resolve, reject) => {

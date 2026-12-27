@@ -104,9 +104,11 @@ export async function rollTest(xp, profile, { say = console.log } = {}) {
   const v = n => first(xp.values.get(n)), gs = () => v(READ[0]) / KT;
   if (!v(READ[3]) || gs() > 0.5) throw new Error('The roll test starts parked on the runway.');
   const thrust = t => xp.set([[T, t], ...(profile.thrustLever ? [[profile.thrustLever, t]] : [])]);
+  let pedal = 0.02;
   const halt = async () => {
     thrust(0); sys.tiller(0);
-    for (let i = 0; i < 400 && gs() > 0.2; i++) { sys.brakes(0.6); await sleep(50); }
+    for (let i = 0; i < 600 && gs() > 0.2; i++) { pedal = Math.min(0.5, pedal + 0.004); sys.brakes(pedal); await sleep(50); }
+    await sleep(1000);
     const held = await sys.parkingBrake(true); sys.brakes(0);
     return held;
   };
@@ -124,7 +126,7 @@ export async function rollTest(xp, profile, { say = console.log } = {}) {
   };
   try {
     if (!await sys.parkingBrake(false)) throw new Error('the parking brake did not release');
-    const rolling = await loop(30, t => thrust(Math.min(0.35, 0.12 + t * 0.012)), () => gs() > 8);
+    const rolling = await loop(30, t => thrust(Math.min(0.35, 0.12 + t * 0.012)), () => gs() > 4.5);
     thrust(0);
     say(`${rolling ? 'OK  ' : 'NO  '} rolling: ${gs().toFixed(1)} kt`);
     if (!rolling) return;
@@ -136,8 +138,8 @@ export async function rollTest(xp, profile, { say = console.log } = {}) {
     }
     sys.tiller(0);
     const from = gs(), t0 = Date.now();
-    const done = await loop(15, () => sys.brakes(0.3), () => gs() < 0.3);
-    say(`${done ? 'OK  ' : 'NO  '} brakes at 0.3 (pedal reads ${show(v(READ[5]))}): ${from.toFixed(1)} to ${gs().toFixed(1)} kt in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    const done = await loop(15, () => { pedal = Math.min(0.3, pedal + 0.002); sys.brakes(pedal); }, () => gs() < 0.3);
+    say(`${done ? 'OK  ' : 'NO  '} brakes squeezed to ${pedal.toFixed(2)} (pedal reads ${show(v(READ[5]))}): ${from.toFixed(1)} to ${gs().toFixed(1)} kt in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   } catch (e) { say(`NO   roll test stopped: ${e.message}`); } finally {
     process.off('SIGINT', stop);
     say(`${await halt() ? 'OK  ' : 'NO  '} parking brake set, ${gs().toFixed(1)} kt.`);
