@@ -15,6 +15,7 @@
 //   --arr 18, --dep 12   use these runways instead of the plan's
 //   --direct             leave out the plan's departure and arrival procedures
 //   --ofp plan.xml       use this downloaded SimBrief XML instead of the latest plan online
+//   --vspeeds 138/140/149  V1, VR and V2 from the flight computer's takeoff page
 //   --no-lnav            steer the route with the heading knob, not the flight computer
 //   --stand "Gate 9"     park here; otherwise it picks the handiest stand
 //   --practice 12        landing practice: starts a NEW flight 12 nm out on final
@@ -301,6 +302,12 @@ async function main() {
   const burn = plan.fuelKg.takeoff && plan.fuelKg.landing ? plan.fuelKg.takeoff - plan.fuelKg.landing : 0;
   const flight = new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, airport, stand: args.stand, noseM: nose > 2 && nose < 40 ? nose : undefined, landingMassKg: airborne ? massKg : massKg - burn });
 
+  // the takeoff speeds the captain has in the flight computer
+  const v3 = String(args.vspeeds ?? '').split('/').map(Number);
+  if (args.vspeeds) {
+    if (v3.length !== 3 || !v3.every(n => n > 90 && n < 200) || v3[0] > v3[1] || v3[1] > v3[2]) throw new Error('Give the takeoff speeds like this: --vspeeds 138/140/149');
+    [flight.v1, flight.vr, flight.v2] = v3;
+  }
   if (args['no-lnav']) { flight.lnav = 'failed'; say('I steer the route myself in heading mode.'); }
   set({ hsi: 0 });
   // A switched-off autothrottle ignores the speed button.
