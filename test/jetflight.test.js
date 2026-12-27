@@ -140,7 +140,7 @@ class FakeJet {
     const g = s.onGround && this.alt <= this.elevFt ? { n: this.v * Math.cos(this.hdg * Math.PI / 180), e: this.v * Math.sin(this.hdg * Math.PI / 180) } : this.gsVec();
     this.lat += g.n * dt / 111195; this.lon += g.e * dt / (111195 * Math.cos(this.lat * Math.PI / 180));
     this.alt += this.v * Math.sin(this.gamma) * dt / FT;
-    if (this.alt <= this.elevFt) { if (wasAir) { this.tdVs = this.vs(); this.tdIas = s.ias; } this.alt = this.elevFt; this.gamma = Math.max(0, this.gamma); }
+    if (this.alt <= this.elevFt + 0.01) { if (wasAir) { this.tdVs = this.vs(); this.tdIas = s.ias; } this.alt = this.elevFt; this.gamma = Math.max(0, this.gamma); }
   }
 }
 
