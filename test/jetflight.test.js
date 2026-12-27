@@ -7,6 +7,9 @@ import { PROFILES } from '../src/bridge/xplane/aircraft.js';
 import { JetFlight, offsetNm, onLeg, machToKts, arrivalPoints, clamp, wrap } from '../src/bridge/xplane/jetflight.js';
 import { Fmc, lineKey, typeKeys } from '../src/bridge/xplane/fmc.js';
 import { parseLocalizerRow, findIls } from '../src/bridge/xplane/navdat.js';
+import { parseTaxi } from '../src/bridge/xplane/aptdat.js';
+import { planTaxi } from '../src/bridge/xplane/taxi.js';
+import { Systems } from '../src/bridge/xplane/systems.js';
 import { bearingDeg } from '../src/world/geo.js';
 
 const profile = id => PROFILES.find(p => p.id === id);
@@ -49,7 +52,7 @@ class FakeJet {
       checklist: n => { if (n === 'after takeoff') this.gear = false; }, baro: () => {},
       tuneIls: i => { this.ils = i; }, disconnect: () => { this.ap.servos = 0; this.ap.at = 0; },
       goAround: () => { for (const k of [...lat, ...ver, 'apr', 'loc', 'gs', 'at']) this.ap[k] = 0; },
-      reverse: r => { this.rev = r; }, stopped: () => { this.isStopped = true; },
+      reverse: r => { this.rev = r; }, stopped: () => { this.isStopped = true; }, parked: () => { this.isParked = true; },
     };
   }
   sigma() { return Math.exp(-this.alt * FT / 9500); }
@@ -97,8 +100,8 @@ class FakeJet {
     } else this.pc = null;
     if (a.at === 1) this.thr = clamp((this.ati ??= this.thr) + (this.d.speed - s.ias) * 0.05 , 0, 0.95), this.ati = clamp(this.ati + (this.d.speed - s.ias) * 0.004 * dt, 0, 0.95); else this.ati = null;
     // attitude: the stick commands a rate that builds up over a third of a second
-    const lag = 1 - Math.exp(-dt / 0.35), eff = clamp(s.ias / 110, 0, 1.2);
-    const qT = apOn ? clamp((pitchT - this.pitch) * 1.2, -3, 3) : (this.h.pitch ?? 0) * 9 * eff;
+    const lag = 1 - Math.exp(-dt / (this.lagS ?? 0.35)), eff = clamp(s.ias / 110, 0, 1.2);
+    const qT = apOn ? clamp((pitchT - this.pitch) * 1.2, -3, 3) : (this.h.pitch ?? 0) * 9 * eff * (this.elevator ?? 1);
     const pT = apOn ? clamp((bankT - this.roll) * 0.9, -7, 7) : (this.h.roll ?? 0) * 18 * eff;
     this.q += (qT - this.q) * lag; this.pr += (pT - this.pr) * lag;
     this.pitch += this.q * dt; this.roll += this.pr * dt;
@@ -115,8 +118,14 @@ class FakeJet {
     if (s.onGround && L * Math.cos(this.gamma) < W) {
       this.gamma = 0;
       const brake = (this.h.brake ?? 0) * 3.2 + this.rev * 1.2 + 0.15;
-      const F = this.rev ? 0 : T; this.v = Math.max(0, this.v + ((F - D) / this.m - (this.thr > 0.3 && !this.rev ? 0.15 : brake)) * dt);
+      const F = this.rev ? 0 : T * (s.gs < 60 ? 0.6 : 1); this.v = Math.max(0, this.v + ((F - D) / this.m - (this.thr > 0.35 && !this.rev ? 0.15 : brake)) * dt);
       this.r += (((this.h.yaw ?? 0) * 14 * clamp(s.gs / 60, 0.3, 1)) - this.r) * lag; this.hdg = (this.hdg + this.r * dt + 360) % 360;
+      // slow enough, the nosewheel steers it like a bicycle; its reach shrinks with speed
+      if (s.gs < 45) {
+        const w = clamp((this.h.yaw ?? 0), -1, 1) * clamp(78 - s.gs * 1.6, 7, 78) * (this.tiller ?? 1);
+        this.wheel = (this.wheel ?? 0) + clamp(w - (this.wheel ?? 0), -25 * dt, 25 * dt);
+        this.r = this.v / 15.4 * Math.tan(this.wheel * Math.PI / 180) * 180 / Math.PI;
+      }
       if (this.v > 1) { const c = this.gsVec(); this.track = Math.atan2(c.e, c.n); }
     } else {
       const roll = this.roll * Math.PI / 180;
@@ -184,6 +193,86 @@ for (const id of ['b738', 'a333']) {
     assert.ok(r.text.includes('Next DOWNWIND'));
   });
 }
+
+test('the flare still works with a heavy, slow elevator', () => {
+  for (const [elevator, lagS] of [[0.5, 0.35], [1, 0.7], [0.4, 0.6], [1.6, 0.3]]) {
+    const r = fly({ each: (jet, f) => { if (f.phase === 'landing') Object.assign(jet, { elevator, lagS }); } });
+    assert.ok(jetVs(r) < 320, `elevator ${elevator}, lag ${lagS}: ${jetVs(r)} fpm`);
+  }
+});
+const jetVs = r => Math.abs(r.jet.tdVs);
+
+// A made-up airport: runway 16, a fast exit and a square one, an apron taxiway
+// and stands on its far side.
+function airport(rw) {
+  const course = bearingDeg(rw, rw.far), at = (along, right) => offsetNm(offsetNm(rw, course, along / 1852), course + 90, right / 1852);
+  const row = p => `${p.lat.toFixed(8)} ${p.lon.toFixed(8)}`, stand = (al, name, size, rest = 'jets') => `1300 ${row(at(al, 260))} ${((course + 90) % 360).toFixed(1)} gate ${rest} ${name}\n1301 ${size} airline`;
+  return parseTaxi(`1201 ${row(at(0, 0))} both 0
+1201 ${row(at(900, 0))} both 1
+1201 ${row(at(1900, 0))} both 2
+1201 ${row(at(2600, 0))} both 3
+1201 ${row(at(2050, 90))} both 4
+1201 ${row(at(2200, 160))} both 5
+1201 ${row(at(2600, 160))} both 6
+1201 ${row(at(900, 160))} both 7
+1202 0 1 twoway runway 16/34
+1202 1 2 twoway runway 16/34
+1202 2 3 twoway runway 16/34
+1202 1 7 twoway taxiway_C A
+1202 2 4 twoway taxiway_E B
+1202 4 5 twoway taxiway_E B
+1202 3 6 twoway taxiway_E C
+1202 7 5 twoway taxiway_E M
+1202 5 6 twoway taxiway_E M
+${stand(2300, 'Gate 1', 'E', 'heavy|jets')}
+${stand(2380, 'Gate 2', 'C')}
+${stand(2460, 'Gate 3', 'B')}`.split('\n'));
+}
+
+for (const [name, opts, change] of [
+  ['parks at the handiest gate that fits', {}, {}], ['a named gate', { stand: 'Gate 1' }, {}],
+  ['with weak nosewheel steering', {}, { tiller: 0.6 }], ['with sharp nosewheel steering', {}, { tiller: 1.3 }], ['an A330', { id: 'a333' }, {}],
+]) test(`taxi in: ${name}`, () => {
+  let maxOff = 0, maxTurnKt = 0;
+  const { id, stand } = opts;
+  const r = fly({ id, legsNm: 85, cruiseFt: 12000, setup: (jet, f) => { f.airport = airport(f.arr); f.standName = stand ?? null; Object.assign(jet, change); },
+    each: (jet, f) => { if (f.phase === 'taxi') { maxOff = Math.max(maxOff, Math.abs(f.pilot.last?.off ?? 0)); if (Math.abs(jet.r) > 4) maxTurnKt = Math.max(maxTurnKt, jet.state().gs); } } });
+  assert.equal(r.flight.phase, 'done', r.text);
+  assert.ok(r.jet.isParked, r.text);
+  const s = r.flight.route.stand;
+  assert.equal(s.name, stand ?? (id === 'a333' ? 'Gate 1' : 'Gate 2'));
+  const f = r.flight.route.frame, miss = Math.hypot(f.xy(r.jet).x - s.x, f.xy(r.jet).y - s.y);
+  if (process.env.TAXI) console.log(name, { miss, maxOff, maxTurnKt, hdg: wrap(r.jet.hdg - s.heading), t: r.jet.t }, r.text.split('\n').slice(-12).join('\n'));
+  assert.ok(miss < 4, `${miss} m from the stand`);
+  assert.ok(Math.abs(wrap(r.jet.hdg - s.heading)) < 6, `heading ${r.jet.hdg}, stand ${s.heading}`);
+  assert.ok(maxOff < 6, `${maxOff} m off the line`);
+  assert.ok(maxTurnKt < 16, `turned at ${maxTurnKt} kt`);
+});
+
+test('taxi routes keep to wide enough taxiways and say why when there is none', () => {
+  const rw = runway('16', -8, -35, 160), a = airport(rw), mid = offsetNm(rw, 160, 0.1);
+  const noB = { ...a, edges: a.edges.filter(e => !(e.a === '2' && e.b === '4') && e.b !== '6') };
+  assert.match(planTaxi(noB, { runway: rw, position: mid, speedKt: 60, size: 'E' }).reason, /no exit ahead/);
+  assert.equal(planTaxi(noB, { runway: rw, position: mid, speedKt: 60, size: 'C' }).names[0], 'A');
+  assert.match(planTaxi(a, { runway: rw, position: offsetNm(rw, 160, 1.5), speedKt: 60, size: 'C' }).reason, /no exit ahead/);
+  assert.match(planTaxi({ nodes: [], edges: [], stands: [] }, { runway: rw, position: mid }).reason, /no taxi routes/);
+});
+
+test('without a taxi route it stops on the runway', () => {
+  const r = fly({ setup: (jet, f) => { f.airport = { nodes: [], edges: [], stands: [] }; } });
+  assert.ok(r.text.includes('Stopped on runway 16'), r.text);
+  goodLanding(r);
+});
+
+test('the shutdown checklist skips switches already set and reports a stuck one', async () => {
+  const p = profile('b738'), pos = { 'laminar/B738/toggle_switch/taxi_light_brightness_pos': 1, 'laminar/B738/engine/slider/condition_lever1_target': 1 }, sent = [];
+  const x = { values: new Map(), set() {}, command: async c => { sent.push(c); if (c.endsWith('brightness_pos_up')) pos['laminar/B738/toggle_switch/taxi_light_brightness_pos']--; }, get: async n => pos[n] ?? (n.endsWith('battery_on') ? [0, 0] : n.endsWith('N1_percent') ? [3, 3] : 0) };
+  const done = await new Systems(x, p, { pauseMs: 0, say: () => {} }).runChecklist('parking');
+  assert.equal(sent.filter(c => c.endsWith('brightness_pos_up')).length, 1);
+  assert.equal(done.find(d => d.say.startsWith('Engine 1')).result, 'unable');
+  assert.equal(done.find(d => d.say.startsWith('Engine 2')).result, 'checked');
+  assert.ok(!sent.includes('sim/electrical/battery_1_off'));
+});
 
 test('the heading knob is not turned all the time', () => {
   let turns = 0, last, hdgSeconds = 0;

@@ -11,14 +11,17 @@
 // Use the same options for --load and for the flight:
 //   --arr 18, --dep 12   use these runways instead of the plan's
 //   --direct             leave out the plan's departure and arrival procedures
+//   --stand "Gate 9"     park here; otherwise it picks the handiest stand
 //   --practice 12        landing practice: starts a NEW flight 12 nm out on final
 //
-// Below 300 ft every step is recorded in ~/.afk-crew/landing-<time>.csv.
+// After landing it taxies to a stand and shuts the aircraft down (--no-taxi: it
+// stops on the runway instead). It does not see other traffic: keep watch.
+// From 300 ft to the stand every step is recorded in ~/.afk-crew/landing-<time>.csv.
 // Ctrl+C hands you the aircraft; the autopilot stays as it is.
 import { XPlaneClient } from '../src/bridge/xplane/webapi.js';
 import { profileFor, decodeBytes } from '../src/bridge/xplane/aircraft.js';
 import { Systems } from '../src/bridge/xplane/systems.js';
-import { findRunway } from '../src/bridge/xplane/aptdat.js';
+import { findRunway, findTaxi } from '../src/bridge/xplane/aptdat.js';
 import { findIls } from '../src/bridge/xplane/navdat.js';
 import { Fmc } from '../src/bridge/xplane/fmc.js';
 import { JetFlight, wrap } from '../src/bridge/xplane/jetflight.js';
@@ -46,7 +49,7 @@ const R = {
   ias: `${C2}gauges/indicators/airspeed_kts_pilot`, alt: `${C2}gauges/indicators/altitude_ft_pilot`,
   n1: `${C2}engine/indicators/N1_percent`, thr: `${C2}engine/actuators/throttle_ratio_all`,
   loc: `${C2}radios/indicators/nav1_hdef_dots_pilot`, gsd: `${C2}radios/indicators/nav1_vdef_dots_pilot`,
-  ground: 'sim/flightmodel/failures/onground_any', paused: 'sim/time/paused', mass: 'sim/flightmodel/weight/m_total',
+  steer: 'sim/flightmodel2/gear/tire_steer_command_deg', ground: 'sim/flightmodel/failures/onground_any', paused: 'sim/time/paused', mass: 'sim/flightmodel/weight/m_total',
 };
 const W = {
   joy: 'sim/operation/override/override_joystick',
@@ -65,9 +68,9 @@ const EXTRA_COMMANDS = ['sim/flight_controls/pitch_trim_takeoff', 'sim/autopilot
 async function check(xp, profile) {
   const sys = new Systems(xp, profile);
   const missing = [];
-  for (const n of [...Object.values(R), ...Object.values(W), QNH, ...sys.datarefs()]) await xp.lookup([n]).catch(() => missing.push(n));
+  for (const n of [...Object.values(R), ...Object.values(W), QNH, ...sys.datarefs(), ...Object.values(profile.checklists).flat().flatMap(i => i.read?.[0] ?? [])]) await xp.lookup([n]).catch(() => missing.push(n));
   const commands = [...Object.values(profile.autopilot).flatMap(a => [a.command, a.off, a.arm]).filter(Boolean),
-    ...Object.values(profile.checklists).flat().flatMap(i => i.press ?? []), profile.parkBrake.set, profile.parkBrake.release, ...EXTRA_COMMANDS].filter(Boolean);
+    ...Object.values(profile.checklists).flat().flatMap(i => i.press ?? []).filter((c, i, all) => all.indexOf(c) === i), profile.parkBrake.set, profile.parkBrake.release, ...EXTRA_COMMANDS].filter(Boolean);
   for (const n of commands) {
     const d = await xp.rest(`/commands?filter[name]=${encodeURIComponent(n)}`).catch(() => null);
     if (!d?.[0]) missing.push(n);
@@ -147,12 +150,12 @@ async function main() {
   const v = k => xp.values.get(R[k]);
   const set = o => xp.set(Object.entries(o).map(([k, x]) => [W[k], x]));
   const airborne = !v('ground');
-  const restAgl = airborne ? Number(args.rest ?? (profile.id === 'a333' ? 5 : 3)) : v('agl');
+  const restAgl = airborne ? Number(args.rest ?? 0.04) : v('agl');
 
   let queue = Promise.resolve();
   const press = cmd => { queue = queue.then(() => xp.command(cmd)).catch(e => say(e.message)); };
   const dialled = new Map();
-  let holding = false;
+  let holding = false, flows = Promise.resolve();   // checklists run one after the other
   const crew = {
     say,
     press: mode => press(profile.autopilot[mode].command),
@@ -174,7 +177,7 @@ async function main() {
     flaps: label => sys.setFlaps(label).ok,
     gear: down => sys.setSwitch('gear', down ? 1 : 0),
     speedbrake: r => sys.setSwitch('speedbrake', r),
-    checklist: name => { sys.runChecklist(name).catch(e => say(e.message)); },
+    checklist: name => { flows = flows.then(() => sys.runChecklist(name)).catch(e => say(e.message)); },
     baro: which => { const q = which === 'std' ? 29.92 : xp.values.get(QNH); set({ baro: q, baro2: q }); },
     tuneIls: i => {
       const variation = wrap(v('mpsi') - v('psi'));
@@ -185,21 +188,22 @@ async function main() {
     disconnect: () => { press('sim/autopilot/servos_off_any'); press('sim/autopilot/autothrottle_off'); },
     goAround: () => { press('sim/autopilot/take_off_go_around'); press('sim/autopilot/autothrottle_off'); },
     reverse: r => set({ reverse: -r }),
-    stopped: () => { set({ reverse: 0 }); sys.parkingBrake(true).then(ok => say(ok ? 'Parking brake set.' : 'Please set the parking brake.')); },
+    stopped: () => { set({ reverse: 0 }); flows = flows.then(() => sys.parkingBrake(true)).then(ok => say(ok ? 'Parking brake set.' : 'Please set the parking brake.')).catch(e => say(e.message)); },
+    parked: () => { crew.throttle(0); crew.stopped(); if (profile.checklists.parking) crew.checklist('parking'); },
   };
 
-  // Black box for the landing: one row per step below 300 ft.
+  // Black box: one row per step from 300 ft to the stand.
   let box = null, sent = {};
   const record = (s, flight) => {
     if (!box) {
       const file = join(dirname(SETTINGS_PATH), `landing-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`);
       mkdirSync(dirname(file), { recursive: true });
       box = createWriteStream(file);
-      box.write('t,phase,ra,ias,gs,vs,vsSmooth,pitch,pitchCmd,q,yokePitch,roll,yokeRoll,yaw,hdg,trk,throttle,n1,onGround,brake\n');
+      box.write('t,phase,ra,ias,gs,vs,vsSmooth,pitch,pitchCmd,q,yokePitch,roll,yokeRoll,yaw,hdg,trk,throttle,n1,onGround,brake,wheelDeg,taxiOffM,taxiLeftM,taxiLimitKt\n');
       say(`Recording the landing in ${file}`);
     }
     const f = (x, d = 2) => (typeof x === 'number' ? x.toFixed(d) : '');
-    box.write([f(s.t), flight.phase, f(s.ra, 1), f(s.ias, 1), f(s.gs, 1), f(s.vs, 0), f(flight.vs, 0), f(s.pitch), f(flight.pitchCmd), f(s.q), f(sent.pitch, 3), f(s.roll), f(sent.roll, 3), f(sent.yaw, 3), f(s.hdg), f(s.trk), f(s.throttle), f(s.n1[0], 1), s.onGround ? 1 : 0, f(sent.brake)].join(',') + '\n');
+    box.write([f(s.t), flight.phase, f(s.ra, 1), f(s.ias, 1), f(s.gs, 1), f(s.vs, 0), f(flight.vs, 0), f(s.pitch), f(flight.pitchCmd), f(s.q), f(sent.pitch, 3), f(s.roll), f(sent.roll, 3), f(sent.yaw, 3), f(s.hdg), f(s.trk), f(s.throttle), f(s.n1[0], 1), s.onGround ? 1 : 0, f(sent.brake), f(s.steerDeg, 1), f(flight.pilot?.last?.off, 1), f(flight.pilot?.last?.left, 0), f(flight.pilot?.last?.limit, 1)].join(',') + '\n');
   };
 
   const started = Date.now();
@@ -211,7 +215,7 @@ async function main() {
       t: (Date.now() - started) / 1000, lat: v('lat'), lon: v('lon'), alt: v('alt'), ra: Math.max(0, (v('agl') - restAgl) / FT),
       ias: v('ias'), gs, vs: v('vs'), accel, hdg: psi, trk: v('gs') > 5 ? (Math.atan2(v('vx'), -v('vz')) * 180 / Math.PI + 360) % 360 : psi,
       magvar: wrap(v('mpsi') - psi), pitch: v('theta'), roll: v('phi'), p: v('p'), q: v('q'), r: v('r'),
-      onGround: !!v('ground'), n1: v('n1').slice(0, profile.engines), throttle: v('thr'), gearDown: sys.switch('gear') === 1,
+      onGround: !!v('ground'), steerDeg: v('steer')?.[0], n1: v('n1').slice(0, profile.engines), throttle: v('thr'), gearDown: sys.switch('gear') === 1,
       locDots: v('loc'), gsDots: v('gsd'),
       ap: Object.fromEntries(Object.keys(profile.autopilot).map(k => [k, sys.apStatus(k)])),
     };
@@ -227,9 +231,10 @@ async function main() {
   process.on('SIGINT', () => { say('Your controls. Autopilot left as it is.'); finish(0); });
   xp.listeners.add(e => { if (e.closed && !done) { console.error('X-Plane closed the connection.'); process.exit(1); } });
 
+  const airport = args['no-taxi'] ? null : await findTaxi(folder, plan.to);
   const massKg = v('mass');
   const burn = plan.fuelKg.takeoff && plan.fuelKg.landing ? plan.fuelKg.takeoff - plan.fuelKg.landing : 0;
-  const flight = new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, landingMassKg: airborne ? massKg : massKg - burn });
+  const flight = new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, airport, stand: args.stand, landingMassKg: airborne ? massKg : massKg - burn });
 
   set({ hsi: 0 });
   // A switched-off autothrottle ignores the speed button.
@@ -266,13 +271,13 @@ async function main() {
     if (done || v('paused') || dt < 0.005) return;
     const s = state(dt);
     try { flight.step(s, dt); } catch (e) { console.error(e); say('Something went wrong on my side. Your controls.'); finish(1); return; }
-    if (s.ra < 300 && ['approach', 'landing', 'rollout'].includes(flight.phase)) record(s, flight);
+    if (s.ra < 300 && ['approach', 'landing', 'rollout', 'taxi'].includes(flight.phase)) record(s, flight);
     if (now - lastLog > 10000) {
       lastLog = now;
       const on = Object.entries(s.ap).filter(([, x]) => x > 0).map(([k, x]) => k.toUpperCase() + (x === 1 && k !== 'at' ? '*' : '')).join(' ');
-      say(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)} vs ${Math.round(s.vs)} thr ${s.throttle.toFixed(2)} | ${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`);
+      say(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)} vs ${Math.round(s.vs)} thr ${s.throttle.toFixed(2)} | ${flight.phase === 'taxi' ? `gs ${s.gs.toFixed(0)}, ${Math.round(flight.pilot.path.at(-1).s - flight.pilot.path[flight.pilot.i].s)} m to ${flight.route.stand.name}` : `${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`}`);
     }
-    if (flight.phase === 'done') setTimeout(() => finish(0), 6000), clearInterval(tick);
+    if (flight.phase === 'done') { clearInterval(tick); setTimeout(() => flows.then(() => finish(0)), 6000); }
   }, 50);
 }
 

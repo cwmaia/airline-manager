@@ -64,6 +64,11 @@ export class Systems {
     return b?.valve ? this.raw(b.valve) === (on ? 1 : 0) : true;
   }
 
+  async reads([name, value, index]) {
+    const v = await this.x.get(name);
+    return Math.abs((Array.isArray(v) ? v[index ?? 0] : v) - value) < 0.1;
+  }
+
   flapsLabel() {
     const r = this.raw(this.flapHandle);
     if (r === undefined) return undefined;
@@ -132,9 +137,23 @@ export class Systems {
     for (const item of list) {
       let changed = false;
       if (item.ask) { this.say(item.say); done.push({ say: item.say, result: 'asked' }); continue; }
-      if (item.press) {
-        for (const c of item.press) await this.x.command(c);
-        changed = true;
+      if (item.until) {
+        // waits, at most a minute and a half, for readings to fall to a value
+        const [name, limit, idx] = item.until;
+        for (let i = 0; i < 90; i++) {
+          const v = [await this.x.get(name)].flat();
+          if (idx.every(k => v[k] <= limit)) break;
+          await new Promise(r => setTimeout(r, this.pauseMs && 1000));
+        }
+      } else if (item.press) {
+        // one press at a time, and no more than it takes
+        for (const c of item.press) {
+          if (item.read && await this.reads(item.read)) break;
+          await this.x.command(c);
+          changed = true;
+          if (item.read) await new Promise(r => setTimeout(r, this.pauseMs));
+        }
+        if (changed && item.read && !await this.reads(item.read)) { this.say(`${item.say}: the switch did not move, please check it`); done.push({ say: item.say, result: 'unable' }); continue; }
       } else if (item.set) {
         for (const [k, v] of [item.set, ...(item.also ?? [])]) {
           if (this.switch(k) !== v) { this.setSwitch(k, v); changed = true; }

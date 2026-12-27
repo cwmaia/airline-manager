@@ -106,12 +106,17 @@ Speed follows the game clock, so at `TIME_SCALE=2` the C172 flies at twice its s
 npm run jet -- --check   # look only: are all the buttons and readings there? prints the CDU screen
 npm run jet -- --load    # parked: route file, fuel, payload, and the route into the flight computer
                          # add --arr 18 or --dep 12 to change runway, --direct to skip the SID and STAR
+npm run jet -- --practice 12 --arr 18   # NEW flight on a 12 nm final, to practise landings
+                         # add --stand "Gate 9" to choose the stand, --no-taxi to stop on the runway
 npm run jet              # lined up, engines running; or airborne, to take over mid-flight
 ```
 
 - `fmc.js` programs the flight computer by reading the CDU screen, pressing the key beside the words it needs, and checking the result.
 - `navdat.js` finds the arrival runway's ILS in X-Plane's `earth_nav.dat`.
-- `jetflight.js` makes the decisions and has no simulator code. Hand-flown takeoff; autopilot at 500 ft with LNAV on the flight computer's route; level change up; a 3 degree path down in vertical speed; heading mode onto a 13 nm final; ILS; autopilot off at 100 ft; hand-flown flare and rollout. It rejects a takeoff with uneven engines, falls back to heading mode when LNAV goes the wrong way, and goes around once from an approach that is not stable at 500 ft.
+- `jetflight.js` makes the decisions and has no simulator code. Hand-flown takeoff; autopilot at 500 ft with LNAV on the flight computer's route; level change up; a 3 degree path down in vertical speed; heading mode onto a 13 nm final; ILS; autopilot off at 100 ft; hand-flown flare, full reverse to 60 kt, and only as much brake as the chosen exit needs. It rejects a takeoff with uneven engines, falls back to heading mode when LNAV goes the wrong way, and goes around once from an approach that is not stable at 500 ft.
+- `taxi.js` picks an exit it can slow down for, a stand that fits the aircraft and the shortest way there on the airport's taxi network (`apt.dat` rows 1201, 1202, 1300, 1301), then steers with the nosewheel at 18 kt or less, slower in turns. It stops and hands over when it is 12 m off the line or not moving.
+- Clear of the runway it runs the `after landing` checklist; at the stand it sets the parking brake and runs `parking` (737 only so far).
+- `~/.afk-crew/landing-<time>.csv` records every step from 300 ft to the stand, for tuning.
 - `test/jetflight.test.js` flies whole trips against a rough jet model with toggle buttons like X-Plane's.
 
-Limits: speeds are typical figures scaled by weight, for the simulator only. Vertical navigation is the copilot's own, not the FMC's VNAV. No SIDs, STAR altitude limits or terrain check: the last 16 nm start at 3,000 ft above the field, so pick airports without high ground nearby. The A330's route loading and the hand-flown gains still need a live test.
+Limits: speeds are typical figures scaled by weight, for the simulator only. Vertical navigation is the copilot's own, not the FMC's VNAV. No SIDs, STAR altitude limits or terrain check: the last 16 nm start at 3,000 ft above the field, so pick airports without high ground nearby. Taxiing does not see other aircraft or vehicles, and a chosen stand may already have a parked aircraft drawn on it. The A330's route loading and the hand-flown gains still need a live test.

@@ -156,7 +156,7 @@ const JET_CHECKLISTS = {
   'ten thousand down': [{ say: 'Landing lights on', set: ['landing', 1] }],
   'before landing': [
     { say: 'Speedbrake armed', set: ['speedbrake', -0.5] },
-    { say: 'Autobrake set', set: ['autobrake', 3] },
+    { say: 'Autobrake off, I brake by hand', set: ['autobrake', 1] },
     { say: 'Landing lights on', set: ['landing', 1] },
   ],
   'after landing': [
@@ -175,6 +175,37 @@ const JET_BASE = {
   autopilot: pick(['servos', 'fd', 'hdg', 'gpss', 'alt', 'vs', 'flc', 'apr', 'loc', 'gs', 'at'], AUTOPILOT),
   switches: pick(['beacon', 'nav', 'strobe', 'taxi', 'landing', 'throttle', 'parkingBrake', 'transponder', 'squawk', 'gear', 'speedbrake', 'autobrake'], DR),
   checklists: JET_CHECKLISTS,
+};
+
+// The 737's own switches. `read` is [dataref, value once done, index]: the item
+// is skipped when it already reads so, and checked again after the presses.
+const b738 = n => `laminar/B738/${n}`;
+const B738_CHECKLISTS = {
+  ...JET_CHECKLISTS,
+  'after landing': [
+    ...JET_CHECKLISTS['after landing'],
+    { say: 'Taxi light on', press: [b738('toggle_switch/taxi_light_brightness_pos_dn'), b738('toggle_switch/taxi_light_brightness_pos_dn')], read: [b738('toggle_switch/taxi_light_brightness_pos'), 2] },
+    { say: 'Transponder standby', set: ['transponder', 1] },
+    { say: 'Probe heat off', press: [b738('toggle_switch/capt_probes_pos_off'), b738('toggle_switch/fo_probes_pos_off')], read: [b738('toggle_switch/capt_probes_pos'), 0] },
+  ],
+  parking: [
+    { say: 'Taxi light off', press: [b738('toggle_switch/taxi_light_brightness_pos_up'), b738('toggle_switch/taxi_light_brightness_pos_up')], read: [b738('toggle_switch/taxi_light_brightness_pos'), 0] },
+    { say: 'Engine 1 fuel cut off', press: [b738('engines/condition_lever_1_cutoff')], read: [b738('engine/slider/condition_lever1_target'), 0] },
+    { say: 'Engine 2 fuel cut off', press: [b738('engines/condition_lever_2_cutoff')], read: [b738('engine/slider/condition_lever2_target'), 0] },
+    { say: 'Seat belt sign off', press: [b738('toggle_switch/seatbelt_sign_up'), b738('toggle_switch/seatbelt_sign_up')], read: [b738('toggle_switch/seatbelt_sign_pos'), 0] },
+    { say: 'Engines winding down', until: ['sim/cockpit2/engine/indicators/N1_percent', 8, [0, 1]] },
+    { say: 'Beacon off', set: ['beacon', 0] },
+    { say: 'Generators off', press: [b738('switch/gen1_up'), b738('switch/gen2_up')] },
+    { say: 'Fuel pumps off', set: ['fuelPumpLeft', 0], also: [['fuelPumpCentre', 0], ['fuelPumpRight', 0]] },
+    { say: 'Window heat off', press: ['sim/ice/window_heat_off', 'sim/ice/window2_heat_off', 'sim/ice/window3_heat_off', 'sim/ice/window4_heat_off'] },
+    { say: 'Hydraulic pumps off', press: ['hydraulic_acmp_off', 'hydraulic_acmp2_off', 'hydraulic_eng1A_off', 'hydraulic_eng2B_off'].map(c => `sim/flight_controls/${c}`) },
+    { say: 'Left pack off', press: [b738('switch/Lpack_up'), b738('switch/Lpack_up')], read: [b738('pressurization/l_pack_pos'), -1] },
+    { say: 'Right pack off', press: [b738('switch/Rpack_up'), b738('switch/Rpack_up')], read: [b738('pressurization/r_pack_pos'), -1] },
+    { say: 'Engine bleeds off', press: ['sim/bleed_air/engine_1_off', 'sim/bleed_air/engine_2_off'] },
+    { say: 'Navigation lights off', set: ['nav', 0] },
+    { say: 'Standby power off', press: ['sim/electrical/battery_2_off'], read: ['sim/cockpit2/electrical/battery_on', 0, 1] },
+    { say: 'Battery off', press: ['sim/electrical/battery_1_off'], read: ['sim/cockpit2/electrical/battery_on', 0, 0] },
+  ],
 };
 
 // The A330's own scripts drive the strobe switch (OFF, AUTO, ON) and the
@@ -227,6 +258,7 @@ export const PROFILES = [
     match: /Laminar Research[\\/]Boeing 737-800[\\/][^\\/]+\.acf$/i,
     avionics: 'Boeing FMC',
     fmc: 'boeing',
+    switches: { ...JET_BASE.switches, ...Object.fromEntries(['Left', 'Centre', 'Right'].map((n, index) => [`fuelPump${n}`, { dataref: 'sim/cockpit2/fuel/fuel_tank_pump_on', index }])) },
     // the lever is a valve that traps pedal pressure; the takeoff warning watches it
     parkBrake: { valve: 'sim/cockpit2/controls/park_brake_valve' },
     flaps: evenDetents(['0', '1', '2', '5', '10', '15', '25', '30', '40']),
@@ -246,7 +278,10 @@ export const PROFILES = [
       { nm: 7.5, speed: 'vapp', flaps: '30' },
     ],
     goAroundFlaps: '15',
-    landing: { flareFt: 45, retardFt: 25, maxPitch: 7 },
+    landing: { flareRate: 0.22, retardFt: 28, maxPitch: 7 },
+    // ICAO size letter, wheelbase, nosewheel angle at full pedal, corner radius
+    taxi: { size: 'C', wheelbaseM: 15.4, steerDeg: 78, radiusM: 30, maxThrottle: 0.3 },
+    checklists: B738_CHECKLISTS,
   },
   {
     ...JET_BASE,
@@ -277,7 +312,8 @@ export const PROFILES = [
       { nm: 7.5, speed: 'vapp', flaps: 'FULL' },
     ],
     goAroundFlaps: '2',
-    landing: { flareFt: 52, retardFt: 30, maxPitch: 8 },
+    landing: { flareRate: 0.2, retardFt: 32, maxPitch: 8 },
+    taxi: { size: 'E', wheelbaseM: 25.4, steerDeg: 65, radiusM: 45, maxThrottle: 0.3 },
   },
 ];
 

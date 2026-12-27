@@ -2,13 +2,14 @@
 // The takeoff is flown by hand; from 500 ft the autopilot has it: LNAV follows
 // the flight computer's route, level change climbs, vertical speed follows a
 // 3 degree descent, then the ILS. At 100 ft the autopilot comes off and the
-// landing is flown by hand.
+// landing is flown by hand, then it taxies to a stand and parks.
 //
 // This file holds the decisions only. It reads a plain state object and acts
 // through `crew` (see scripts/xplane-jet.mjs), so tests fly it without the sim.
 import { distanceKm, bearingDeg } from '../../world/geo.js';
+import { planTaxi, buildPath, TaxiPilot } from './taxi.js';
 
-const NM = 1.852, G = 9.81, KT = 0.514444;
+const NM = 1.852, G = 9.81, KT = 0.514444, FT_M = 0.3048;
 const FT_PER_NM = Math.tan(3 * Math.PI / 180) * 6076.12;   // 3 degree path
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 export const wrap = d => ((d % 360) + 540) % 360 - 180;
@@ -70,9 +71,10 @@ function pid(kp, ki, kd, lo = -1, hi = 1) {
 
 export class JetFlight {
   // plan: { from, to, cruiseFt, waypoints }, dep/arr: runway ends with `far`,
-  // ils: from findIls or null, crew: the hands (see scripts/xplane-jet.mjs)
-  constructor({ profile, plan, dep, arr, arrElevFt, ils, crew, massKg, landingMassKg }) {
-    Object.assign(this, { p: profile, plan, dep, arr, ils, crew, elev: arrElevFt });
+  // ils: from findIls or null, airport: taxi network and stands of the arrival
+  // airport (findTaxi) or null, stand: a stand by name or null, crew: the hands (see scripts/xplane-jet.mjs)
+  constructor({ profile, plan, dep, arr, arrElevFt, ils, crew, massKg, landingMassKg, airport = null, stand = null }) {
+    Object.assign(this, { p: profile, plan, dep, arr, ils, crew, elev: arrElevFt, airport, standName: stand });
     this.cruiseFt = plan.cruiseFt;
     this.depCourse = bearingDeg(dep, dep.far);
     this.arrCourse = bearingDeg(arr, arr.far);
@@ -199,7 +201,7 @@ export class JetFlight {
     this.vs += (s.vs - this.vs) * Math.min(1, dt / 0.4);
     // Yoke for a pitch attitude and a bank angle.
     this.attitude = (pitch, bank, base = {}) => c.hands({
-      pitch: this.pitchPid.step(pitch - s.pitch, s.q, dt),
+      pitch: base.pitch ?? this.pitchPid.step(pitch - s.pitch, s.q, dt),
       roll: this.rollPid.step(clamp(bank, -25, 25) - s.roll, s.p, dt),
       yaw: 0, ...base,
     });
@@ -443,28 +445,37 @@ export class JetFlight {
     this.landing(s, 0.05);
   }
 
+  // Yoke for a pitch attitude in the flare: attitude error asks for a pitch rate,
+  // and the yoke moves until the nose really turns at that rate, however heavy
+  // the elevator feels at this speed.
+  flareYoke(s, dt, cmdRate) {
+    const rate = clamp(1.3 * (this.pitchCmd - s.pitch) + cmdRate, -2.5, 3.5);
+    this.yokeTrim = clamp((this.yokeTrim ?? 0) + 0.12 * (rate - s.q) * dt, -0.6, 0.8);
+    return clamp(this.yokeTrim + 0.09 * (rate - s.q), -0.6, 0.9);
+  }
+
   landing(s, dt) {
     const L = this.p.landing;
     const g = onLeg(this.arr, this.arr.far, s);
     const track = this.arrCourse + clamp(-g.right * 1852 * 0.12, -5, 5);
-    const flare = s.ra < L.flareFt;
-    // Hold the descent we came with, then ease it off to about 120 ft/min.
-    const vs = flare ? -(120 + (-this.approachVs - 120) * clamp(s.ra / L.flareFt, 0, 1)) : this.approachVs;
-    if (flare) this.once('flare', () => this.say('Flare.'));
-    if (flare) {
-      // Raise the nose about 3 degrees over the flare, more or less as the
-      // descent rate asks, and a little more as the speed bleeds away.
-      const x = 1 - clamp(s.ra / L.flareFt, 0, 1);
-      const want = this.basePitch + 3 * x + clamp((vs - this.vs) * 0.006, -2.5, 2.5) + clamp((this.vapp - s.ias) * 0.15, 0, 3);
-      this.pitchCmd += clamp(clamp(want, this.basePitch - 0.5, L.maxPitch) - this.pitchCmd, -1.5 * dt, 2.5 * dt);
-    } else {
-      this.pitchCmd = clamp(this.pitchCmd + clamp((vs - this.vs) * 0.003, -1, 1) * dt, -4, 6);
-      this.basePitch = this.pitchCmd;
-    }
+    const v = Math.max(40, s.gs * KT), fps = this.vs / 60;
+    // The flare lets the sink rate shrink with height: 160 ft/min at the wheels,
+    // plus a share of the height left. Half a second of lead covers the lag of
+    // the aircraft. It begins once that curve asks for less than we have.
+    const sink = 2.7 + L.flareRate * Math.max(0, s.ra + fps * 0.5);
+    if (!this.flaring && s.ra < 90 && sink < -fps) { this.flaring = true; this.flareAlpha = s.pitch - Math.asin(clamp(fps * FT_M / v, -0.2, 0.2)) * 180 / Math.PI; this.say('Flare.'); }
+    const before = this.pitchCmd;
+    if (this.flaring) {
+      // nose for that sink rate, for bending the path, and for the speed bleeding off
+      const path = -Math.asin(clamp(sink * FT_M / v, 0, 0.2)) * 180 / Math.PI;
+      const bend = 15 * L.flareRate * sink * FT_M / G;
+      const want = this.flareAlpha + path + bend + clamp((-sink * 60 - this.vs) * 0.007, -1.5, 3) + clamp((this.vapp - s.ias) * 0.2, 0, 3);
+      this.pitchCmd += clamp(clamp(want, -1, L.maxPitch) - this.pitchCmd, -1.5 * dt, 3 * dt);
+    } else this.pitchCmd = clamp(this.pitchCmd + clamp((this.approachVs - this.vs) * 0.003, -1, 1) * dt, -4, 6);
     const bank = clamp(wrap(track - s.trk) * 1.5, -8, 8);
     // Straighten the nose along the runway just before the wheels touch.
     const yaw = s.ra < 10 ? clamp(wrap(this.arrCourse - s.hdg) * 0.05 - s.r * 0.04, -0.4, 0.4) : 0;
-    this.attitude(this.pitchCmd, bank, { yaw });
+    this.attitude(this.pitchCmd, bank, { yaw, pitch: this.flareYoke(s, dt, dt ? (this.pitchCmd - before) / dt : 0) });
     if (s.ra < L.retardFt) { this.once('idle', () => this.say('Idle.')); this.thr = Math.max(0, this.thr - 0.35 * dt); }
     else this.thr = clamp(this.thr + (this.vapp - s.ias) * 0.0006, 0.15, 0.8);
     this.crew.throttle(this.thr);
@@ -473,6 +484,22 @@ export class JetFlight {
     this.touchdownOffM = Math.round(g.right * 1852);
     this.say(`Touchdown, ${this.touchdownFpm} feet per minute.`);
     this.phase = 'rollout';
+    this.pickExit(s);
+  }
+
+  // Chooses the exit and stand from where we are now. Without a route we stop
+  // on the runway and say so.
+  pickExit(s) {
+    this.route = null;
+    if (!this.airport) return;
+    const r = planTaxi(this.airport, { runway: this.arr, position: s, speedKt: s.gs, size: this.p.taxi.size, standName: this.standName });
+    if (r.reason) { this.say(`I will stop on the runway: ${r.reason}.`); return; }
+    const along = r.onRunway(r.frame.xy(s)).along;
+    const path = buildPath(r.points, { radius: this.p.taxi.radiusM, runwayM: Math.max(0, r.exitAlong - along) });
+    // the speed the turn off the runway allows
+    const exitV = Math.min(...path.filter(q => Math.abs(q.s - (r.exitAlong - along)) < 25).map(q => q.v));
+    this.route = { ...r, path, exitV };
+    this.say(`Exit ${Math.round(r.exitAlong)} metres down the runway, then ${r.stand.name}.`);
   }
 
   rollout(s, dt) {
@@ -482,18 +509,60 @@ export class JetFlight {
     const herr = wrap(course - clamp(g.right * 1852 * 0.4, -5, 5) - s.hdg);
     this.pitchCmd = Math.max(0, (this.pitchCmd ?? 0) - 1.5 * dt);
     this.once('cut', () => this.crew.throttle(0));
-    const reverse = s.ias > 70;
-    this.crew.reverse(reverse ? 0.7 : 0);
-    if (!reverse) this.once('rev', () => this.say('70 knots, reversers in.'));
+    // Full reverse down to 60 knots, eased to idle and stowed by 40.
+    const rev = s.gs < 40 || this.stowed ? 0 : s.gs > 60 ? 1 : 0.12 + 0.88 * clamp((s.gs - 40) / 20, 0, 1);
+    this.once('revOn', () => this.say(this.rejected ? 'Full reverse.' : 'Speedbrake, full reverse.'));
+    if (s.gs < 60) this.once('60', () => this.say('60 knots, easing the reversers.'));
+    if (!rev) { this.stowed = true; this.once('rev', () => this.say('Reversers stowed.')); }
+    this.crew.reverse(rev);
+    // Brake only as much as the exit (or the runway end) needs, on top of the reversers.
+    const v = s.gs * KT;
+    this.slowing = (this.slowing ?? 0) + ((-(s.accel ?? 0) * KT) - (this.slowing ?? 0)) * Math.min(1, dt / 0.5);
+    let brake = 0;
+    if (this.rejected) brake = 0.9;
+    else if (s.pitch < 2.5) {
+      const toExit = this.route ? this.route.exitAlong - g.along * 1852 - 20 : (g.len - g.along) * 1852 - 150;
+      const need = (v * v - (this.route?.exitV ?? 0) ** 2) / (2 * Math.max(5, toExit));
+      if (this.route && need > 3 && s.gs > 25) { this.say('Too fast for that exit, taking a later one.'); this.pickExit(s); }
+      const goal = this.route ? need : Math.max(need, s.gs < 60 ? 1.2 : 0.8);
+      this.brk = clamp((this.brk ?? 0) + (Math.min(goal, 3) * 1.08 - this.slowing) * 0.12 * dt, 0, 0.6);
+      brake = goal < 0.4 ? 0 : this.brk;
+    }
     this.crew.hands({
       pitch: s.ias > 60 && s.pitch > 0.5 ? this.pitchPid.step(this.pitchCmd - s.pitch, s.q, dt) : 0, roll: clamp(-s.roll * 0.02, -0.2, 0.2),
-      yaw: clamp(herr * 0.07 - s.r * 0.06, -1, 1),
-      brake: this.rejected ? 0.9 : s.pitch < 2.5 ? 0.4 : 0,
+      yaw: clamp(herr * 0.07 - s.r * 0.06, -1, 1), brake,
     });
+    if (this.route && this.stowed) {
+      const r = this.route;
+      this.pilot = new TaxiPilot(r.path, r.frame, this.p.taxi).join(s);
+      this.phase = 'taxi';
+      this.say(`Taxi to ${r.stand.name}${r.names.length ? ` via ${r.names.join(', ')}` : ''}.${r.crossesRunway ? ' This route uses a runway, watch for traffic.' : ''}`);
+      return;
+    }
     if (s.gs > 2) return;
     this.crew.stopped();
     this.say(this.rejected ? 'Stopped. Your aircraft, captain.' : `Stopped on runway ${rw.id} at ${this.plan.to}. Your aircraft for the taxi.`);
     if (!this.rejected) this.crew.checklist('after landing');
+    this.phase = 'done';
+  }
+
+  // Follows the taxi line to the stand, cleans up once clear of the runway, and parks.
+  taxi(s, dt) {
+    const c = this.pilot.last = this.pilot.step(s, dt), r = this.route;
+    if (Math.abs(r.onRunway(r.frame.xy(s)).right) > (this.arr.widthM ?? 45) / 2 + 35) this.once('clear', () => { this.say(`Clear of runway ${this.arr.id}.`); this.crew.checklist('after landing'); });
+    if (c.left < 80) this.once('turnin', () => this.say(`${r.stand.name} ahead, slowly in.`));
+    if (c.lost || c.stuck) {
+      this.crew.throttle(0);
+      this.crew.hands({ pitch: 0, roll: 0, yaw: 0, brake: 0.6 });
+      this.once('giveup', () => this.say(c.lost ? 'I am off the taxi line, stopping. Your aircraft, captain.' : 'We are not moving. Your aircraft, captain.'));
+      if (s.gs > 0.5) { this.pilot.path = [this.pilot.path[this.pilot.i]]; this.pilot.i = 0; return; }
+      this.crew.stopped(); this.phase = 'done'; return;
+    }
+    this.crew.throttle(c.throttle);
+    this.crew.hands({ pitch: 0, roll: 0, yaw: c.yaw, brake: c.brake });
+    if (!c.stopped) return;
+    this.say(`Parked at ${r.stand.name}. Welcome to ${this.plan.to}.`);
+    this.crew.parked();
     this.phase = 'done';
   }
 
