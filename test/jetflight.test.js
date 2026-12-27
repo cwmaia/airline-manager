@@ -624,3 +624,10 @@ test('below 10,000 feet it is at 250 knots or less, and off to one side at 100 f
   assert.ok(fastest < 253, `${fastest} kt below 10,000 ft`);
   assert.ok(Math.abs(r.flight.touchdownOffM) <= 1, `touched ${r.flight.touchdownOffM} m off`);
 });
+
+test('every airliner has the lights list for taking over in the air, and it is run then', () => {
+  for (const id of ['b738', 'zibo738', 'a333']) assert.ok(profile(id).checklists['in flight'].some(i => /trobes on/.test(i.say)), id);
+  const lists = [];
+  fly({ legsNm: 85, cruiseFt: 12000, setup: (jet, f) => { const c = f.crew.checklist; f.crew.checklist = n => { lists.push(n); c(n); }; } });
+  assert.ok(lists.includes('in flight'));
+});

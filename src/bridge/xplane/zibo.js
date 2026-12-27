@@ -103,6 +103,8 @@ export const ZIBO = {
       { say: 'Autobrake RTO', press: [Z('knob/autobrake_rto')] },
     ],
     'after takeoff': [{ say: 'Gear up', set: ['gear', 0] }, { say: 'Autobrake off', press: [Z('knob/autobrake_off')] }],
+    // one switch for both; a restored flight can come back with it off
+    'in flight': [{ say: 'Navigation lights and strobes on', press: [Z('toggle_switch/position_light_strobe')] }, { say: 'Beacon on', set: ['beacon', 1] }],
     'ten thousand up': [LANDING_OFF],
     'ten thousand down': [LANDING_ON],
     'before landing': [

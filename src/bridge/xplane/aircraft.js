@@ -154,6 +154,8 @@ const JET_CHECKLISTS = {
     { say: 'Gear up', set: ['gear', 0] },
     { say: 'Autobrake off', set: ['autobrake', 1] },
   ],
+  // when we take over in the air, and again at the top of descent
+  'in flight': [{ say: 'Navigation lights on', set: ['nav', 1] }, { say: 'Strobes on', set: ['strobe', 1] }, { say: 'Beacon on', set: ['beacon', 1] }],
   'ten thousand up': [{ say: 'Landing lights off', set: ['landing', 0] }],
   'ten thousand down': [{ say: 'Landing lights on', set: ['landing', 1] }],
   'before landing': [
@@ -223,6 +225,10 @@ const A333_CHECKLISTS = {
   'after landing': [
     ...JET_CHECKLISTS['after landing'].filter(i => i.set?.[0] !== 'strobe'),
     { say: 'Strobes auto', press: [strobeCmd('dn')] },
+  ],
+  'in flight': [
+    ...JET_CHECKLISTS['in flight'].filter(i => i.set?.[0] !== 'strobe'),
+    { say: 'Strobes on', press: [strobeCmd('up'), strobeCmd('up')] },
   ],
 };
 const without = (obj, ...keys) => Object.fromEntries(Object.entries(obj).filter(([k]) => !keys.includes(k)));

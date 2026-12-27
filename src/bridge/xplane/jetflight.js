@@ -141,6 +141,7 @@ export class JetFlight {
     this.phase = nm < 16 || this.pathFt(nm) < s.alt + 500 ? 'approach' : s.alt < this.cruiseFt - 300 ? 'climb' : 'cruise';
     if (this.phase === 'climb') { this.crew.dial('altitude', this.cruiseFt); this.pendingFlaps = '0'; }
     this.speed(this.circuit ? 210 : this.cruiseSpeed(s.alt, this.phase === 'approach'));
+    this.crew.checklist('in flight');
     this.say(`I have it. ${Math.round(nm)} miles to go, next ${this.legs[this.leg].ident}, ${this.phase}.`);
   }
 
@@ -371,6 +372,7 @@ export class JetFlight {
     this.speed(this.circuit ? 210 : this.cruiseSpeed(s.alt, false));
     this.thrustForSpeed(s);
     if (this.pathFt(nm) < this.cruiseFt - 100 || nm < this.p.approach[0].nm + 2) {
+      this.crew.checklist('in flight');
       if (this.cruiseFt > this.elev + 3200) this.say(`Top of descent, ${Math.round(nm)} miles to go.`);
       this.phase = 'approach';
     }
