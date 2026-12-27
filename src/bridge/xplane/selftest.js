@@ -13,8 +13,18 @@ export async function selfTest(xp, profile, { say = console.log } = {}) {
   const write = async w => { await xp.lookup(w.map(x => x[0])); xp.set(w); };
   const results = [];
   // Holds a value for a while, repeating it as the flight loop does.
-  const hold = async (w, ms) => { for (let t = 0; t < ms; t += 50) { await write(w); await sleep(50); } };
+  // Stops at once if the aircraft starts to roll.
+  const hold = async (w, ms) => {
+    for (let t = 0; t < ms; t += 50) {
+      await write(w); await sleep(50);
+      if (t % 500 === 0 && await get('sim/flightmodel/position/groundspeed') > 0.7) throw new Error('the aircraft started to roll, so I let go');
+    }
+  };
+  let undo = [];
+  const stop = () => { xp.set([...undo, ...(xp.ids.has(JOY) ? [[JOY, 0]] : [])]); say('Stopped. Controls let go, parking brake as it was.'); setTimeout(() => process.exit(1), 300); };
+  process.once('SIGINT', stop);
   const move = async (name, w, back, reading, ms = 1200) => {
+    undo = back;
     try {
       const before = await get(reading); await hold(w, ms); const after = await get(reading);
       const ok = typeof after === 'number' && Math.abs(after - before) > 0.01;
@@ -39,7 +49,7 @@ export async function selfTest(xp, profile, { say = console.log } = {}) {
   if (profile.tiller) await move('nosewheel by tiller', [[profile.tiller, 0.4]], [[profile.tiller, 0]], wheel);
   await write([[JOY, 0]]);
 
-  await move('brake pedal', [[`${C2}controls/left_brake_ratio`, 0.5]], [[`${C2}controls/left_brake_ratio`, 0]], `${C2}controls/left_brake_ratio`, 600);
+  await move('brake pedal (lever only, not the brakes themselves)', [[`${C2}controls/left_brake_ratio`, 0.5]], [[`${C2}controls/left_brake_ratio`, 0]], `${C2}controls/left_brake_ratio`, 600);
   const flap0 = await get(sys.flapHandle);
   await move('flap lever', [[sys.flapHandle, profile.flaps[Object.keys(profile.flaps)[1]]]], [[sys.flapHandle, flap0]], `${C2}controls/flap_handle_deploy_ratio`, 5000);
   const sb = profile.switches.speedbrake;
@@ -76,6 +86,7 @@ export async function selfTest(xp, profile, { say = console.log } = {}) {
   say(`${sys.apStatus('hdg') > 0 ? 'OK  ' : 'NO  '} heading mode button. Modes ${modes()}. Numbers ${(profile.modeNumbers ?? []).map(n => [sys.raw(n)].flat()[0]).join(', ')}`);
   if (sys.apStatus('hdg') > 0) await xp.command(profile.autopilot.hdg.command);
   if (!fdWas && sys.apStatus('fd') > 0) await xp.command(profile.autopilot.fd.command);
+  process.off('SIGINT', stop);
   await sleep(300);
   say(`Self test done: ${results.filter(r => r.ok).length} of ${results.length} controls answered. Parking brake is set.`);
   return results;
