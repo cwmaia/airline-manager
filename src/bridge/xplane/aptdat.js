@@ -55,7 +55,11 @@ async function airportRows(folder, icao) {
   return rows;
 }
 
-export const findTaxi = async (folder, icao) => parseTaxi(await airportRows(folder, icao));
+// With `runways`, each as { a, b } ends.
+export const findTaxi = async (folder, icao) => {
+  const rows = await airportRows(folder, icao);
+  return { ...parseTaxi(rows), runways: rows.map(parseRunwayRow).filter(Boolean).map(r => ({ a: r.ends[0], b: r.ends[1] })) };
+};
 
 // Finds the runway end `id` at airport `icao`: { id, lat, lon, displacedM, far: {lat, lon} }.
 export async function findRunway(folder, icao, id) {

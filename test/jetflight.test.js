@@ -9,6 +9,7 @@ import { Fmc, lineKey, typeKeys, overlay } from '../src/bridge/xplane/fmc.js';
 import { parseLocalizerRow, findIls } from '../src/bridge/xplane/navdat.js';
 import { parseTaxi } from '../src/bridge/xplane/aptdat.js';
 import { planTaxi } from '../src/bridge/xplane/taxi.js';
+import { TaxiOut } from '../src/bridge/xplane/taxiout.js';
 import { Systems } from '../src/bridge/xplane/systems.js';
 import { bearingDeg } from '../src/world/geo.js';
 
@@ -545,4 +546,29 @@ test('a downloaded SimBrief XML gives the same plan as its JSON', async () => {
   assert.deepEqual([plan.from, plan.to, plan.depRunway.id, plan.arrRunway.id, plan.cruiseFt, plan.fuelKg.ramp, plan.payloadKg, plan.route, plan.callsign], ['CYYZ', 'CYHZ', '05', '23', 35000, 7492, 19300, 'AAA & BBB', 'FLE654']);
   assert.deepEqual(plan.waypoints.map(w => [w.ident, !!w.sidStar]), [['CYYZ', false], ['AAA', true], ['BBB', false], ['CYHZ', false]]);
   assert.throws(() => parseOfpXml('<html><p>no</p></html>'), /not a SimBrief/);
+});
+
+// Parallel taxiway M beside runway 16, a runway across it, and an entry at the start.
+test('taxi out: to the start of the runway, lined up, crossing another runway', () => {
+  const rw = runway('16', -8, -35, 160), at = (along, right) => offsetNm(offsetNm(rw, 160, along / 1852), 250, right / 1852);
+  const row = p => `${p.lat.toFixed(8)} ${p.lon.toFixed(8)}`;
+  const nodes = { 0: [30, 0], 1: [900, 0], 2: [40, 100], 3: [30, 180], 4: [900, 180], 5: [1500, 180], 6: [1500, 320], 7: [1900, 320] };
+  const net = parseTaxi([...Object.entries(nodes).map(([id, p]) => `1201 ${row(at(...p))} both ${id}`),
+    '1202 0 1 twoway runway 16/34', '1202 1 4 twoway taxiway_C B', '1202 0 2 twoway taxiway_E A', '1202 2 3 twoway taxiway_E A', '1202 3 4 twoway taxiway_E M', '1202 4 5 twoway taxiway_E M', '1202 5 6 twoway taxiway_E N', '1202 6 7 twoway taxiway_E N']);
+  net.runways = [{ a: { id: '16', ...rw }, b: { id: '34', ...rw.far } }, { a: { id: '07', ...at(600, -500) }, b: { id: '25', ...at(600, 900) } }];
+  for (const [hdg, side, tiller, bite] of [[340, 320, 1, 1], [330, 332, 0.6, 5], [352, 308, 1.3, 0.8]]) {
+    const p = profile('zibo738'), jet = new FakeJet({ p, dep: rw, arr: rw, elevFt: 200, massKg: 69000 });
+    Object.assign(jet, at(1850, side), { hdg, tiller, bite });
+    const f = new TaxiOut({ profile: p, airport: net, dep: rw, crew: jet.crew(), state: jet.state() });
+    assert.equal(f.reason, undefined);
+    assert.match(f.brief(), /via N, M, A, .* crossing 07\/25 at/);
+    let off = 0, fast = 0;
+    for (let i = 0; f.phase !== 'done' && jet.t < 1200; i++) { if (i % 2 === 0) f.step(jet.state(), 0.1); jet.step(0.05, f); off = Math.max(off, Math.abs(f.pilot.last.off)); fast = Math.max(fast, jet.state().gs); }
+    const g = onLeg(rw, rw.far, jet), log = jet.log.join('\n');
+    assert.ok(jet.isStopped && log.includes('Lined up on runway 16') && log.includes('Crossing runway 07/25'), log);
+    assert.ok(Math.abs(g.right * 1852) < 3 && Math.abs(wrap(jet.hdg - 160)) < 3, `${g.right * 1852} m off, heading ${jet.hdg}`);
+    assert.ok(g.along * 1852 < 200 && off < 7 && fast < 20, `${g.along * 1852} m down, ${off} m off the line, ${fast} kt`);
+  }
+  const away = new TaxiOut({ profile: profile('zibo738'), airport: net, dep: rw, crew: {}, state: { ...at(3000, 900), hdg: 0 } });
+  assert.match(away.reason, /no taxiway leads on/);
 });

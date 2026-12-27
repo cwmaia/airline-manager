@@ -146,6 +146,71 @@ export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', s
   };
 }
 
+// The way from wherever we stand (position with hdg, after the pushback) to the start
+// of the runway, lined up on its centreline. Never along a runway. runways: every
+// runway of the airport as { a, b } ends, to name the ones we cross.
+export function planTaxiOut(airport, { runway, position, size = 'C', runways = [], rollM = 85 }) {
+  const f = localFrame(runway), far = f.xy(runway.far), course = dir({ x: 0, y: 0 }, far);
+  const onRunway = p => ({ along: p.x * Math.sin(course) + p.y * Math.cos(course), right: p.x * Math.cos(course) - p.y * Math.sin(course) });
+  const nodes = new Map(airport.nodes.map(n => [n.id, f.xy(n)])), node = id => nodes.get(id);
+  const edges = airport.edges.filter(e => !e.runway && nodes.has(e.a) && nodes.has(e.b) && e.a !== e.b && !(e.size && SIZES.indexOf(e.size) < SIZES.indexOf(size)));
+  if (!edges.length) return { reason: 'this airport has no taxi routes in X-Plane' };
+  const me = f.xy(position), nose = position.hdg * DEG;
+  const out = new Map(), links = [];
+  for (const e of edges) for (const [a, b] of e.oneway ? [[e.a, e.b]] : [[e.a, e.b], [e.b, e.a]]) {
+    const l = { a, b, e, len: dist(node(a), node(b)), brg: dir(node(a), node(b)) };
+    if (!out.has(a)) out.set(a, []); out.get(a).push(l); links.push(l);
+  }
+  const ours = id => { const r = onRunway(node(id)); return Math.abs(r.right) < 12 && r.along > -80 && r.along < Math.hypot(far.x, far.y) + 80; };
+  const queue = [], seen = new Set();
+  // Onto a taxiway beside us that leads the way we point.
+  for (const l of links) {
+    const a = node(l.a), b = node(l.b), t = clamp(((me.x - a.x) * Math.sin(l.brg) + (me.y - a.y) * Math.cos(l.brg)), 0, l.len);
+    const side = dist(me, step(a, l.brg, t)), d = dist(me, b), brg = dir(me, b);
+    if (side > 40 || d < 25 || Math.abs(wrapRad(l.brg - nose)) > 60 * DEG || Math.abs(wrapRad(brg - nose)) > 50 * DEG) continue;
+    queue.push({ cost: d + side * 5 + Math.abs(wrapRad(brg - nose)) / DEG, l: { ...l, len: d, brg }, prev: null });
+  }
+  if (!queue.length) return { reason: 'no taxiway leads on from where the nose points' };
+  let best = null;
+  while (queue.length) {
+    let k = 0; for (let i = 1; i < queue.length; i++) if (queue[i].cost < queue[k].cost) k = i;
+    const q = queue[k]; queue[k] = queue.at(-1); queue.pop();
+    if (best && q.cost >= best.cost) break;
+    const key = `${q.l.a}>${q.l.b}`;
+    if (seen.has(key)) continue; seen.add(key);
+    if (ours(q.l.b)) {
+      // On our runway: good only near its start, the nearer the better.
+      const along = onRunway(node(q.l.b)).along, turn = Math.abs(wrapRad(course - q.l.brg)), cost = q.cost + Math.max(0, along) * 3;
+      if (along < 400 && turn < 140 * DEG && (!best || cost < best.cost)) best = { cost, q, along };
+      continue;
+    }
+    for (const l of out.get(q.l.b) ?? []) {
+      const turn = Math.abs(wrapRad(l.brg - q.l.brg));
+      if (turn <= 120 * DEG) queue.push({ cost: q.cost + l.len + turn / DEG * 0.8, l, prev: q });
+    }
+  }
+  if (!best) return { reason: 'no taxi route reaches the start of the runway' };
+  const chain = []; for (let q = best.q; q; q = q.prev) chain.unshift(q.l);
+  const pts = [me, ...chain.slice(0, -1).map(l => node(l.b)), step({ x: 0, y: 0 }, course, best.along)];
+  for (let i = pts.length - 2; i > 1; i--) if (dist(pts[i - 1], pts[i]) < 25) pts.splice(--i, 1);
+  pts.push(step({ x: 0, y: 0 }, course, best.along + rollM));
+  const names = [];
+  for (const l of chain) if (l.e.name && names.at(-1) !== l.e.name) names.push(l.e.name);
+  const crossings = [];
+  for (const r of runways) {
+    const a = f.xy(r.a), b = f.xy(r.b);
+    if (r.a.id === runway.id || r.b.id === runway.id) continue;
+    const side = p => Math.sign((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
+    for (let i = 1; i < pts.length; i++) {
+      const [p, q] = [pts[i - 1], pts[i]], w = o => Math.sign((q.x - p.x) * (o.y - p.y) - (q.y - p.y) * (o.x - p.x));
+      if (side(p) === side(q) || w(a) === w(b)) continue;
+      const na = Math.abs((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)), nb = Math.abs((b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x)), t = na / (na + nb);
+      crossings.push({ name: `${r.a.id}/${r.b.id}`, x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
+    }
+  }
+  return { frame: f, points: pts, names, course, onRunway, crossings, stand: { name: `runway ${runway.id}` } };
+}
+
 // Rounds each corner with an arc and returns a point about every metre:
 // { x, y, brg, s, k: 1/radius, v: speed limit in m/s }.
 export function buildPath(points, { radius = 32, straightKt = 18, decel = 0.4, runwayM = 0, runwayKt = 28, runwayDecel = 0.65, stopShort = 0 } = {}) {

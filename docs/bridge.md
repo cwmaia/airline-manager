@@ -111,6 +111,8 @@ npm run jet -- --practice 12 --arr 18   # NEW flight on a 12 nm final, to practi
                          # --at CYYZ --arr 23 instead of the plan's airport
 npm run jet -- --circuit --at CYYZ --arr 23   # lined up there: take off, once around, land
                          # add --stand "Gate 9" to choose the stand, --no-taxi to stop on the runway
+npm run jet -- --taxi-out # after the pushback: taxi to the departure runway, line up, parking brake on
+                         # add --dry to print the route and move nothing
 npm run jet              # lined up, engines running; or airborne, to take over mid-flight
 ```
 
@@ -118,6 +120,7 @@ npm run jet              # lined up, engines running; or airborne, to take over 
 - `navdat.js` finds the arrival runway's ILS in X-Plane's `earth_nav.dat`.
 - `jetflight.js` makes the decisions and has no simulator code. Hand-flown takeoff; autopilot at 500 ft with LNAV on the flight computer's route; level change up; a 3 degree path down in vertical speed; heading mode onto a 13 nm final; ILS; autopilot off at 100 ft; hand-flown flare, full reverse to 60 kt, and only as much brake as the chosen exit needs. It rejects a takeoff with uneven engines, falls back to heading mode when LNAV goes the wrong way, and goes around once from an approach that is not stable at 500 ft.
 - `taxi.js` picks an exit it can slow down for, a stand that fits the aircraft and the shortest way there on the airport's taxi network (`apt.dat` rows 1201, 1202, 1300, 1301), then steers with the nosewheel at 18 kt or less, slower in turns. Brakes are squeezed on by the slowdown they give (about 1 m/s² while taxiing), so an aircraft with fierce brakes is not jerked to a stop. It stops and hands over when it is 12 m off the line or not moving.
+- `taxiout.js` does the way out: from where the nose points after the pushback to the start of the departure runway, never along a runway. It calls out runways it crosses but does not stop for them, and it does not see aircraft in the air.
 - Clear of the runway it runs the `after landing` checklist; at the stand it sets the parking brake and runs `parking` (737 only so far).
 - `selftest.js` holds the parked test (`--selftest`) and the slow roll (`--rolltest`), for an aircraft we have not flown yet.
 - `~/.afk-crew/landing-<time>.csv` records the takeoff and climb, and every step from 4,000 ft to the stand, for tuning.

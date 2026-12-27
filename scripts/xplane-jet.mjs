@@ -8,6 +8,9 @@
 //   npm run jet -- --selftest  parked, engines running: moves each control a little and
 //                              reports what answers. For an aircraft we have not flown yet.
 //   npm run jet -- --rolltest  lined up on an empty runway: rolls slowly, steers, brakes
+//   npm run jet -- --taxi-out  after the pushback, tug gone, engines running: taxies to the
+//                              departure runway, lines up, sets the parking brake and ends
+//                              (add --dry to print the route and move nothing)
 //   npm run jet                lined up on the departure runway, engines running
 //                              (or already in the air: it takes over from there)
 //
@@ -34,6 +37,7 @@ import { findRunway, findTaxi, findElevation } from '../src/bridge/xplane/aptdat
 import { findIls } from '../src/bridge/xplane/navdat.js';
 import { Fmc } from '../src/bridge/xplane/fmc.js';
 import { JetFlight, offsetNm, onLeg, wrap, ktsToMach } from '../src/bridge/xplane/jetflight.js';
+import { TaxiOut } from '../src/bridge/xplane/taxiout.js';
 import { selfTest, rollTest } from '../src/bridge/xplane/selftest.js';
 import { createWriteStream, mkdirSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -286,6 +290,13 @@ async function main() {
     };
   };
 
+  if (args.dry) {
+    const t = new TaxiOut({ profile, airport: await findTaxi(folder, plan.from), dep, crew, state: state(0) });
+    say(t.reason ? `No route: ${t.reason}.` : t.brief());
+    if (!t.reason) for (const q of t.route.points) { const p = t.route.frame.ll(q); console.log(`  ${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`); }
+    xp.close(); return;
+  }
+
   let done = false, tick;
   const finish = code => {
     if (done) return; done = true;
@@ -300,20 +311,29 @@ async function main() {
   const nose = -(await xp.get('sim/aircraft/parts/acf_gear_znodef').catch(() => []))[0];   // metres ahead of our position
   const massKg = v('mass');
   const burn = plan.fuelKg.takeoff && plan.fuelKg.landing ? plan.fuelKg.takeoff - plan.fuelKg.landing : 0;
-  const flight = new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, airport, stand: args.stand, noseM: nose > 2 && nose < 40 ? nose : undefined, landingMassKg: airborne ? massKg : massKg - burn });
+  const flight = args['taxi-out'] ? new TaxiOut({ profile, airport: await findTaxi(folder, plan.from), dep, crew, state: state(0) }) : new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, airport, stand: args.stand, noseM: nose > 2 && nose < 40 ? nose : undefined, landingMassKg: airborne ? massKg : massKg - burn });
+
+  if (args['taxi-out']) {
+    if (airborne || v('gs') > 0.3) throw new Error('The taxi out starts standing still on the ground.');
+    if (flight.reason) throw new Error(`I cannot taxi: ${flight.reason}.`);
+    if (Math.min(...v('n1').slice(0, profile.engines)) < 15) throw new Error('Start both engines first, then run me again.');
+    say(flight.brief());
+    if (!await sys.parkingBrake(false)) throw new Error('The parking brake lever did not release.');
+    say('Parking brake released. Ctrl+C gives you the controls.');
+  }
 
   // the takeoff speeds the captain has in the flight computer
   const v3 = String(args.vspeeds ?? '').split('/').map(Number);
-  if (args.vspeeds) {
+  if (args.vspeeds && !args['taxi-out']) {
     if (v3.length !== 3 || !v3.every(n => n > 90 && n < 200) || v3[0] > v3[1] || v3[1] > v3[2]) throw new Error('Give the takeoff speeds like this: --vspeeds 138/140/149');
     [flight.v1, flight.vr, flight.v2] = v3;
   }
   if (args['no-lnav']) { flight.lnav = 'failed'; say('I steer the route myself in heading mode.'); }
-  set({ hsi: 0 });
+  if (!args['taxi-out']) set({ hsi: 0 });
   // A switched-off autothrottle ignores the speed button.
   if (lateWrites.length) xp.set(lateWrites);
   if (await sys.cockpitLights()) say('Cockpit lights on.');
-  if (profile.autopilot.at.arm && sys.apStatus('at') < 0) { await xp.command(profile.autopilot.at.arm); say('Autothrottle armed.'); }
+  if (!args['taxi-out'] && profile.autopilot.at.arm && sys.apStatus('at') < 0) { await xp.command(profile.autopilot.at.arm); say('Autothrottle armed.'); }
   if (airborne) {
     if (args.practice && v('paused')) {
       if (Math.min(...v('n1').slice(0, profile.engines)) < 15) throw new Error('The engines are not running in the practice start. X-Plane is paused.');
@@ -322,7 +342,7 @@ async function main() {
     }
     flight.resumeAt(state(0));
   }
-  else {
+  else if (!args['taxi-out']) {
     const off = distanceKm({ lat: v('lat'), lon: v('lon') }, dep);
     if (off > 0.6 || Math.abs(wrap(v('psi') - bearingDeg(dep, dep.far))) > 15) throw new Error(`Line up on runway ${dep.id} at ${plan.from} first (you are ${Math.round(off * 1000)} m from its threshold).`);
     if (Math.min(...v('n1').slice(0, profile.engines)) < 15) throw new Error('Start both engines first, then run me again.');
