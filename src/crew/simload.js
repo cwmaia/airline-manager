@@ -22,7 +22,7 @@ export function fuelPerTank(totalKg, capacityKg, ratios) {
 }
 
 const DR = {
-  agl: 'sim/flightmodel/position/y_agl',
+  ground: 'sim/flightmodel/failures/onground_any',
   gs: 'sim/flightmodel/position/groundspeed',
   tankRatio: 'sim/aircraft/overflow/acf_tank_rat',
   fuelCap: 'sim/aircraft/weight/acf_m_fuel_tot',
@@ -36,7 +36,7 @@ const DR = {
 export async function loadFuelAndPayload(x, plan) {
   const v = {};
   for (const [k, n] of Object.entries(DR)) v[k] = await x.get(n);
-  if (v.agl > 3 || v.gs > 1) return { ok: false, reason: 'the aircraft is moving or airborne; fuel and payload are set only when parked' };
+  if (!v.ground || v.gs > 1) return { ok: false, reason: 'the aircraft is moving or airborne; fuel and payload are set only when parked' };
   const out = { ok: true };
   if (plan.fuelKg?.ramp) {
     const ratios = (v.tankRatio ?? []).filter(r => r > 0);
