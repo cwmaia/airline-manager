@@ -65,7 +65,7 @@ const R = {
   loc: `${C2}radios/indicators/nav1_hdef_dots_pilot`, gsd: `${C2}radios/indicators/nav1_vdef_dots_pilot`,
   g: 'sim/flightmodel/forces/g_nrml', trim: `${C2}controls/elevator_trim`, wind: `${C2}gauges/indicators/wind_speed_kts`, windDir: `${C2}gauges/indicators/wind_heading_deg_mag`,
   steer: 'sim/flightmodel2/gear/tire_steer_command_deg', tlat: `${C2}tcas/targets/position/lat`, tlon: `${C2}tcas/targets/position/lon`, twow: `${C2}tcas/targets/position/weight_on_wheels`,
-  ground: 'sim/flightmodel/failures/onground_any', paused: 'sim/time/paused', mass: 'sim/flightmodel/weight/m_total',
+  ground: 'sim/flightmodel/failures/onground_any', paused: 'sim/time/paused', running: 'sim/time/total_running_time_sec', mass: 'sim/flightmodel/weight/m_total',
 };
 const W = {
   joy: 'sim/operation/override/override_joystick',
@@ -275,13 +275,14 @@ async function main() {
   // Aircraft the scenery only draws at the gates are not among them.
   const traffic = () => (v('tlat') ?? []).map((lat, i) => ({ lat, lon: v('tlon')?.[i], ground: v('twow')?.[i] })).filter((t, i) => i > 0 && t.lat && t.lon && t.ground);
 
-  const started = Date.now();
-  let lastGs = null;
+  // Time flown under our control: it stands still while X-Plane is paused or frozen.
+  let clock = 0, lastGs = null;
   const state = dt => {
+    clock += dt;
     const gs = v('gs') / KT, psi = v('psi');
     const accel = lastGs === null || !dt ? 0 : (gs - lastGs) / dt; lastGs = gs;
     return {
-      t: (Date.now() - started) / 1000, lat: v('lat'), lon: v('lon'), alt: v('alt'), ra: Math.max(0, (v('agl') - restAgl) / FT),
+      t: clock, lat: v('lat'), lon: v('lon'), alt: v('alt'), ra: Math.max(0, (v('agl') - restAgl) / FT),
       ias: v('ias'), gs, vs: v('vs'), accel, hdg: psi, trk: v('gs') > 5 ? (Math.atan2(v('vx'), -v('vz')) * 180 / Math.PI + 360) % 360 : psi,
       magvar: wrap(v('mpsi') - psi), pitch: v('theta'), roll: v('phi'), p: v('p'), q: v('q'), r: v('r'),
       onGround: !!v('ground'), massKg: v('mass'), traffic: traffic(), steerDeg: v('steer')?.[0], n1: v('n1').slice(0, profile.engines), throttle: v('thr'), gearDown: sys.switch('gear') === 1,
@@ -368,12 +369,20 @@ async function main() {
 
   // X-Plane sends new readings about ten times a second. Think once per reading,
   // and between readings just keep holding the controls.
-  let last = Date.now(), lastLog = 0, fresh = true;
-  xp.listeners.add(e => { if (e.update) fresh = true; });
+  // X-Plane can freeze for half a minute while it loads scenery. Its own running
+  // clock changes in every reading, so silence means that it stands still: then
+  // change nothing, or the controls would wind up on old readings.
+  let last = Date.now(), lastLog = 0, fresh = true, heard = Date.now(), frozen = false;
+  xp.listeners.add(e => { if (e.update) { fresh = true; heard = Date.now(); } });
   tick = setInterval(() => {
     const now = Date.now();
     if (done) return;
     if (v('paused')) { last = now; return; }
+    if (now - heard > 700) {
+      if (!frozen && now - heard > 3000) { frozen = true; say('X-Plane stands still. I hold everything as it is.'); }
+      last = now; return;
+    }
+    if (frozen) { frozen = false; say('X-Plane runs again.'); }
     if (now - last < 30 || (!fresh && now - last < 250)) { if (holding) crew.hands(sent); return; }
     const dt = Math.min(0.25, (now - last) / 1000);
     last = now; fresh = false;
