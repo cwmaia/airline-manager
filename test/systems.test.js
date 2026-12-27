@@ -26,7 +26,9 @@ const quiet = { pauseMs: 0, say: () => {} };
 test('profiles are found from the aircraft path', () => {
   assert.equal(profileFor('Aircraft/Laminar Research/Cessna 172 SP/Cessna_172SP.acf').id, 'c172');
   assert.equal(profileFor('Aircraft/Laminar Research/Cessna 172 SP/Cessna_172SP_G1000.acf').id, 'c172-g1000');
-  assert.equal(profileFor('Aircraft/Laminar Research/Boeing 737-800/b738.acf'), null);
+  assert.equal(profileFor('Aircraft/Laminar Research/Boeing 737-800/b738.acf').id, 'b738');
+  assert.equal(profileFor('Aircraft/Laminar Research/Airbus A330-300/A330.acf').id, 'a333');
+  assert.equal(profileFor('Aircraft/Zibo/B737-800X/b738.acf'), null);
   assert.equal(decodeBytes('QzE3MgAAAA=='), 'C172');
 });
 

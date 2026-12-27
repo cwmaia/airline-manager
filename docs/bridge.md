@@ -97,3 +97,20 @@ Speed follows the game clock, so at `TIME_SCALE=2` the C172 flies at twice its s
 ### Crew room (settings and SimBrief)
 
 `npm run crew` starts the crew room on http://localhost:8090 (127.0.0.1 only). Settings (SimBrief username or pilot ID, career service, X-Plane folder and web API, aircraft) are saved in `~/.afk-crew/settings.json` (override with `CREW_SETTINGS`); no passwords are stored. "Fetch latest SimBrief plan" downloads the OFP as JSON, and "Send to X-Plane" writes `Output/FMS plans/<FROM><TO>.fms` and sets fuel and payload, only while the aircraft is parked.
+
+### Airliners: Boeing 737-800 and Airbus A330-300
+
+`scripts/xplane-jet.mjs` flies X-Plane's own two airliners from a SimBrief plan (add-ons such as the Zibo 737 use their own buttons and are not matched).
+
+```bash
+npm run jet -- --check   # look only: are all the buttons and readings there? prints the CDU screen
+npm run jet -- --load    # parked: route file, fuel, payload, and the route into the flight computer
+npm run jet              # lined up, engines running; or airborne, to take over mid-flight
+```
+
+- `fmc.js` programs the flight computer by reading the CDU screen, pressing the key beside the words it needs, and checking the result.
+- `navdat.js` finds the arrival runway's ILS in X-Plane's `earth_nav.dat`.
+- `jetflight.js` makes the decisions and has no simulator code. Hand-flown takeoff; autopilot at 500 ft with LNAV on the flight computer's route; level change up; a 3 degree path down in vertical speed; heading mode onto a 13 nm final; ILS; autopilot off at 100 ft; hand-flown flare and rollout. It rejects a takeoff with uneven engines, falls back to heading mode when LNAV goes the wrong way, and goes around once from an approach that is not stable at 500 ft.
+- `test/jetflight.test.js` flies whole trips against a rough jet model with toggle buttons like X-Plane's.
+
+Limits: speeds are typical figures scaled by weight, for the simulator only. Vertical navigation is the copilot's own, not the FMC's VNAV. No SIDs, STAR altitude limits or terrain check: the last 16 nm start at 3,000 ft above the field, so pick airports without high ground nearby. The A330's route loading and the hand-flown gains still need a live test.

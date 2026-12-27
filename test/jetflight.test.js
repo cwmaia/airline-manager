@@ -1,0 +1,293 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PROFILES } from '../src/bridge/xplane/aircraft.js';
+import { JetFlight, offsetNm, onLeg, machToKts, arrivalPoints, clamp, wrap } from '../src/bridge/xplane/jetflight.js';
+import { Fmc, lineKey, typeKeys } from '../src/bridge/xplane/fmc.js';
+import { parseLocalizerRow, findIls } from '../src/bridge/xplane/navdat.js';
+import { bearingDeg } from '../src/world/geo.js';
+
+const profile = id => PROFILES.find(p => p.id === id);
+const FT = 0.3048, KT = 0.514444, G = 9.81;
+
+// A rough twin jet: lift, drag, thrust with spool-up, and an autopilot whose
+// buttons toggle like X-Plane's. Enough physics to catch a copilot that stalls,
+// overspeeds, misses the runway or slams it on. Not a model of either type.
+class FakeJet {
+  constructor({ p, dep, arr, elevFt, massKg, wind = null, broken = [] }) {
+    Object.assign(this, { p, dep, arr, elevFt, m: massKg, wind: wind ?? { n: 0, e: 0 }, broken });
+    this.scale = massKg / 65000;
+    this.t = 0; this.lat = dep.lat; this.lon = dep.lon; this.alt = elevFt; this.v = 0; this.gamma = 0;
+    this.pitch = 0; this.roll = 0; this.hdg = bearingDeg(dep, dep.far);
+    this.q = 0; this.pr = 0; this.r = 0; this.n1 = [22, 22]; this.thr = 0; this.flapsLabel = p.takeoff.flaps; this.gear = true; this.sb = 0; this.rev = 0;
+    this.ap = { servos: 0, hdg: 0, gpss: 0, alt: 0, vs: 0, flc: 0, apr: 0, loc: 0, gs: 0, at: 0 };
+    this.d = { heading: 0, altitude: 0, speed: 200, vs: 0 };
+    this.h = {}; this.log = []; this.presses = []; this.routeLeg = 1; this.maxIas = 0; this.minAir = 999; this.flapOver = null;
+    this.locHdef = 9; this.gsDef = 9;
+  }
+  crew() {
+    const lat = ['hdg', 'gpss'], ver = ['alt', 'vs', 'flc'];
+    return {
+      say: m => this.log.push(`${this.t.toFixed(0)}s ${m}`),
+      press: k => {
+        this.presses.push(k);
+        if (this.broken.includes(k)) return;
+        const on = this.ap[k] > 0;
+        if (lat.includes(k)) { for (const x of lat) this.ap[x] = 0; this.ap.loc = 0; this.ap[k] = on ? 0 : 2; }
+        else if (ver.includes(k)) { for (const x of ver) this.ap[x] = 0; this.ap.gs = 0; this.ap[k] = on ? 0 : 2; if (k === 'vs') this.d.vs = this.vs(); if (k === 'alt') this.hold = this.d.altitude; }
+        else if (k === 'apr') { this.ap.apr = on ? 0 : 1; if (!on) { this.ap.loc = 1; this.ap.gs = 1; } }
+        else if (k === 'at') this.ap.at = on ? 0 : 1;
+        else if (k === 'servos') this.ap.servos = 1;
+      },
+      dial: (k, v) => { this.d[k] = v; },
+      hands: h => { this.h = h; }, release: () => { this.h = {}; },
+      throttle: v => { this.thr = v; }, thrustManual: () => { this.ap.at = 0; },
+      flaps: l => { if (this.ias() > this.p.speeds.vfe[l]) return false; this.flapsLabel = l; return true; },
+      gear: d => { this.gear = d; }, speedbrake: v => { this.sb = Math.max(0, v); },
+      checklist: n => { if (n === 'after takeoff') this.gear = false; }, baro: () => {},
+      tuneIls: i => { this.ils = i; }, disconnect: () => { this.ap.servos = 0; this.ap.at = 0; },
+      goAround: () => { for (const k of [...lat, ...ver, 'apr', 'loc', 'gs', 'at']) this.ap[k] = 0; },
+      reverse: r => { this.rev = r; }, stopped: () => { this.isStopped = true; },
+    };
+  }
+  sigma() { return Math.exp(-this.alt * FT / 9500); }
+  ias() { return this.v * Math.sqrt(this.sigma()) / KT; }
+  vs() { return this.v * Math.sin(this.gamma) / FT * 60; }
+  gsVec() { const h = this.hdg * Math.PI / 180, f = this.v * Math.cos(this.gamma); return { n: f * Math.cos(h) + this.wind.n, e: f * Math.sin(h) + this.wind.e }; }
+  state() {
+    const onGround = this.alt <= this.elevFt + 0.01, h = this.hdg * Math.PI / 180;
+    const g = onGround ? { n: this.v * Math.cos(h), e: this.v * Math.sin(h) } : this.gsVec();
+    return {
+      t: this.t, lat: this.lat, lon: this.lon, alt: this.alt, ra: Math.max(0, this.alt - this.elevFt), ias: this.ias(), gs: Math.hypot(g.n, g.e) / KT, vs: this.vs(),
+      hdg: this.hdg, trk: this.v > 5 ? (Math.atan2(g.e, g.n) * 180 / Math.PI + 360) % 360 : this.hdg, magvar: 0, pitch: this.pitch, roll: this.roll,
+      p: this.pr, q: this.q, r: this.r, onGround, n1: [...this.n1], ap: { ...this.ap }, throttle: this.thr, gearDown: this.gear, locDots: this.locHdef, gsDots: this.gsDef,
+    };
+  }
+  step(dt, flight) {
+    const s = this.state(), a = this.ap; this.t += dt;
+    const apOn = a.servos > 0; let pitchT, bankT;
+    // ILS receiver: 2.5 dots = 2.5 degrees sideways, 0.7 degrees up and down
+    if (this.ils) {
+      const g = onLeg(this.arr, this.arr.far, s), toStation = 1.6 - g.along;
+      const inRange = -g.along < 25 && g.along < 0.2;
+      this.locHdef = inRange ? Math.atan2(g.right, toStation) * 180 / Math.PI : 9;
+      this.gsDef = inRange ? (3 - Math.atan2((this.alt - this.elevFt) / 6076, 0.16 - g.along) * 180 / Math.PI) / 0.28 : 9;
+      const c = bearingDeg(this.arr, this.arr.far);
+      if (a.apr && a.loc === 1 && Math.abs(this.locHdef) < 1.5) { a.loc = 2; a.hdg = a.gpss = 0; }
+      if (a.apr && a.loc === 2 && a.gs === 1 && Math.abs(this.gsDef) < 0.3) { a.gs = 2; a.alt = a.vs = a.flc = 0; }
+      this.course = c; this.locNm = g.right;
+    }
+    if (apOn) {
+      let trk;
+      if (a.loc === 2) trk = this.course + clamp(-this.locNm * 60, -30, 30);
+      else if (a.gpss) {
+        const L = this.fmsLegs;
+        while (this.routeLeg < L.length - 1) { const g = onLeg(L[this.routeLeg - 1], L[this.routeLeg], s); if (g.along < g.len - 1.5) break; this.routeLeg++; }
+        const g = onLeg(L[this.routeLeg - 1], L[this.routeLeg], s); trk = g.course + clamp(-g.right * 25, -45, 45) + (this.fmsError ?? 0);
+      }
+      bankT = trk !== undefined ? clamp(wrap(trk - s.trk) * 1.2, -25, 25) : a.hdg ? clamp(wrap(this.d.heading - this.hdg) * 1.2, -25, 25) : 0;
+      if ((a.vs || a.flc) && Math.abs(this.alt - this.d.altitude) < Math.max(60, Math.abs(s.vs) / 8)) { a.vs = a.flc = 0; a.alt = 2; this.hold = this.d.altitude; }
+      const vsT = a.gs === 2 ? -Math.tan(3 * Math.PI / 180) * s.gs * 101.27 - this.gsDef * -250 * 1 : a.alt ? clamp((this.hold - this.alt) * 5, -1200, 1200) : a.vs ? this.d.vs : null;
+      this.pc ??= s.pitch;
+      if (vsT !== null) this.pc += clamp((vsT - s.vs) * 0.0015, -1.5, 1.5) * dt;
+      else if (a.flc) this.pc += clamp((s.ias - this.d.speed) * 0.08 + (s.ias - (this.li ?? s.ias)) / dt * 0.5, -1, 1) * dt;
+      this.pc = clamp(this.pc, -8, 18); pitchT = this.pc; this.li = s.ias;
+    } else this.pc = null;
+    if (a.at === 1) this.thr = clamp((this.ati ??= this.thr) + (this.d.speed - s.ias) * 0.05 , 0, 0.95), this.ati = clamp(this.ati + (this.d.speed - s.ias) * 0.004 * dt, 0, 0.95); else this.ati = null;
+    // attitude: the stick commands a rate that builds up over a third of a second
+    const lag = 1 - Math.exp(-dt / 0.35), eff = clamp(s.ias / 110, 0, 1.2);
+    const qT = apOn ? clamp((pitchT - this.pitch) * 1.2, -3, 3) : (this.h.pitch ?? 0) * 9 * eff;
+    const pT = apOn ? clamp((bankT - this.roll) * 0.9, -7, 7) : (this.h.roll ?? 0) * 18 * eff;
+    this.q += (qT - this.q) * lag; this.pr += (pT - this.pr) * lag;
+    this.pitch += this.q * dt; this.roll += this.pr * dt;
+    if (s.onGround) { this.roll *= 0.9; this.pitch = Math.max(0, this.pitch); if (this.ias() < 90) this.pitch = Math.max(0, this.pitch - 2 * dt); }
+    // forces
+    const fl = this.p.flaps[this.flapsLabel] ?? 0, V = Math.max(this.v, 1), rho = 1.225 * this.sigma(), S = 125 * this.scale;
+    const alpha = clamp(this.pitch - this.gamma * 180 / Math.PI, -5, 15);
+    const CL = 0.15 + 0.095 * alpha + fl * 1.15 * (fl < 0.7 ? 1.2 : 1), CD = 0.02 + 0.042 * CL * CL + fl * 0.045 + (this.gear ? 0.018 : 0) + this.sb * 0.035;
+    const Q = 0.5 * rho * V * V * S, L = Q * CL, D = Q * CD;
+    const tgt = 22 + 78 * this.thr;
+    this.n1 = this.n1.map((n, i) => n + clamp(tgt - n, -9 * dt, 9 * dt) * (this.badEngine === i ? 0 : 1));
+    const T = 200000 * this.scale * this.n1.reduce((x, n) => x + (Math.max(0, n - 20) / 80) ** 1.8 / 2, 0) * this.sigma() ** 0.75 * (1 - 0.25 * Math.min(1, V / 250));
+    const W = this.m * G;
+    if (s.onGround && L * Math.cos(this.gamma) < W) {
+      this.gamma = 0;
+      const brake = (this.h.brake ?? 0) * 3.2 + this.rev * 1.2 + 0.15;
+      const F = this.rev ? 0 : T; this.v = Math.max(0, this.v + ((F - D) / this.m - (this.thr > 0.3 && !this.rev ? 0.15 : brake)) * dt);
+      this.r += (((this.h.yaw ?? 0) * 14 * clamp(s.gs / 60, 0.3, 1)) - this.r) * lag; this.hdg = (this.hdg + this.r * dt + 360) % 360;
+      if (this.v > 1) { const c = this.gsVec(); this.track = Math.atan2(c.e, c.n); }
+    } else {
+      const roll = this.roll * Math.PI / 180;
+      this.gamma += ((L * Math.cos(roll) + T * Math.sin(alpha * Math.PI / 180) - W * Math.cos(this.gamma)) / (this.m * V)) * dt;
+      this.v += ((T - D) / this.m - G * Math.sin(this.gamma)) * dt;
+      this.hdg = (this.hdg + (L * Math.sin(roll) / (this.m * V) * 180 / Math.PI + (this.h.yaw ?? 0) * 4) * dt + 360) % 360;
+      this.maxIas = Math.max(this.maxIas, s.ias); if (s.ra > 50) this.minAir = Math.min(this.minAir, s.ias);
+      const lim = this.p.speeds.vfe[this.flapsLabel]; if (lim && s.ias > lim + 5) this.flapOver ??= `${this.flapsLabel} at ${Math.round(s.ias)}`;
+    }
+    const wasAir = !s.onGround;
+    const g = s.onGround && this.alt <= this.elevFt ? { n: this.v * Math.cos(this.hdg * Math.PI / 180), e: this.v * Math.sin(this.hdg * Math.PI / 180) } : this.gsVec();
+    this.lat += g.n * dt / 111195; this.lon += g.e * dt / (111195 * Math.cos(this.lat * Math.PI / 180));
+    this.alt += this.v * Math.sin(this.gamma) * dt / FT;
+    if (this.alt <= this.elevFt) { if (wasAir) { this.tdVs = this.vs(); this.tdIas = s.ias; } this.alt = this.elevFt; this.gamma = Math.max(0, this.gamma); }
+  }
+}
+
+const runway = (id, lat, lon, course, nm = 1.6) => { const e = { id, lat, lon, displacedM: 0 }; return { ...e, far: offsetNm(e, course, nm) }; };
+
+// Flies a whole trip and returns what happened.
+function fly({ id = 'b738', depCourse = 119, arrCourse = 160, legsNm = 200, routeBrg = 180, massKg, cruiseFt = 33000, ils = true, wind, broken, setup, each, maxMin = 90 } = {}) {
+  const p = profile(id); massKg ??= id === 'b738' ? 64000 : 190000;
+  const dep = runway('12', -5.76, -35.38, depCourse, 1.9);
+  const far = offsetNm(dep, routeBrg, legsNm);
+  const arr = runway('16', far.lat, far.lon, arrCourse, 1.6);
+  const mid = f => ({ ...offsetNm(offsetNm(dep, routeBrg, legsNm * f), routeBrg + 90, f === 0.5 ? 8 : 0), ident: `FIX${Math.round(f * 100)}`, kind: 'fix' });
+  const plan = { from: 'SBSG', to: 'SBXX', cruiseFt, waypoints: [{ ident: 'SBSG', ...dep }, mid(0.2), mid(0.5), mid(0.75), { ident: 'SBXX', ...arr }] };
+  const jet = new FakeJet({ p, dep, arr, elevFt: 200, massKg, wind, broken });
+  jet.fmsLegs = plan.waypoints;
+  const flight = new JetFlight({ profile: p, plan, dep, arr, arrElevFt: 200, crew: jet.crew(), massKg, ils: ils ? { ident: 'ITST', freq: 11030, hasGlideslope: true } : null });
+  setup?.(jet, flight);
+  const dt = 0.05; let maxAlt = 0;
+  while (flight.phase !== 'done' && jet.t < maxMin * 60) {
+    flight.step(jet.state(), dt); jet.step(dt, flight); each?.(jet, flight);
+    maxAlt = Math.max(maxAlt, jet.alt);
+    if (process.env.TRACE && (flight.phase === 'landing' && Math.round(jet.t / dt) % 10 === 0 || Math.round(jet.t / dt) % (20 * Number(process.env.TRACE)) === 0)) { const s = jet.state(); jet.log.push(`   ${jet.t.toFixed(0)} ${flight.phase} alt ${s.alt | 0} ias ${s.ias | 0}/${jet.d.speed} vs ${s.vs | 0} pit ${s.pitch.toFixed(1)} rol ${s.roll | 0} trk ${s.trk | 0} thr ${jet.thr.toFixed(2)} nm ${flight.distanceToGo(s).toFixed(1)} f${jet.flapsLabel} ${Object.entries(jet.ap).filter(e => e[1]).join(' ')} path ${flight.pathFt(flight.distanceToGo(s)) | 0}`); }
+  }
+  if (process.env.TRACE) console.log(jet.log.join('\n'), jet.tdVs, jet.tdIas, flight.touchdownOffM, jet.maxIas, jet.minAir);
+  return { jet, flight, arr, maxAlt, text: jet.log.join('\n') };
+}
+
+function goodLanding({ jet, flight, arr, text }) {
+  assert.equal(flight.phase, 'done', text);
+  assert.ok(jet.tdVs < 0 && jet.tdVs > -420, `touchdown ${jet.tdVs} fpm\n${text}`);
+  const end = onLeg(arr, arr.far, jet);
+  assert.ok(end.along > 0 && end.along < end.len, `stopped ${end.along} nm along`);
+  assert.ok(Math.abs(end.right) * 1852 < 12, `stopped ${end.right * 1852} m off the centreline`);
+  assert.ok(Math.abs(flight.touchdownOffM) < 15, `touched ${flight.touchdownOffM} m off`);
+  assert.equal(jet.flapOver, null);
+  assert.ok(jet.maxIas < 335, `max ${jet.maxIas} kt`);
+  assert.ok(jet.minAir > flight.vapp - 12, `min ${jet.minAir} kt, vapp ${flight.vapp}`);
+}
+
+for (const id of ['b738', 'a333']) {
+  test(`${id}: takeoff, LNAV, cruise, ILS, autopilot off at 100 ft, landing`, () => {
+    const r = fly({ id });
+    goodLanding(r);
+    assert.ok(Math.abs(r.maxAlt - 33000) < 300, `max ${r.maxAlt}`);
+    for (const line of ['V1.', 'Rotate.', 'Positive rate, gear up.', 'Autopilot has it.', 'LNAV', 'Level 33,000', 'Top of descent', 'Localizer captured', 'Glideslope captured', '500, stable', '100. Autopilot off']) assert.ok(r.text.includes(line), `${line}\n${r.text}`);
+  });
+  test(`${id}: 20 kt crosswind`, () => goodLanding(fly({ id, wind: { n: -3, e: -10 } })));
+  test(`${id}: arrives from the far side and flies a downwind and base`, () => {
+    const r = fly({ id, arrCourse: 340 });
+    goodLanding(r);
+    assert.ok(r.text.includes('Next DOWNWIND'));
+  });
+}
+
+test('a short hop at a low cruise works too', () => goodLanding(fly({ legsNm: 85, cruiseFt: 12000 })));
+test('a runway without an ILS is flown on our own 3 degree path', () => goodLanding(fly({ ils: false })));
+
+test('a glideslope that never captures is flown in vertical speed', () => {
+  const r = fly({ each: jet => { if (jet.ap.gs) jet.ap.gs = 1; } });
+  assert.ok(r.text.includes('No glideslope'), r.text);
+  goodLanding(r);
+});
+
+test('an unstable approach goes around once and lands from the second try', () => {
+  const r = fly({ each: (jet, f) => { if (!f.goArounds && f.phase === 'approach' && jet.alt < 900) jet.v += 0.085; } });
+  assert.match(r.text, /Going around: \d+ knots fast/);
+  goodLanding(r);
+});
+
+test('a flight computer that flies the wrong way is caught and replaced by heading mode', () => {
+  const r = fly({ setup: jet => { jet.fmsError = 70; } });
+  assert.ok(r.text.includes('LNAV is not following our route'), r.text);
+  goodLanding(r);
+});
+
+test('takes over a flight that is already in the air', () => {
+  const r = fly({ setup: (jet, f) => {
+    const [a, b] = [jet.fmsLegs[1], jet.fmsLegs[2]];
+    Object.assign(jet, offsetNm(a, bearingDeg(a, b), 10), { alt: 20000, v: 190, hdg: bearingDeg(a, b), pitch: 3, gear: false, flapsLabel: '0', routeLeg: 2, n1: [80, 80], thr: 0.8 });
+    f.resumeAt(jet.state());
+  } });
+  assert.ok(r.text.includes('next FIX50, climb'), r.text);
+  goodLanding(r);
+});
+
+test('a dead LNAV or level change button does not end the flight', () => goodLanding(fly({ broken: ['gpss', 'flc'] })));
+
+test('uneven engines before V1 stop the takeoff', () => {
+  const r = fly({ maxMin: 5, each: jet => { if (jet.ias() > 70) jet.badEngine = 0, jet.n1[0] = Math.max(0, jet.n1[0] - 2); } });
+  assert.ok(r.text.includes('Reject'), r.text);
+  assert.equal(r.flight.phase, 'done');
+  assert.equal(r.jet.alt, 200);
+});
+
+test('Mach converts to the airspeed a pilot sees', () => {
+  assert.ok(Math.abs(machToKts(0.78, 35000) - 266) < 4, machToKts(0.78, 35000));
+  assert.ok(Math.abs(machToKts(1, 0) - 661) < 2);
+});
+
+test('localizer rows give frequency and both courses', async () => {
+  const row = ' 4 -7.15583300 -34.95055600 217 11030 18 ' + (182 * 360 + 160.5) + ' IJPA SBJP SB 16 ILS-cat-I';
+  const r = parseLocalizerRow(row);
+  assert.deepEqual([r.freq, r.courseMag, r.ident, r.airport, r.runway, r.hasGlideslope], [11030, 182, 'IJPA', 'SBJP', '16', true]);
+  assert.ok(Math.abs(r.courseTrue - 160.5) < 1e-6);
+  const dir = mkdtempSync(join(tmpdir(), 'xp-'));
+  mkdirSync(join(dir, 'Custom Data'));
+  writeFileSync(join(dir, 'Custom Data', 'earth_nav.dat'), `I\n1200 Version\n${row}\n99\n`);
+  assert.equal((await findIls(dir, 'SBJP', '16')).ident, 'IJPA');
+  assert.equal(await findIls(dir, 'SBJP', '34'), null);
+});
+
+// A CDU with just enough pages to load a route, both ways.
+class FakeCdu {
+  constructor(list) { this.list = list; this.page = 'FPLN'; this.pad = ''; this.route = ''; this.crz = ''; }
+  lines() {
+    const L = Array(16).fill(''), two = (a, b) => a.padEnd(24 - b.length) + b;
+    if (this.page === 'INDEX') L[4] = '<ROUTE MENU'.padEnd(24);
+    if (this.page === 'MENU') L[2] = two('', 'CO ROUTE LIST>');
+    if (this.page === 'LIST') this.list.slice(0, 5).forEach((n, i) => { L[2 + i * 2] = n; });
+    if (this.page === 'FPLN') { L[1] = two(' ORIGIN', 'DEST'); L[2] = two(this.route.slice(0, 4), this.route.slice(4)); L[3] = ' CO ROUTE'; }
+    if (this.page === 'CRZ') { L[1] = ' CRZ ALT'; L[2] = this.crz; }
+    L[14] = this.pad;
+    return L;
+  }
+  async get(name) { return Buffer.from(this.lines()[Number(name.match(/line(\d+)$/)[1])] + '\0').toString('base64'); }
+  async command(c) {
+    const k = c.replace('sim/FMS/', '');
+    if (k === 'index') this.page = 'INDEX';
+    else if (k === 'fpln') this.page = 'FPLN';
+    else if (k === 'crz') this.page = 'CRZ';
+    else if (/^key_[A-Z0-9]$/.test(k)) this.pad += k.at(-1);
+    else if (this.page === 'INDEX' && k === 'ls_2l') this.page = 'MENU';
+    else if (this.page === 'MENU' && k === 'ls_1r') this.page = 'LIST';
+    else if (this.page === 'LIST' && /^ls_\dl$/.test(k)) this.route = this.list[Number(k[3]) - 1] ?? '';
+    else if (this.page === 'FPLN' && k === 'ls_2l') { this.route = this.pad; this.pad = ''; }
+    else if (this.page === 'CRZ' && k === 'ls_1l') { this.crz = `FL${this.pad}`; this.pad = ''; }
+  }
+}
+
+test('the flight computer loads the route from its list, or by name, and the cruise level', async () => {
+  const plan = { from: 'SBSG', to: 'SBGR' };
+  const cdu = new FakeCdu(['KSEAKPDX', 'SBSGSBGR']), f = new Fmc(cdu, 'boeing', { gapMs: 0 });
+  const r = await f.loadRoute(plan);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(await f.setCruise(35000), true);
+  const typed = await new Fmc(new FakeCdu([]), 'boeing', { gapMs: 0 }).loadRoute(plan);
+  assert.equal(typed.ok, true, JSON.stringify(typed));
+  assert.match(typed.steps.join(), /typed/);
+  const bad = await new Fmc(new FakeCdu([]), 'airbus', { gapMs: 0 }).loadRoute(plan);
+  assert.equal(bad.ok, false);
+  assert.ok(bad.screen);
+  assert.equal(lineKey(['', '', '', '', '               CO ROUTE>'], /CO ROUTE/), 'ls_2r');
+  assert.deepEqual(typeKeys('A/1'), ['key_A', 'key_slash', 'key_1']);
+});
+
+test('arrival points turn a head-on arrival into a short final', () => {
+  const td = { lat: 0, lon: 0 };
+  assert.deepEqual(arrivalPoints({ lat: 1, lon: 0 }, td, 180).map(p => p.ident), ['FINAL']);
+  assert.deepEqual(arrivalPoints({ lat: -1, lon: 0 }, td, 180).map(p => p.ident), ['DOWNWIND', 'BASE', 'FINAL']);
+});

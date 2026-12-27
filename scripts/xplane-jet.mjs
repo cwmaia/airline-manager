@@ -1,0 +1,223 @@
+#!/usr/bin/env node
+// The copilot flies a SimBrief plan in X-Plane's own Boeing 737-800 or Airbus
+// A330-300: it programs the flight computer, takes off by hand, hands over to
+// the autopilot at 500 ft, and takes it back at 100 ft to land.
+//
+//   npm run jet -- --check     look only: are all the buttons this needs there?
+//   npm run jet -- --load      parked: fuel, payload and the route into the FMC
+//   npm run jet                lined up on the departure runway, engines running
+//                              (or already in the air: it takes over from there)
+//
+// Ctrl+C hands you the aircraft; the autopilot stays as it is.
+import { XPlaneClient } from '../src/bridge/xplane/webapi.js';
+import { profileFor, decodeBytes } from '../src/bridge/xplane/aircraft.js';
+import { Systems } from '../src/bridge/xplane/systems.js';
+import { findRunway } from '../src/bridge/xplane/aptdat.js';
+import { findIls } from '../src/bridge/xplane/navdat.js';
+import { Fmc } from '../src/bridge/xplane/fmc.js';
+import { JetFlight, wrap } from '../src/bridge/xplane/jetflight.js';
+import { loadSettings } from '../src/crew/settings.js';
+import { fetchLatestOfp, ofpToPlan, briefing } from '../src/crew/simbrief.js';
+import { writeFms, loadFuelAndPayload } from '../src/crew/simload.js';
+import { distanceKm, bearingDeg } from '../src/world/geo.js';
+
+const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => {
+  if (a.startsWith('--')) acc.push([a.slice(2), all[i + 1]?.startsWith('--') || all[i + 1] === undefined ? true : all[i + 1]]);
+  return acc;
+}, []));
+const settings = loadSettings();
+const FT = 0.3048, KT = 0.514444;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const say = m => console.log(`[${new Date().toLocaleTimeString()}] ${m}`);
+
+const P = 'sim/flightmodel/position/', C2 = 'sim/cockpit2/';
+const R = {
+  lat: `${P}latitude`, lon: `${P}longitude`, elev: `${P}elevation`, agl: `${P}y_agl`,
+  psi: `${P}true_psi`, mpsi: `${P}mag_psi`, theta: `${P}true_theta`, phi: `${P}true_phi`,
+  p: `${P}P`, q: `${P}Q`, r: `${P}R`, vs: `${P}vh_ind_fpm`, gs: `${P}groundspeed`, vx: `${P}local_vx`, vz: `${P}local_vz`,
+  ias: `${C2}gauges/indicators/airspeed_kts_pilot`, alt: `${C2}gauges/indicators/altitude_ft_pilot`,
+  n1: `${C2}engine/indicators/N1_percent`, thr: `${C2}engine/actuators/throttle_ratio_all`,
+  loc: `${C2}radios/indicators/nav1_hdef_dots_pilot`, gsd: `${C2}radios/indicators/nav1_vdef_dots_pilot`,
+  ground: 'sim/flightmodel/failures/onground_any', paused: 'sim/time/paused', mass: 'sim/flightmodel/weight/m_total',
+};
+const W = {
+  joy: 'sim/operation/override/override_joystick',
+  pitch: 'sim/joystick/yoke_pitch_ratio', roll: 'sim/joystick/yoke_roll_ratio', yaw: 'sim/joystick/yoke_heading_ratio',
+  throttle: `${C2}engine/actuators/throttle_ratio_all`, reverse: `${C2}engine/actuators/throttle_jet_rev_ratio_all`,
+  lbrake: `${C2}controls/left_brake_ratio`, rbrake: `${C2}controls/right_brake_ratio`,
+  hsi: `${C2}radios/actuators/HSI_source_select_pilot`,
+  nav1: `${C2}radios/actuators/nav1_frequency_hz`, nav2: `${C2}radios/actuators/nav2_frequency_hz`,
+  crs: `${C2}radios/actuators/nav_course_deg_mag_pilot`,
+  baro: `${C2}gauges/actuators/barometer_setting_in_hg_pilot`, baro2: `${C2}gauges/actuators/barometer_setting_in_hg_copilot`,
+};
+const QNH = 'sim/weather/barometer_sealevel_inhg';
+const EXTRA_COMMANDS = ['sim/autopilot/take_off_go_around', 'sim/autopilot/autothrottle_off', 'sim/FMS/index', 'sim/FMS/fpln', 'sim/FMS/exec', 'sim/FMS/ls_1l'];
+
+// Looks at the loaded aircraft without touching anything.
+async function check(xp, profile) {
+  const sys = new Systems(xp, profile);
+  const missing = [];
+  for (const n of [...Object.values(R), ...Object.values(W), QNH, ...sys.datarefs()]) await xp.lookup([n]).catch(() => missing.push(n));
+  const commands = [...Object.values(profile.autopilot).flatMap(a => [a.command, a.off]).filter(Boolean), ...EXTRA_COMMANDS];
+  for (const n of commands) {
+    const d = await xp.rest(`/commands?filter[name]=${encodeURIComponent(n)}`).catch(() => null);
+    if (!d?.[0]) missing.push(n);
+  }
+  const detents = await xp.get('sim/aircraft/controls/acf_flap_detents').catch(() => null);
+  console.log(`${profile.name}: ${missing.length ? `missing ${missing.length}:\n  ${missing.join('\n  ')}` : 'every button and reading is there.'}`);
+  console.log(`Flap detents: sim ${detents}, profile ${Object.keys(profile.flaps).length - 1}`);
+  for (const [k, a] of Object.entries(profile.autopilot)) console.log(`  ${k.padEnd(7)} ${await xp.get(a.status).catch(() => '?')}`);
+  console.log(`Weight ${Math.round(await xp.get(R.mass))} kg`);
+  console.log('Flight computer screen:\n' + (await new Fmc(xp, profile.fmc).screen()).map(l => `  |${l}`).join('\n'));
+}
+
+async function main() {
+  const xp = new XPlaneClient(args.xplane || `http://${settings.xplane.host}:${settings.xplane.port}`);
+  await xp.connect();
+  const path = decodeBytes(await xp.get('sim/aircraft/view/acf_relative_path'));
+  const profile = profileFor(path);
+  if (profile?.kind !== 'jet') throw new Error(`Load X-Plane's own Boeing 737-800 or Airbus A330-300 first (found ${profile?.name ?? path}).`);
+  if (args.check) { await check(xp, profile); xp.close(); return; }
+
+  // ---- Brief
+  const plan = ofpToPlan(await fetchLatestOfp(settings.simbrief));
+  if (!plan.depRunway || !plan.arrRunway) throw new Error('The SimBrief plan needs a departure and an arrival runway.');
+  if (!plan.cruiseFt) throw new Error('The SimBrief plan has no cruise altitude.');
+  const folder = settings.xplane.folder;
+  say(`${briefing(plan)}.`);
+  if (plan.aircraft && plan.aircraft !== profile.type) say(`Note: the plan is for a ${plan.aircraft}, you are in a ${profile.type}. Fuel and times will be off.`);
+  const [dep, arr] = [await findRunway(folder, plan.from, plan.depRunway.id), await findRunway(folder, plan.to, plan.arrRunway.id)];
+  const ils = await findIls(folder, plan.to, plan.arrRunway.id);
+  say(ils ? `Landing: ILS ${ils.ident} ${(ils.freq / 100).toFixed(2)}${ils.hasGlideslope ? '' : ', localizer only'}.` : `Runway ${arr.id} has no ILS. I will fly a 3 degree path by position.`);
+
+  // ---- Parked: put the plan into the aircraft.
+  if (args.load) {
+    say(`Route file ${writeFms(plan, folder)}`);
+    const f = await loadFuelAndPayload(xp, plan);
+    if (!f.ok) throw new Error(f.reason);
+    say(`Fuel ${Math.round(f.fuelKg ?? 0)} kg, payload ${f.payloadKg ?? 'unchanged'} kg.${f.note ? ` ${f.note}.` : ''}`);
+    const fmc = new Fmc(xp, profile.fmc);
+    const r = await fmc.loadRoute(plan);
+    r.steps.forEach(x => say(`FMC: ${x}.`));
+    if (!r.ok) throw new Error(`The flight computer did not take the route: ${r.reason}. It shows:\n${r.screen.map(l => `  |${l}`).join('\n')}`);
+    say(await fmc.setCruise(plan.cruiseFt) ? `FMC: cruise FL${Math.round(plan.cruiseFt / 100)}.` : 'FMC: I could not find the cruise level field; the copilot sets the altitude window itself.');
+    say('Loaded. Compare the route on the map screen with the plan before we go.');
+    xp.close(); return;
+  }
+
+  // ---- Hands on the aircraft
+  const sys = new Systems(xp, profile, { say: m => say(`  ${m}`) });
+  await sys.attach();
+  await xp.lookup([...Object.values(W), QNH]);
+  await xp.subscribe([...Object.values(R), QNH]);
+  for (let i = 0; i < 50 && !Object.values(R).every(n => xp.values.has(n)); i++) await sleep(100);
+  const v = k => xp.values.get(R[k]);
+  const set = o => xp.set(Object.entries(o).map(([k, x]) => [W[k], x]));
+  const airborne = !v('ground');
+  const restAgl = airborne ? Number(args.rest ?? (profile.id === 'a333' ? 5 : 3)) : v('agl');
+
+  let queue = Promise.resolve();
+  const press = cmd => { queue = queue.then(() => xp.command(cmd)).catch(e => say(e.message)); };
+  const dialled = new Map();
+  let holding = false;
+  const crew = {
+    say,
+    press: mode => press(profile.autopilot[mode].command),
+    dial: (k, value) => {
+      const last = dialled.get(k), now = Date.now();
+      if (last && (last.value === value || now - last.at < 400)) return;
+      dialled.set(k, { value, at: now }); sys.setDial(k, value);
+    },
+    hands: h => {
+      const w = { pitch: h.pitch, roll: h.roll, yaw: h.yaw ?? 0 };
+      if (!holding) { holding = true; w.joy = 1; }
+      if (h.brake !== undefined) { w.lbrake = h.brake; w.rbrake = h.brake; }
+      set(w);
+    },
+    release: () => { holding = false; set({ pitch: 0, roll: 0, yaw: 0, joy: 0 }); },
+    throttle: t => set({ throttle: t }),
+    thrustManual: () => press('sim/autopilot/autothrottle_off'),
+    flaps: label => sys.setFlaps(label).ok,
+    gear: down => sys.setSwitch('gear', down ? 1 : 0),
+    speedbrake: r => sys.setSwitch('speedbrake', r),
+    checklist: name => { sys.runChecklist(name).catch(e => say(e.message)); },
+    baro: which => { const q = which === 'std' ? 29.92 : xp.values.get(QNH); set({ baro: q, baro2: q }); },
+    tuneIls: i => {
+      const variation = wrap(v('mpsi') - v('psi'));
+      const course = i.courseMag ?? (bearingDeg(arr, arr.far) + variation + 360) % 360;
+      set({ hsi: 0, nav1: i.freq, nav2: i.freq });
+      xp.set([[W.crs, course, 0], [W.crs, course, 1]]);
+    },
+    disconnect: () => { press('sim/autopilot/servos_off_any'); press('sim/autopilot/autothrottle_off'); },
+    goAround: () => { press('sim/autopilot/take_off_go_around'); press('sim/autopilot/autothrottle_off'); },
+    reverse: r => set({ reverse: -r }),
+    stopped: () => { set({ lbrake: 0, rbrake: 0, reverse: 0 }); sys.setSwitch('parkingBrake', 1); },
+  };
+
+  const started = Date.now();
+  let lastGs = null;
+  const state = dt => {
+    const gs = v('gs') / KT, psi = v('psi');
+    const accel = lastGs === null || !dt ? 0 : (gs - lastGs) / dt; lastGs = gs;
+    return {
+      t: (Date.now() - started) / 1000, lat: v('lat'), lon: v('lon'), alt: v('alt'), ra: Math.max(0, (v('agl') - restAgl) / FT),
+      ias: v('ias'), gs, vs: v('vs'), accel, hdg: psi, trk: v('gs') > 5 ? (Math.atan2(v('vx'), -v('vz')) * 180 / Math.PI + 360) % 360 : psi,
+      magvar: wrap(v('mpsi') - psi), pitch: v('theta'), roll: v('phi'), p: v('p'), q: v('q'), r: v('r'),
+      onGround: !!v('ground'), n1: v('n1').slice(0, profile.engines), throttle: v('thr'), gearDown: sys.switch('gear') === 1,
+      locDots: v('loc'), gsDots: v('gsd'),
+      ap: Object.fromEntries(Object.keys(profile.autopilot).map(k => [k, sys.apStatus(k)])),
+    };
+  };
+
+  let done = false, tick;
+  const finish = code => {
+    if (done) return; done = true;
+    clearInterval(tick);
+    set({ joy: 0, lbrake: 0, rbrake: 0 });
+    setTimeout(() => { xp.close(); process.exit(code); }, 400);
+  };
+  process.on('SIGINT', () => { say('Your controls. Autopilot left as it is.'); finish(0); });
+  xp.listeners.add(e => { if (e.closed && !done) { console.error('X-Plane closed the connection.'); process.exit(1); } });
+
+  const massKg = v('mass');
+  const burn = plan.fuelKg.takeoff && plan.fuelKg.landing ? plan.fuelKg.takeoff - plan.fuelKg.landing : 0;
+  const flight = new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, landingMassKg: airborne ? massKg : massKg - burn });
+
+  set({ hsi: 0 });
+  if (airborne) flight.resumeAt(state(0));
+  else {
+    const off = distanceKm({ lat: v('lat'), lon: v('lon') }, dep);
+    if (off > 0.6 || Math.abs(wrap(v('psi') - bearingDeg(dep, dep.far))) > 15) throw new Error(`Line up on runway ${dep.id} at ${plan.from} first (you are ${Math.round(off * 1000)} m from its threshold).`);
+    if (Math.min(...v('n1').slice(0, profile.engines)) < 15) throw new Error('Start both engines first, then run me again.');
+    await sys.disconnect();
+    crew.baro('qnh');
+    await sys.runChecklist('before takeoff');
+    if (!sys.setFlaps(profile.takeoff.flaps).ok) throw new Error('Flaps did not set.');
+    await sys.engage('fd');
+    crew.dial('altitude', plan.cruiseFt); crew.dial('speed', flight.v2); crew.dial('heading', v('mpsi'));
+    say(`Weight ${Math.round(massKg / 100) / 10} t: V1 ${flight.v1}, rotate ${flight.vr}, V2 ${flight.v2}, approach ${flight.vapp}. Flaps ${profile.takeoff.flaps}.`);
+    const wait = Number(args.wait ?? 20);
+    say(`Takeoff in ${wait} seconds. Ctrl+C gives you the controls.`);
+    await sleep(wait * 1000);
+    if (done) return;
+    set({ lbrake: 0, rbrake: 0 });
+    sys.setSwitch('parkingBrake', 0);
+  }
+
+  let last = Date.now(), lastLog = 0;
+  tick = setInterval(() => {
+    const now = Date.now(), dt = Math.min(0.2, (now - last) / 1000);
+    last = now;
+    if (done || v('paused') || dt < 0.005) return;
+    const s = state(dt);
+    try { flight.step(s, dt); } catch (e) { console.error(e); say('Something went wrong on my side. Your controls.'); finish(1); return; }
+    if (now - lastLog > 10000) {
+      lastLog = now;
+      const on = Object.entries(s.ap).filter(([, x]) => x > 0).map(([k, x]) => k.toUpperCase() + (x === 1 && k !== 'at' ? '*' : '')).join(' ');
+      say(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)} vs ${Math.round(s.vs)} thr ${s.throttle.toFixed(2)} | ${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`);
+    }
+    if (flight.phase === 'done') setTimeout(() => finish(0), 6000), clearInterval(tick);
+  }, 50);
+}
+
+main().catch(e => { console.error(e.message); process.exit(1); });

@@ -15,7 +15,7 @@ export const DEFAULTS = {
   career: { service: 'fscharter', username: '' },
 };
 
-const AIRCRAFT = ['c172', 'c172-g1000'];
+const AIRCRAFT = ['c172', 'c172-g1000', 'b738', 'a333'];
 const SERVICES = ['fscharter', 'onair', 'none'];
 
 export class SettingsError extends Error { constructor(m) { super(m); this.status = 400; } }
