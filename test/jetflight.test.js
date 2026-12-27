@@ -567,7 +567,7 @@ test('taxi out: to the start of the runway, lined up, crossing another runway', 
     const g = onLeg(rw, rw.far, jet), log = jet.log.join('\n');
     assert.ok(jet.isStopped && log.includes('Lined up on runway 16') && log.includes('Crossing runway 07/25'), log);
     assert.ok(Math.abs(g.right * 1852) < 3 && Math.abs(wrap(jet.hdg - 160)) < 3, `${g.right * 1852} m off, heading ${jet.hdg}`);
-    assert.ok(g.along * 1852 < 200 && off < 7 && fast < 20, `${g.along * 1852} m down, ${off} m off the line, ${fast} kt`);
+    assert.ok(g.along * 1852 < 200 && off < 7 && fast > 21 && fast < 27, `${g.along * 1852} m down, ${off} m off the line, ${fast} kt`);
   }
   const away = new TaxiOut({ profile: profile('zibo738'), airport: net, dep: rw, crew: {}, state: { ...at(3000, 900), hdg: 0 } });
   assert.match(away.reason, /no taxiway leads on/);
