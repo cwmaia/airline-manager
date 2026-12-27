@@ -55,7 +55,7 @@ const W = {
   baro: `${C2}gauges/actuators/barometer_setting_in_hg_pilot`, baro2: `${C2}gauges/actuators/barometer_setting_in_hg_copilot`,
 };
 const QNH = 'sim/weather/barometer_sealevel_inhg';
-const EXTRA_COMMANDS = ['sim/autopilot/take_off_go_around', 'sim/autopilot/autothrottle_off', 'sim/FMS/index', 'sim/FMS/fpln', 'sim/FMS/exec', 'sim/FMS/ls_1l'];
+const EXTRA_COMMANDS = ['sim/flight_controls/pitch_trim_takeoff', 'sim/autopilot/fdir_command_bars_on', 'sim/autopilot/take_off_go_around', 'sim/autopilot/autothrottle_off', 'sim/FMS/index', 'sim/FMS/fpln', 'sim/FMS/exec', 'sim/FMS/ls_1l'];
 
 // Looks at the loaded aircraft without touching anything.
 async function check(xp, profile) {
@@ -63,7 +63,7 @@ async function check(xp, profile) {
   const missing = [];
   for (const n of [...Object.values(R), ...Object.values(W), QNH, ...sys.datarefs()]) await xp.lookup([n]).catch(() => missing.push(n));
   const commands = [...Object.values(profile.autopilot).flatMap(a => [a.command, a.off, a.arm]).filter(Boolean),
-    ...Object.values(profile.checklists).flat().flatMap(i => i.press ?? []), ...EXTRA_COMMANDS];
+    ...Object.values(profile.checklists).flat().flatMap(i => i.press ?? []), profile.parkBrake.set, profile.parkBrake.release, ...EXTRA_COMMANDS].filter(Boolean);
   for (const n of commands) {
     const d = await xp.rest(`/commands?filter[name]=${encodeURIComponent(n)}`).catch(() => null);
     if (!d?.[0]) missing.push(n);
@@ -156,7 +156,7 @@ async function main() {
     disconnect: () => { press('sim/autopilot/servos_off_any'); press('sim/autopilot/autothrottle_off'); },
     goAround: () => { press('sim/autopilot/take_off_go_around'); press('sim/autopilot/autothrottle_off'); },
     reverse: r => set({ reverse: -r }),
-    stopped: () => { set({ lbrake: 0, rbrake: 0, reverse: 0 }); sys.setSwitch('parkingBrake', 1); },
+    stopped: () => { set({ reverse: 0 }); sys.parkingBrake(true).then(ok => say(ok ? 'Parking brake set.' : 'Please set the parking brake.')); },
   };
 
   const started = Date.now();
@@ -200,7 +200,11 @@ async function main() {
     crew.baro('qnh');
     await sys.runChecklist('before takeoff');
     if (!sys.setFlaps(profile.takeoff.flaps).ok) throw new Error('Flaps did not set.');
+    await xp.command('sim/flight_controls/pitch_trim_takeoff');
     await sys.engage('fd');
+    await xp.command('sim/autopilot/fdir_command_bars_on');
+    await sleep(3000);
+    say(`Trim set for takeoff (${(await xp.get('sim/cockpit2/controls/elevator_trim')).toFixed(2)}), flight director showing.`);
     crew.dial('altitude', plan.cruiseFt); crew.dial('speed', flight.v2); crew.dial('heading', v('mpsi'));
     say(`Weight ${Math.round(massKg / 100) / 10} t: V1 ${flight.v1}, rotate ${flight.vr}, V2 ${flight.v2}, approach ${flight.vapp}. Flaps ${profile.takeoff.flaps}.`);
     const wait = Number(args.wait ?? 20);
@@ -208,7 +212,8 @@ async function main() {
     await sleep(wait * 1000);
     if (done) return;
     set({ lbrake: 0, rbrake: 0 });
-    sys.setSwitch('parkingBrake', 0);
+    if (!await sys.parkingBrake(false)) throw new Error('The parking brake lever did not release, so I am not taking off.');
+    say('Parking brake released.');
   }
 
   let last = Date.now(), lastLog = 0;

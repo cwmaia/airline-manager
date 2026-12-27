@@ -60,6 +60,19 @@ test('a checklist flips only the switches that need it', async () => {
   assert.equal(done.find(d => d.say === 'Beacon on').result, 'done');
 });
 
+test('the parking brake moves the lever each jet really has', async () => {
+  const VALVE = 'sim/cockpit2/controls/park_brake_valve', x = new FakeClient({ [VALVE]: 1 });
+  const s = new Systems(x, PROFILES.find(p => p.id === 'b738'), quiet);
+  assert.equal(await s.parkingBrake(false), true);
+  assert.equal(x.values.get(VALVE), 0);
+  await s.parkingBrake(true);
+  assert.equal(x.values.get(VALVE), 1);
+  assert.equal(x.values.get('sim/cockpit2/controls/left_brake_ratio'), 0);
+  const a = new FakeClient();
+  await new Systems(a, PROFILES.find(p => p.id === 'a333'), quiet).parkingBrake(false);
+  assert.deepEqual(a.commands, ['laminar/A333/switch/parking_brake_left']);
+});
+
 test('the A330 uses its own strobe switch and asks for the transponder', async () => {
   const said = [], x = new FakeClient({ 'sim/cockpit2/controls/flap_handle_request_ratio': 0 });
   const s = new Systems(x, PROFILES.find(p => p.id === 'a333'), { pauseMs: 0, say: m => said.push(m) });

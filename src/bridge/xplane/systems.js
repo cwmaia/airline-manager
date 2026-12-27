@@ -4,6 +4,7 @@
 import { AUTOPILOT_DIALS } from './aircraft.js';
 
 const FLAP_HANDLE = 'sim/cockpit2/controls/flap_ratio';
+const PEDALS = ['sim/cockpit2/controls/left_brake_ratio', 'sim/cockpit2/controls/right_brake_ratio'];
 const IAS = 'sim/cockpit2/gauges/indicators/airspeed_kts_pilot';
 
 export class Systems {
@@ -20,7 +21,7 @@ export class Systems {
   datarefs() {
     const sw = Object.values(this.p.switches).map(s => s.dataref);
     const ap = Object.values(this.p.autopilot).map(a => a.status);
-    return [...new Set([...sw, ...ap, ...Object.values(AUTOPILOT_DIALS), this.flapHandle, IAS])];
+    return [...new Set([...sw, ...ap, ...Object.values(AUTOPILOT_DIALS), ...(this.p.parkBrake?.valve ? [this.p.parkBrake.valve, ...PEDALS] : []), this.flapHandle, IAS])];
   }
 
   async attach() {
@@ -45,6 +46,22 @@ export class Systems {
     const s = this.p.switches[item];
     if (!s) throw new Error(`${this.p.name} has no ${item} switch`);
     this.x.set([[s.dataref, value, s.index]]);
+  }
+
+  // Moves the parking brake the way this aircraft's own lever does. Returns
+  // whether the lever reads as asked.
+  async parkingBrake(on) {
+    const b = this.p.parkBrake, wait = () => new Promise(r => setTimeout(r, this.pauseMs));
+    if (b?.valve) {
+      // pedals down, close the valve, pedals up: the pressure stays trapped
+      if (on) { this.x.set(PEDALS.map(n => [n, 1])); await wait(); }
+      this.x.set([[b.valve, on ? 1 : 0]]);
+      await wait();
+      this.x.set(PEDALS.map(n => [n, 0]));
+    } else if (b) await this.x.command(on ? b.set : b.release);
+    this.setSwitch('parkingBrake', on ? 1 : 0);
+    await wait();
+    return b?.valve ? this.raw(b.valve) === (on ? 1 : 0) : true;
   }
 
   flapsLabel() {

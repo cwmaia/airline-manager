@@ -227,6 +227,8 @@ export const PROFILES = [
     match: /Laminar Research[\\/]Boeing 737-800[\\/][^\\/]+\.acf$/i,
     avionics: 'Boeing FMC',
     fmc: 'boeing',
+    // the lever is a valve that traps pedal pressure; the takeoff warning watches it
+    parkBrake: { valve: 'sim/cockpit2/controls/park_brake_valve' },
     flaps: evenDetents(['0', '1', '2', '5', '10', '15', '25', '30', '40']),
     speeds: {
       vr: byWeight(70000, 141), v2: byWeight(70000, 147), vref: byWeight(65000, 143),
@@ -254,6 +256,7 @@ export const PROFILES = [
     match: /Laminar Research[\\/]Airbus A330-300[\\/][^\\/]+\.acf$/i,
     avionics: 'Airbus MCDU',
     fmc: 'airbus',
+    parkBrake: { set: 'laminar/A333/switch/parking_brake_right', release: 'laminar/A333/switch/parking_brake_left' },
     switches: without(JET_BASE.switches, 'strobe', 'transponder'),
     checklists: A333_CHECKLISTS,
     // its V/S knob arms the altitude as well
