@@ -105,7 +105,7 @@ class FakeJet {
     // attitude: the stick commands a rate that builds up over a third of a second
     const lag = 1 - Math.exp(-dt / (this.lagS ?? 0.35)), eff = clamp(s.ias / 110, 0, 1.2);
     const qT = apOn ? clamp((pitchT - this.pitch) * 1.2, -3, 3) : (this.h.pitch ?? 0) * 9 * eff * (this.elevator ?? 1);
-    const pT = apOn ? clamp((bankT - this.roll) * 0.9, -7, 7) : (this.h.roll ?? 0) * 18 * eff;
+    const pT = apOn ? clamp((bankT - this.roll) * 0.9, -7, 7) : (this.h.roll ?? 0) * 18 * eff * (this.aileron ?? 1);
     this.q += (qT - this.q) * lag; this.pr += (pT - this.pr) * lag;
     this.pitch += this.q * dt; this.roll += this.pr * dt;
     if (s.onGround) { this.roll *= 0.9; this.pitch = Math.max(0, this.pitch); if (this.ias() < 90) this.pitch = Math.max(0, this.pitch - 2 * dt); }
@@ -612,4 +612,15 @@ test('taxi steering does not swing from side to side at 28 kt', () => {
     }
     assert.ok(swings <= 4 && off < 3 && fast > 26, `${swings} swings, ${off} m off, ${fast} kt`);
   }
+});
+
+test('below 10,000 feet it is at 250 knots or less, and off to one side at 100 feet it lands on the centreline', () => {
+  let fastest = 0, moved = false;
+  const r = fly({ id: 'zibo738', legsNm: 200, cruiseFt: 33000, setup: jet => Object.assign(jet, { aileron: 0.28, cushion: 0.25, lagS: 0.8 }), each: (jet, f) => {
+    if (f.phase === 'approach' && jet.alt < 10000) fastest = Math.max(fastest, jet.ias());
+    if (f.phase === 'landing' && !moved) { moved = true; Object.assign(jet, offsetNm(jet, bearingDeg(jet.arr, jet.arr.far) + 90, 3 / 1852)); }
+  } });
+  goodLanding(r);
+  assert.ok(fastest < 253, `${fastest} kt below 10,000 ft`);
+  assert.ok(Math.abs(r.flight.touchdownOffM) <= 1, `touched ${r.flight.touchdownOffM} m off`);
 });

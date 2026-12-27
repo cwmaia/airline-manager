@@ -211,7 +211,8 @@ export class JetFlight {
   cruiseSpeed(alt, descending) {
     const sp = this.p.speeds;
     const kts = Math.min(descending ? sp.descent : sp.climb, machToKts(alt > this.cruiseFt - 1500 ? sp.cruiseMach : sp.climbMach, alt));
-    return alt < (descending ? 10800 : 10000) ? Math.min(250, kts) : kts;
+    // With idle thrust on the way down it loses barely half a knot a second.
+    return alt < (descending ? 12500 : 10000) ? Math.min(descending ? 245 : 250, kts) : kts;
   }
 
   step(s, dt) {
@@ -529,7 +530,7 @@ export class JetFlight {
     this.apOn = false;
     this.crew.disconnect();
     this.pitchPid.reset(0); this.rollPid.reset(0);
-    this.yokeTrim = this.cmdRate = 0;   // left over from the takeoff
+    this.yokeTrim = this.cmdRate = this.rollTrim = 0;   // left over from the takeoff
     this.pitchCmd = s.pitch;
     this.approachVs = clamp(this.vs, -1000, -500);
     this.thr = s.throttle;
@@ -546,6 +547,14 @@ export class JetFlight {
     const rate = clamp(1.3 * (this.pitchCmd - s.pitch) + this.cmdRate, -2.5, 3.5);
     this.yokeTrim = clamp((this.yokeTrim ?? 0) + 0.12 * (rate - s.q) * dt, -0.6, 0.8);
     return clamp(this.yokeTrim + 0.09 * (rate - s.q), -0.6, 0.9);
+  }
+
+  // The same for the bank: near the centre some yokes hardly move the ailerons, so
+  // turn it until the wings really roll at the rate we want.
+  bankYoke(s, dt, bank) {
+    const rate = clamp(1.0 * (bank - s.roll), -5, 5);
+    this.rollTrim = clamp((this.rollTrim ?? 0) + 0.06 * (rate - s.p) * dt, -0.3, 0.3);
+    return clamp(this.rollTrim + 0.05 * (rate - s.p), -0.5, 0.5);
   }
 
   landing(s, dt) {
@@ -588,7 +597,7 @@ export class JetFlight {
     const bank = clamp(wrap(track - s.trk) * 2.5 - slip * 0.8, s.ra < 15 ? -5 : -8, s.ra < 15 ? 5 : 8);
     // Straighten the nose along the runway just before the wheels touch.
     const yaw = s.ra < 10 ? clamp(wrap(this.arrCourse - s.hdg) * 0.05 - s.r * 0.04, -0.4, 0.4) : 0;
-    this.attitude(this.pitchCmd, bank, { yaw, pitch: this.flareYoke(s, dt, dt ? (this.pitchCmd - before) / dt : 0) });
+    this.attitude(this.pitchCmd, bank, { yaw, roll: this.bankYoke(s, dt, bank), pitch: this.flareYoke(s, dt, dt ? (this.pitchCmd - before) / dt : 0) });
     if (s.ra < L.retardFt) { this.once('idle', () => this.say('Idle.')); this.thr = Math.max(0, this.thr - 0.35 * dt); }
     else this.thr = clamp(this.thr + (this.vapp - s.ias) * 0.0006, 0.15, 0.8);
     this.crew.throttle(this.thr);
