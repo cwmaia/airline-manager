@@ -96,21 +96,28 @@ async function practiceStart(xp) {
   if (profileFor(path)?.kind !== 'jet') throw new Error(`Load X-Plane's own Boeing 737-800 or Airbus A330-300, or the Zibo 737, first (found ${path}).`);
   const runway = await findRunway(settings.xplane.folder, plan.to, plan.arrRunway.id);
   say(`Landing practice: ${nm} nm final, ${plan.to} runway ${runway.id}. X-Plane is loading it.`);
+  // The old flight may sit paused in the very same place, and a pause survives
+  // into the new flight. So watch for the flight clock to restart, or for the
+  // silence while X-Plane loads.
+  const CLOCK = 'sim/time/total_flight_time_sec', was = await xp.get(CLOCK).catch(() => 0), asked = Date.now();
   await xp.startFlight({
     aircraft: { path: path.replaceAll('\\', '/') },
     runway_start: { airport_id: plan.to, runway: runway.id, final_distance_in_nautical_miles: nm },
     engine_status: { all_engines: { running: true } }, use_system_time: true, weather: 'use_real_weather',
   });
+  let fresh = Date.now() - asked > 4000;
   for (let i = 0; i < 180; i++) {
     await sleep(1000);
-    const [lat, lon, agl] = await Promise.all([R.lat, R.lon, R.agl].map(n => xp.get(n).catch(() => null)));
-    if (lat !== null && agl > 200 && !(await xp.get(R.paused).catch(() => 1)) && distanceKm({ lat, lon }, runway) < (nm + 3) * 1.852) {
-      // Hold still while the hands get ready; the flight continues at takeover.
-      await xp.command('sim/operation/pause_toggle');
-      say('In position and paused while I get ready.');
-      await loadFuelAndPayload(xp, { ...plan, fuelKg: { ramp: plan.fuelKg.landing } }, { airborne: true });
-      return;
-    }
+    const t0 = Date.now();
+    const [lat, lon, agl, clock, paused] = await Promise.all([R.lat, R.lon, R.agl, CLOCK, R.paused].map(n => xp.get(n).catch(() => null)));
+    fresh ||= clock === null || clock < was || Date.now() - t0 > 3000 || Date.now() - asked > 90000;
+    if (i % 15 === 14) say(`Still loading: ${fresh ? 'new flight' : 'old flight'}, ${agl === null ? 'no answer' : `${Math.round(agl / FT)} ft above the ground`}${paused ? ', paused' : ''}.`);
+    if (!fresh || clock === null || lat === null || agl < 200 || distanceKm({ lat, lon }, runway) > (nm + 3) * 1.852) continue;
+    // Hold still while the hands get ready; the flight continues at takeover.
+    if (!paused) await xp.command('sim/operation/pause_toggle');
+    say('In position and paused while I get ready.');
+    await loadFuelAndPayload(xp, { ...plan, fuelKg: { ramp: plan.fuelKg.landing } }, { airborne: true });
+    return;
   }
   throw new Error('X-Plane did not reach the practice position within 3 minutes.');
 }
