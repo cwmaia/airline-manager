@@ -11,7 +11,9 @@
 // Use the same options for --load and for the flight:
 //   --arr 18, --dep 12   use these runways instead of the plan's
 //   --direct             leave out the plan's departure and arrival procedures
+//   --practice 12        landing practice: starts a NEW flight 12 nm out on final
 //
+// Below 300 ft every step is recorded in ~/.afk-crew/landing-<time>.csv.
 // Ctrl+C hands you the aircraft; the autopilot stays as it is.
 import { XPlaneClient } from '../src/bridge/xplane/webapi.js';
 import { profileFor, decodeBytes } from '../src/bridge/xplane/aircraft.js';
@@ -20,7 +22,9 @@ import { findRunway } from '../src/bridge/xplane/aptdat.js';
 import { findIls } from '../src/bridge/xplane/navdat.js';
 import { Fmc } from '../src/bridge/xplane/fmc.js';
 import { JetFlight, wrap } from '../src/bridge/xplane/jetflight.js';
-import { loadSettings } from '../src/crew/settings.js';
+import { createWriteStream, mkdirSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { loadSettings, SETTINGS_PATH } from '../src/crew/settings.js';
 import { fetchLatestOfp, ofpToPlan, replan, briefing } from '../src/crew/simbrief.js';
 import { writeFms, loadFuelAndPayload } from '../src/crew/simload.js';
 import { distanceKm, bearingDeg } from '../src/world/geo.js';
@@ -76,8 +80,32 @@ async function check(xp, profile) {
   console.log('Flight computer screen:\n' + (await new Fmc(xp, profile.fmc).screen()).map(l => `  |${l}`).join('\n'));
 }
 
+const flightPlan = async () => replan(ofpToPlan(await fetchLatestOfp(settings.simbrief)), { dep: args.dep, arr: args.arr, direct: !!args.direct });
+
+// Puts the loaded aircraft on final for the plan's arrival runway and waits for the sim.
+async function practiceStart(xp) {
+  const nm = Number(args.practice) || 12, plan = await flightPlan();
+  if (!plan.arrRunway) throw new Error('Practice needs an arrival runway: add --arr 18.');
+  const path = decodeBytes(await xp.get('sim/aircraft/view/acf_relative_path'));
+  if (profileFor(path)?.kind !== 'jet') throw new Error(`Load X-Plane's own Boeing 737-800 or Airbus A330-300 first (found ${path}).`);
+  const runway = await findRunway(settings.xplane.folder, plan.to, plan.arrRunway.id);
+  say(`Landing practice: ${nm} nm final, ${plan.to} runway ${runway.id}. X-Plane is loading it.`);
+  await xp.startFlight({
+    aircraft: { path: path.replaceAll('\\', '/') },
+    runway_start: { airport_id: plan.to, runway: runway.id, final_distance_in_nautical_miles: nm },
+    engine_status: { all_engines: { running: true } }, use_system_time: true, weather: 'use_real_weather',
+  });
+  for (let i = 0; i < 180; i++) {
+    await sleep(1000);
+    const [lat, lon, agl] = await Promise.all([R.lat, R.lon, R.agl].map(n => xp.get(n).catch(() => null)));
+    if (lat !== null && agl > 200 && distanceKm({ lat, lon }, runway) < (nm + 3) * 1.852) { await loadFuelAndPayload(xp, { ...plan, fuelKg: { ramp: plan.fuelKg.landing } }, { airborne: true }); return; }
+  }
+  throw new Error('X-Plane did not reach the practice position within 3 minutes.');
+}
+
 async function main() {
   const xp = new XPlaneClient(args.xplane || `http://${settings.xplane.host}:${settings.xplane.port}`);
+  if (args.practice) await practiceStart(xp);
   await xp.connect();
   const path = decodeBytes(await xp.get('sim/aircraft/view/acf_relative_path'));
   const profile = profileFor(path);
@@ -85,7 +113,7 @@ async function main() {
   if (args.check) { await check(xp, profile); xp.close(); return; }
 
   // ---- Brief
-  const plan = replan(ofpToPlan(await fetchLatestOfp(settings.simbrief)), { dep: args.dep, arr: args.arr, direct: !!args.direct });
+  const plan = await flightPlan();
   if (!plan.depRunway || !plan.arrRunway) throw new Error('The SimBrief plan needs a departure and an arrival runway.');
   if (!plan.cruiseFt) throw new Error('The SimBrief plan has no cruise altitude.');
   const folder = settings.xplane.folder;
@@ -134,6 +162,7 @@ async function main() {
       dialled.set(k, { value, at: now }); sys.setDial(k, value);
     },
     hands: h => {
+      sent = h;
       const w = { pitch: h.pitch, roll: h.roll, yaw: h.yaw ?? 0 };
       if (!holding) { holding = true; w.joy = 1; }
       if (h.brake !== undefined) { w.lbrake = h.brake; w.rbrake = h.brake; }
@@ -157,6 +186,20 @@ async function main() {
     goAround: () => { press('sim/autopilot/take_off_go_around'); press('sim/autopilot/autothrottle_off'); },
     reverse: r => set({ reverse: -r }),
     stopped: () => { set({ reverse: 0 }); sys.parkingBrake(true).then(ok => say(ok ? 'Parking brake set.' : 'Please set the parking brake.')); },
+  };
+
+  // Black box for the landing: one row per step below 300 ft.
+  let box = null, sent = {};
+  const record = (s, flight) => {
+    if (!box) {
+      const file = join(dirname(SETTINGS_PATH), `landing-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`);
+      mkdirSync(dirname(file), { recursive: true });
+      box = createWriteStream(file);
+      box.write('t,phase,ra,ias,gs,vs,vsSmooth,pitch,pitchCmd,q,yokePitch,roll,yokeRoll,yaw,hdg,trk,throttle,n1,onGround,brake\n');
+      say(`Recording the landing in ${file}`);
+    }
+    const f = (x, d = 2) => (typeof x === 'number' ? x.toFixed(d) : '');
+    box.write([f(s.t), flight.phase, f(s.ra, 1), f(s.ias, 1), f(s.gs, 1), f(s.vs, 0), f(flight.vs, 0), f(s.pitch), f(flight.pitchCmd), f(s.q), f(sent.pitch, 3), f(s.roll), f(sent.roll, 3), f(sent.yaw, 3), f(s.hdg), f(s.trk), f(s.throttle), f(s.n1[0], 1), s.onGround ? 1 : 0, f(sent.brake)].join(',') + '\n');
   };
 
   const started = Date.now();
@@ -223,6 +266,7 @@ async function main() {
     if (done || v('paused') || dt < 0.005) return;
     const s = state(dt);
     try { flight.step(s, dt); } catch (e) { console.error(e); say('Something went wrong on my side. Your controls.'); finish(1); return; }
+    if (s.ra < 300 && ['approach', 'landing', 'rollout'].includes(flight.phase)) record(s, flight);
     if (now - lastLog > 10000) {
       lastLog = now;
       const on = Object.entries(s.ap).filter(([, x]) => x > 0).map(([k, x]) => k.toUpperCase() + (x === 1 && k !== 'at' ? '*' : '')).join(' ');

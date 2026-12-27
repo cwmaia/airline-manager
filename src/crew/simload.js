@@ -33,10 +33,11 @@ const DR = {
 };
 
 // x: a connected XPlaneClient. Returns what it set, or why it did not.
-export async function loadFuelAndPayload(x, plan) {
+// opts.airborne allows it in flight, for landing practice only.
+export async function loadFuelAndPayload(x, plan, opts = {}) {
   const v = {};
   for (const [k, n] of Object.entries(DR)) v[k] = await x.get(n);
-  if (!v.ground || v.gs > 1) return { ok: false, reason: 'the aircraft is moving or airborne; fuel and payload are set only when parked' };
+  if (!opts.airborne && (!v.ground || v.gs > 1)) return { ok: false, reason: 'the aircraft is moving or airborne; fuel and payload are set only when parked' };
   const out = { ok: true };
   if (plan.fuelKg?.ramp) {
     const ratios = (v.tankRatio ?? []).filter(r => r > 0);

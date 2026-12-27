@@ -36,6 +36,12 @@ export class XPlaneClient {
     return this.rest(`/datarefs/${this.ids.get(name)}/value`);
   }
 
+  // Starts a new flight (X-Plane 12.4+). See the Flight Initialization API.
+  async startFlight(init) {
+    const r = await fetch(`${this.base}/api/v3/flight`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data: init }) });
+    if (!r.ok) throw new Error(`X-Plane did not start the flight: ${r.status} ${await r.text()}`);
+  }
+
   connect() {
     const url = this.base.replace(/^http/, 'ws') + '/api/v3';
     return new Promise((resolve, reject) => {
