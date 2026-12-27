@@ -543,7 +543,13 @@ export class JetFlight {
       const low = s.ra < 5 && this.vs < -110 ? this.pitchCmd : this.flarePeak - (floating ? 1.8 : 0.4);
       this.pitchCmd += clamp(clamp(want, low, L.maxPitch) - this.pitchCmd, -0.5 * dt, 3 * dt);
     } else this.pitchCmd = clamp(this.pitchCmd + clamp((this.approachVs - this.vs) * 0.003, -1, 1) * dt, -4, 6);
-    const bank = clamp(wrap(track - s.trk) * 1.5, -8, 8);
+    // In a crosswind the nose points into the wind until just before the wheels
+    // touch. Pushing it straight makes the wind carry us sideways, so lower the
+    // wing on that side at the same time.
+    const crab = wrap(s.hdg - s.trk);
+    if (s.ra >= 10) this.crab = (this.crab ?? crab) + (crab - (this.crab ?? crab)) * Math.min(1, dt / 1.5);
+    const slip = s.ra < 10 ? crab - (this.crab ?? crab) : 0;
+    const bank = clamp(wrap(track - s.trk) * 2.5 - slip * 0.8, s.ra < 15 ? -5 : -8, s.ra < 15 ? 5 : 8);
     // Straighten the nose along the runway just before the wheels touch.
     const yaw = s.ra < 10 ? clamp(wrap(this.arrCourse - s.hdg) * 0.05 - s.r * 0.04, -0.4, 0.4) : 0;
     this.attitude(this.pitchCmd, bank, { yaw, pitch: this.flareYoke(s, dt, dt ? (this.pitchCmd - before) / dt : 0) });
@@ -578,7 +584,12 @@ export class JetFlight {
     const course = this.rejected ? this.depCourse : this.arrCourse;
     const g = onLeg(rw, rw.far, s);
     const herr = wrap(course - clamp(g.right * 1852 * 0.4, -5, 5) - s.hdg);
-    this.pitchCmd = Math.max(0, (this.pitchCmd ?? 0) - 1.5 * dt);
+    // Rudder early and firmly, and a part that builds up: a crosswind keeps
+    // turning the nose into the wind.
+    this.rudderTrim = clamp((this.rudderTrim ?? 0) + herr * 0.05 * dt, -0.5, 0.5);
+    const yaw = clamp(herr * 0.12 + this.rudderTrim - s.r * 0.06, -1, 1);
+    const nose = Math.max(0, (this.pitchCmd ?? 0) - 1.5 * dt), noseRate = dt ? (nose - (this.pitchCmd ?? 0)) / dt : 0;
+    this.pitchCmd = nose;
     this.once('cut', () => this.crew.throttle(0));
     // Full reverse down to 60 knots, eased to idle and stowed by 40.
     const rev = s.gs < 40 || this.stowed ? 0 : s.gs > 60 ? 1 : 0.12 + 0.88 * clamp((s.gs - 40) / 20, 0, 1);
@@ -604,8 +615,9 @@ export class JetFlight {
       brake = goal < 0.4 ? 0 : this.brk;
     }
     this.crew.hands({
-      pitch: s.ias > 60 && s.pitch > 0.5 ? this.pitchPid.step(this.pitchCmd - s.pitch, s.q, dt) : 0, roll: clamp(-s.roll * 0.02, -0.2, 0.2),
-      yaw: clamp(herr * 0.07 - s.r * 0.06, -1, 1), brake,
+      // let the nose down gently, with the same hand as in the flare
+      pitch: !this.rejected && s.ias > 60 && s.pitch > 0.5 ? this.flareYoke(s, dt, noseRate) : 0, roll: clamp(-s.roll * 0.02, -0.2, 0.2),
+      yaw, brake,
     });
     if (this.route && this.stowed && turnoff) {
       const r = this.route;

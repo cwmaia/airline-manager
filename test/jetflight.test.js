@@ -58,7 +58,8 @@ class FakeJet {
   sigma() { return Math.exp(-this.alt * FT / 9500); }
   ias() { return this.v * Math.sqrt(this.sigma()) / KT; }
   vs() { return this.v * Math.sin(this.gamma) / FT * 60; }
-  gsVec() { const h = this.hdg * Math.PI / 180, f = this.v * Math.cos(this.gamma); return { n: f * Math.cos(h) + this.wind.n, e: f * Math.sin(h) + this.wind.e }; }
+  // Through the air it moves along chi; the nose may point elsewhere (a sideslip).
+  gsVec() { const h = (this.chi ?? this.hdg) * Math.PI / 180, f = this.v * Math.cos(this.gamma); return { n: f * Math.cos(h) + this.wind.n, e: f * Math.sin(h) + this.wind.e }; }
   state() {
     const onGround = this.alt <= this.elevFt + 0.01, h = this.hdg * Math.PI / 180;
     const g = onGround ? { n: this.v * Math.cos(h), e: this.v * Math.sin(h) } : this.gsVec();
@@ -119,10 +120,12 @@ class FakeJet {
     const T = 200000 * this.scale * this.n1.reduce((x, n) => x + (Math.max(0, n - 20) / 80) ** 1.8 / 2, 0) * this.sigma() ** 0.75 * (1 - 0.25 * Math.min(1, V / 250));
     const W = this.m * G;
     if (s.onGround && L * Math.cos(this.gamma) < W) {
-      this.gamma = 0;
+      this.gamma = 0; this.chi = null;
       const brake = (this.h.brake ?? 0) * 3.2 * (this.bite ?? 1) + this.rev * 1.2 + 0.15;
       const F = this.rev ? 0 : T * (s.gs < 60 ? 0.6 : 1); this.v = Math.max(0, this.v + ((F - D) / this.m - (this.thr > 0.35 && !this.rev ? 0.15 : brake)) * dt);
-      this.r += (((this.h.yaw ?? 0) * 14 * clamp(s.gs / 60, 0.3, 1)) - this.r) * lag; this.hdg = (this.hdg + this.r * dt + 360) % 360;
+      // the tail turns the nose into a crosswind
+      const h0 = this.hdg * Math.PI / 180, cross = this.wind.e * Math.cos(h0) - this.wind.n * Math.sin(h0), vane = this.v > 8 ? 0.045 * cross : 0;
+      this.r += (((this.h.yaw ?? 0) - vane) * 14 * clamp(s.gs / 60, 0.3, 1) - this.r) * lag; this.hdg = (this.hdg + this.r * dt + 360) % 360;
       // slow enough, the nosewheel steers it like a bicycle; its reach shrinks with speed
       if (s.gs < 45) {
         const w = clamp((this.h.yaw ?? 0), -1, 1) * clamp(78 - s.gs * 1.6, 7, 78) * (this.tiller ?? 1);
@@ -134,7 +137,13 @@ class FakeJet {
       const roll = this.roll * Math.PI / 180;
       this.gamma += ((L * Math.cos(roll) + T * Math.sin(alpha * Math.PI / 180) - W * Math.cos(this.gamma)) / (this.m * V)) * dt;
       this.v += ((T - D) / this.m - G * Math.sin(this.gamma)) * dt;
-      this.hdg = (this.hdg + (L * Math.sin(roll) / (this.m * V) * 180 / Math.PI + (this.h.yaw ?? 0) * 4) * dt + 360) % 360;
+      // Bank turns the path. In a sideslip the fuselage pushes it round slowly,
+      // and the tail swings the nose back unless the rudder holds it.
+      this.chi ??= this.hdg;
+      const turn = L * Math.sin(roll) / (this.m * V) * 180 / Math.PI, slip = wrap(this.hdg - this.chi);
+      this.chi = (this.chi + (turn + 0.12 * slip) * dt + 360) % 360;
+      this.r = turn + (this.h.yaw ?? 0) * 8 - 0.7 * slip;
+      this.hdg = (this.hdg + this.r * dt + 360) % 360;
       this.maxIas = Math.max(this.maxIas, s.ias); if (s.ra > 50) this.minAir = Math.min(this.minAir, s.ias);
       const lim = this.p.speeds.vfe[this.flapsLabel]; if (lim && s.ias > lim + 5) this.flapOver ??= `${this.flapsLabel} at ${Math.round(s.ias)}`;
     }
@@ -289,6 +298,16 @@ test('taxi in: another gate when one is taken, and waits for traffic on the line
   assert.ok(r.jet.isParked, r.text);
   assert.equal(r.flight.route.stand.name, 'Gate 1');
   assert.ok(r.text.includes('Traffic ahead, holding.') && r.text.includes('Traffic is clear'), r.text);
+});
+
+test('a crosswind does not carry it off the centreline, in the air or on the runway', () => {
+  for (const wind of [{ n: -3, e: -10 }, { n: 2, e: 6 }]) {
+    let max = 0;
+    const r = fly({ id: 'zibo738', legsNm: 85, cruiseFt: 12000, wind, each: (jet, f) => { if (f.phase === 'rollout') max = Math.max(max, Math.abs(onLeg(jet.arr, jet.arr.far, jet).right * 1852)); } });
+    goodLanding(r);
+    assert.ok(Math.abs(r.flight.touchdownOffM) <= 5, `touched ${r.flight.touchdownOffM} m off`);
+    assert.ok(max < 7, `${max} m off in the rollout`);
+  }
 });
 
 test('taxi routes keep to wide enough taxiways and say why when there is none', () => {
