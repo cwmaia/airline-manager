@@ -113,6 +113,7 @@ npm run jet -- --circuit --at CYYZ --arr 23   # lined up there: take off, once a
                          # add --stand "Gate 9" to choose the stand, --no-taxi to stop on the runway
 npm run jet -- --taxi-out # after the pushback: taxi to the departure runway, line up, parking brake on
                          # add --dry to print the route and move nothing
+npm run jet -- --taxi-in # standing on a taxiway after landing: taxi on to the stand and shut down
 npm run jet              # lined up, engines running; or airborne, to take over mid-flight
 ```
 

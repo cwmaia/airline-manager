@@ -50,9 +50,22 @@ function leadIn(stand, edges, node) {
   return best;
 }
 
+// Taxiways beside us that lead the way we point, as first steps of a route.
+function joins(links, node, me, nose) {
+  const found = [];
+  for (const l of links) {
+    const a = node(l.a), b = node(l.b), t = clamp(((me.x - a.x) * Math.sin(l.brg) + (me.y - a.y) * Math.cos(l.brg)), 0, l.len);
+    const side = dist(me, step(a, l.brg, t)), d = dist(me, b), brg = dir(me, b);
+    if (side > 40 || d < 25 || Math.abs(wrapRad(l.brg - nose)) > 60 * DEG || Math.abs(wrapRad(brg - nose)) > 50 * DEG) continue;
+    found.push({ cost: d + side * 5 + Math.abs(wrapRad(brg - nose)) / DEG, l: { ...l, len: d, brg }, prev: null });
+  }
+  return found;
+}
+
+// here: true when we stand on a taxiway (position with hdg) instead of rolling out.
 // position: { lat, lon }, runway: { lat, lon, far }, speedKt: now, decel: what the
 // brakes may do (m/s²). Returns { points, stand, exit, names, metres } or { reason }.
-export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', standName = null, traffic = [], decel = 2 }) {
+export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', standName = null, traffic = [], decel = 2, here: standing = false }) {
   const f = localFrame(runway), far = f.xy(runway.far), course = dir({ x: 0, y: 0 }, far), rwLen = Math.hypot(far.x, far.y);
   const onRunway = p => ({ along: p.x * Math.sin(course) + p.y * Math.cos(course), right: p.x * Math.cos(course) - p.y * Math.sin(course) });
   const nodes = new Map(airport.nodes.map(n => [n.id, f.xy(n)]));
@@ -100,7 +113,8 @@ export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', s
   // Dijkstra over directed edges, starting with every exit we can still slow down for.
   const queue = [], seen = new Set();
   const push = q => queue.push(q);
-  for (const [id, links] of out) {
+  if (standing) joins([...out.values()].flat().filter(l => !l.e.runway), node, f.xy(position), position.hdg * DEG).forEach(push);
+  else for (const [id, links] of out) {
     if (!isOurs(id)) continue;
     const along = onRunway(node(id)).along;
     if (along < reach) continue;
@@ -110,7 +124,7 @@ export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', s
       push({ cost: (along - here) * 0.7 + l.len + turn / DEG * 0.8, l, prev: null, exit: id });
     }
   }
-  if (!queue.length) return { reason: 'there is no exit ahead of us' };
+  if (!queue.length) return { reason: standing ? 'no taxiway leads on from where the nose points' : 'there is no exit ahead of us' };
   let best = null;
   while (queue.length) {
     let k = 0; for (let i = 1; i < queue.length; i++) if (queue[i].cost < queue[k].cost) k = i;
@@ -133,8 +147,7 @@ export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', s
   }
   if (!best) return { reason: 'no taxi route reaches a stand' };
   const chain = []; for (let q = best.q; q; q = q.prev) chain.unshift(q.l);
-  const start = step({ x: 0, y: 0 }, course, here);
-  const pts = [start, node(chain[0].a), ...chain.map(l => node(l.b)), { x: best.g.stand.x, y: best.g.stand.y }];
+  const pts = [...(standing ? [f.xy(position)] : [step({ x: 0, y: 0 }, course, here), node(chain[0].a)]), ...chain.map(l => node(l.b)), { x: best.g.stand.x, y: best.g.stand.y }];
   // Junctions a few metres apart would ask for impossible corners: cut across.
   for (let i = pts.length - 2; i > 2; i--) if (dist(pts[i - 1], pts[i]) < 25) pts.splice(--i, 1);
   const names = [];
@@ -163,13 +176,7 @@ export function planTaxiOut(airport, { runway, position, size = 'C', runways = [
   }
   const ours = id => { const r = onRunway(node(id)); return Math.abs(r.right) < 12 && r.along > -80 && r.along < Math.hypot(far.x, far.y) + 80; };
   const queue = [], seen = new Set();
-  // Onto a taxiway beside us that leads the way we point.
-  for (const l of links) {
-    const a = node(l.a), b = node(l.b), t = clamp(((me.x - a.x) * Math.sin(l.brg) + (me.y - a.y) * Math.cos(l.brg)), 0, l.len);
-    const side = dist(me, step(a, l.brg, t)), d = dist(me, b), brg = dir(me, b);
-    if (side > 40 || d < 25 || Math.abs(wrapRad(l.brg - nose)) > 60 * DEG || Math.abs(wrapRad(brg - nose)) > 50 * DEG) continue;
-    queue.push({ cost: d + side * 5 + Math.abs(wrapRad(brg - nose)) / DEG, l: { ...l, len: d, brg }, prev: null });
-  }
+  queue.push(...joins(links, node, me, nose));
   if (!queue.length) return { reason: 'no taxiway leads on from where the nose points' };
   let best = null;
   while (queue.length) {

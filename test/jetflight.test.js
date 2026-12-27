@@ -574,6 +574,22 @@ test('taxi out: to the start of the runway, lined up, crossing another runway', 
   assert.match(away.reason, /no taxiway leads on/);
 });
 
+test('taxi in again from a taxiway, after it was broken off', () => {
+  const rw = runway('16', -8, -35, 160), net = airport(rw), at = (along, right) => offsetNm(offsetNm(rw, 160, along / 1852), 250, right / 1852);
+  for (const [side, hdg] of [[160, 160], [175, 180], [148, 135]]) {
+    const p = profile('zibo738'), jet = new FakeJet({ p, dep: rw, arr: rw, elevFt: 200, massKg: 64000 });
+    Object.assign(jet, at(1300, side), { hdg });
+    const f = new TaxiOut({ profile: p, airport: net, dep: rw, crew: jet.crew(), state: jet.state(), toStand: true, maxKt: 15 });
+    assert.equal(f.reason, undefined);
+    let fast = 0, off = 0;
+    for (let i = 0; f.phase !== 'done' && jet.t < 900; i++) { if (i % 2 === 0) f.step(jet.state(), 0.1); jet.step(0.05, f); fast = Math.max(fast, jet.state().gs); off = Math.max(off, Math.abs(f.pilot.last.off)); }
+    const s = f.route.stand, me = f.route.frame.xy(jet), h = jet.hdg * Math.PI / 180, n = p.taxi.noseM;
+    assert.ok(jet.isParked && /^Gate/.test(s.name), jet.log.join('\n'));
+    assert.ok(Math.hypot(me.x + Math.sin(h) * n - s.x, me.y + Math.cos(h) * n - s.y) < 3 && Math.abs(wrap(jet.hdg - s.heading)) < 6);
+    assert.ok(fast < 17 && off < 7, `${fast} kt, ${off} m off`);
+  }
+});
+
 // A nosewheel that keeps its full reach at speed and answers late.
 test('taxi steering does not swing from side to side at 28 kt', () => {
   const frame = { xy: p => ({ x: p.lon, y: p.lat }) };

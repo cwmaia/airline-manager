@@ -11,6 +11,8 @@
 //   npm run jet -- --taxi-out  after the pushback, tug gone, engines running: taxies to the
 //                              departure runway, lines up, sets the parking brake and ends
 //                              (add --dry to print the route and move nothing)
+//   npm run jet -- --taxi-in   standing on a taxiway at the arrival airport: taxies on to the
+//                              stand and shuts down (--dry works too)
 //   npm run jet                lined up on the departure runway, engines running
 //                              (or already in the air: it takes over from there)
 //
@@ -20,6 +22,7 @@
 //   --ofp plan.xml       use this downloaded SimBrief XML instead of the latest plan online
 //   --vspeeds 138/140/149  V1, VR and V2 from the flight computer's takeoff page
 //   --no-lnav            steer the route with the heading knob, not the flight computer
+//   --taxi-kt 15         taxi no faster than this
 //   --stand "Gate 9"     park here; otherwise it picks the handiest stand
 //   --practice 12        landing practice: starts a NEW flight 12 nm out on final
 //   --at CYYZ            practise at this airport instead of the plan's (needs --arr)
@@ -291,8 +294,13 @@ async function main() {
     };
   };
 
+  const nose = -(await xp.get('sim/aircraft/parts/acf_gear_znodef').catch(() => []))[0];   // metres ahead of our position
+  const noseM = nose > 2 && nose < 40 ? nose : undefined;
+  const taxiOnly = args['taxi-out'] || args['taxi-in'];
+  const taxi = async () => new TaxiOut({ profile, airport: await findTaxi(folder, args['taxi-in'] ? plan.to : plan.from), dep: args['taxi-in'] ? arr : dep, crew, state: state(0),
+    toStand: !!args['taxi-in'], stand: args.stand, noseM, maxKt: Number(args['taxi-kt']) || undefined });
   if (args.dry) {
-    const t = new TaxiOut({ profile, airport: await findTaxi(folder, plan.from), dep, crew, state: state(0) });
+    const t = await taxi();
     say(t.reason ? `No route: ${t.reason}.` : t.brief());
     if (!t.reason) for (const q of t.route.points) { const p = t.route.frame.ll(q); console.log(`  ${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`); }
     xp.close(); return;
@@ -309,13 +317,12 @@ async function main() {
   xp.listeners.add(e => { if (e.closed && !done) { console.error('X-Plane closed the connection.'); process.exit(1); } });
 
   const airport = args['no-taxi'] ? null : await findTaxi(folder, plan.to);
-  const nose = -(await xp.get('sim/aircraft/parts/acf_gear_znodef').catch(() => []))[0];   // metres ahead of our position
   const massKg = v('mass');
   const burn = plan.fuelKg.takeoff && plan.fuelKg.landing ? plan.fuelKg.takeoff - plan.fuelKg.landing : 0;
-  const flight = args['taxi-out'] ? new TaxiOut({ profile, airport: await findTaxi(folder, plan.from), dep, crew, state: state(0) }) : new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, airport, stand: args.stand, noseM: nose > 2 && nose < 40 ? nose : undefined, landingMassKg: airborne ? massKg : massKg - burn });
+  const flight = taxiOnly ? await taxi() : new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, airport, stand: args.stand, noseM, landingMassKg: airborne ? massKg : massKg - burn });
 
-  if (args['taxi-out']) {
-    if (airborne || v('gs') > 0.3) throw new Error('The taxi out starts standing still on the ground.');
+  if (taxiOnly) {
+    if (airborne || v('gs') > 0.3) throw new Error('This taxi starts standing still on the ground.');
     if (flight.reason) throw new Error(`I cannot taxi: ${flight.reason}.`);
     if (Math.min(...v('n1').slice(0, profile.engines)) < 15) throw new Error('Start both engines first, then run me again.');
     say(flight.brief());
@@ -325,16 +332,16 @@ async function main() {
 
   // the takeoff speeds the captain has in the flight computer
   const v3 = String(args.vspeeds ?? '').split('/').map(Number);
-  if (args.vspeeds && !args['taxi-out']) {
+  if (args.vspeeds && !taxiOnly) {
     if (v3.length !== 3 || !v3.every(n => n > 90 && n < 200) || v3[0] > v3[1] || v3[1] > v3[2]) throw new Error('Give the takeoff speeds like this: --vspeeds 138/140/149');
     [flight.v1, flight.vr, flight.v2] = v3;
   }
   if (args['no-lnav']) { flight.lnav = 'failed'; say('I steer the route myself in heading mode.'); }
-  if (!args['taxi-out']) set({ hsi: 0 });
+  if (!taxiOnly) set({ hsi: 0 });
   // A switched-off autothrottle ignores the speed button.
   if (lateWrites.length) xp.set(lateWrites);
   if (await sys.cockpitLights()) say('Cockpit lights on.');
-  if (!args['taxi-out'] && profile.autopilot.at.arm && sys.apStatus('at') < 0) { await xp.command(profile.autopilot.at.arm); say('Autothrottle armed.'); }
+  if (!taxiOnly && profile.autopilot.at.arm && sys.apStatus('at') < 0) { await xp.command(profile.autopilot.at.arm); say('Autothrottle armed.'); }
   if (airborne) {
     if (args.practice && v('paused')) {
       if (Math.min(...v('n1').slice(0, profile.engines)) < 15) throw new Error('The engines are not running in the practice start. X-Plane is paused.');
@@ -343,7 +350,7 @@ async function main() {
     }
     flight.resumeAt(state(0));
   }
-  else if (!args['taxi-out']) {
+  else if (!taxiOnly) {
     const off = distanceKm({ lat: v('lat'), lon: v('lon') }, dep);
     if (off > 0.6 || Math.abs(wrap(v('psi') - bearingDeg(dep, dep.far))) > 15) throw new Error(`Line up on runway ${dep.id} at ${plan.from} first (you are ${Math.round(off * 1000)} m from its threshold).`);
     if (Math.min(...v('n1').slice(0, profile.engines)) < 15) throw new Error('Start both engines first, then run me again.');
