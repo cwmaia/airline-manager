@@ -139,6 +139,25 @@ test('the Zibo reads its modes from the pilot display and turns on what is missi
   assert.ok(x.commands.includes('laminar/B738/engine/mixture1_cutoff') && x.commands.at(-1) === 'laminar/B738/switch/battery_up');
 });
 
+test('a dial that the aircraft changes by itself is set again, but not hammered', () => {
+  const x = new FakeClient(), sys = new Systems(x, PROFILES.find(p => p.id === 'zibo738'), quiet), said = [];
+  sys.say = m => said.push(m);
+  const name = sys.dials.vs; let writes = 0;
+  const set = x.set.bind(x); x.set = w => { writes++; return set(w); };
+  for (let t = 0; t < 3000; t += 100) sys.holdDial('vs', 0, t);
+  assert.equal(writes, 1);
+  x.values.set(name, -2000);
+  sys.holdDial('vs', 0, 3000);
+  assert.equal(x.values.get(name), 0);
+  x.set = () => { writes++; };
+  x.values.set(name, -2000); writes = 0;
+  for (let t = 4000; t < 24000; t += 100) sys.holdDial('vs', 0, t);
+  assert.ok(writes < 12, `${writes} writes`);
+  assert.equal(said.length, 1);
+  x.values.set(sys.dials.heading, 359.8); writes = 0; sys.holdDial('heading', 0, 0); sys.holdDial('heading', 0, 1000);
+  assert.equal(writes, 1);
+});
+
 test('brakes and tiller use the aircraft own axes where it has them', () => {
   const x = new FakeClient(), own = new Systems(x, PROFILES.find(p => p.id === 'zibo738'), quiet), std = new Systems(x, PROFILES.find(p => p.id === 'b738'), quiet);
   own.brakes(0.158); own.tiller(0.4); std.brakes(0.3); std.tiller(0.4);

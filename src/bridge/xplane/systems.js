@@ -159,6 +159,24 @@ export class Systems {
     this.x.set([[name, value]]);
   }
 
+  // Keeps a dial where we want it, called on every step. Some aircraft load their
+  // own value when a mode engages, or drop ours, so compare and send it again.
+  holdDial(dial, value, now = Date.now()) {
+    const h = (this.held ??= {})[dial] ??= { at: -Infinity, tries: 0 };
+    if (now - h.at < 400) return;
+    const is = this.raw(this.dials[dial]);
+    const off = typeof is !== 'number' ? 0 : Math.abs(dial === 'heading' ? ((is - value + 540) % 360) - 180 : is - value);
+    const slack = { heading: 0.6, altitude: 50, vs: 50, speed: value < 10 ? 0.006 : 0.6 }[dial];
+    if (h.value === value && off <= slack) { h.tries = 0; return; }
+    if (h.value === value) {
+      if (now - h.at < 600) return;   // give the reading time to come back
+      if (++h.tries === 5) this.say(`The ${dial} dial stays at ${Math.round(is * 100) / 100}, I want ${value}.`);
+      if (h.tries > 5 && now - h.at < 5000) return;
+    } else h.tries = 0;
+    h.value = value; h.at = now;
+    this.setDial(dial, value);
+  }
+
   // What the window shows, where that is not the value we write.
   dialShows(dial) { return this.raw(this.p.dialShows?.[dial] ?? this.dials[dial]); }
 

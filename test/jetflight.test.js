@@ -357,6 +357,22 @@ for (const [name, below] of [['on the glideslope', 0], ['below it', 500], ['abov
   assert.ok(r.text.includes('500, stable'), r.text);
 });
 
+test('a descent dial that runs away far from the runway ends in a pull-up, not in the ground', () => {
+  let lowest = 9999;
+  const r = fly({ id: 'zibo738', setup: (jet, f) => {
+    const c = bearingDeg(jet.arr, jet.arr.far);
+    Object.assign(jet, offsetNm(jet.arr, c + 180, 12), { alt: 2500, v: 88, hdg: c, pitch: 3, gear: false, flapsLabel: '0', n1: [55, 55], thr: 0.45 });
+    f.resumeAt(jet.state());
+  }, each: (jet, f) => {
+    if (!f.goArounds && f.phase === 'approach') jet.d.vs = -2000;
+    if (f.distanceToGo(jet.state()) > 4) lowest = Math.min(lowest, jet.alt - 200);
+  } });
+  assert.match(r.text, /Pulling up/);
+  assert.ok(lowest > 500, `came down to ${lowest} ft\n${r.text}`);
+  assert.equal(r.flight.goArounds, 1);
+  goodLanding(r);
+});
+
 test('an autothrottle that holds the wrong speed is switched off', () => {
   const r = fly({ id: 'zibo738', legsNm: 85, cruiseFt: 12000, each: (jet, f) => { if (f.phase === 'approach') jet.stuckWindow = 122; } });
   assert.match(r.text, /Autothrottle off, I have the thrust/);

@@ -371,6 +371,11 @@ export class JetFlight {
     if (above) this.targetFt = Math.min(s.alt, Math.max(glide, this.targetFt));
     if (s.ra < 100 && nav.final && this.flaps === this.p.approach.at(-1).flaps) return this.takeOver(s);
     if (nav.final && nav.g.along > nav.g.len + 0.15) return this.goAround(s, 'too high to land');
+    // Falling towards the ground far from the runway: less than 40 seconds to go,
+    // or simply low. On a normal path neither comes close.
+    const sinking = this.vs < -1100 && s.ra < -this.vs / 60 * 40, low = s.ra < 600 && nm > 4 && this.vs < -200;
+    this.fallFor = nm > 3.5 && (sinking || low) ? (this.fallFor ?? s.t) : null;
+    if (this.fallFor !== null && s.t - this.fallFor >= 1) { this.fallFor = null; return this.pullUp(s, nav.track); }
     if (!this.autopilotOn(s, nav.track)) { this.manualThrust(s); return; }
 
     // Speeds, flaps and gear by distance to the runway.
@@ -426,6 +431,25 @@ export class JetFlight {
       if (this.goArounds) { this.say(`500, not stable: ${why}. Second try, so it is your decision, captain. I will keep flying unless you take over.`); return; }
       this.goAround(s, why);
     });
+  }
+
+  // By hand and with full thrust away from the ground, then around for another try.
+  pullUp(s, track) {
+    this.say(`Sinking ${Math.round(-this.vs)} feet a minute, ${Math.round(s.ra)} feet above the ground. Pulling up.`);
+    this.apOn = false;
+    this.crew.disconnect();
+    this.pitchPid.reset(0); this.rollPid.reset(0);
+    this.pitchCmd = s.pitch; this.escapeTrack = track;
+    this.phase = 'escape';
+  }
+  escape(s, dt) {
+    this.thr = 0.95;
+    this.crew.throttle(this.thr);
+    // 3 degrees a second to 15, less when slow
+    const top = clamp(15 - Math.max(0, this.vapp - s.ias) * 0.5, 4, 15);
+    this.pitchCmd = Math.min(top, this.pitchCmd + 3 * dt);
+    this.attitude(this.pitchCmd, clamp(wrap(this.escapeTrack - s.trk) * 1.2, -10, 10));
+    if (s.ra > 1500 && s.vs > 500) this.goAround(s, 'too close to the ground');
   }
 
   unstable(s, nav) {

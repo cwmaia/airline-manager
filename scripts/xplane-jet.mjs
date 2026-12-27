@@ -184,7 +184,6 @@ async function main() {
   let queue = Promise.resolve();
   const press = cmd => { queue = queue.then(() => xp.command(cmd)).catch(e => say(e.message)); };
   const pressAll = list => { for (const c of [list].flat()) press(c); };
-  const dialled = new Map();
   let neutralUntil = 0, sent = {}, holding = false, flows = Promise.resolve();   // checklists run one after the other
   const crew = {
     say,
@@ -196,9 +195,7 @@ async function main() {
     dial: (k, value) => {
       // the speed window may show Mach
       if (k === 'speed' && profile.machFlag && sys.raw(profile.machFlag) > 0) value = Math.round(ktsToMach(value, v('alt')) * 100) / 100;
-      const last = dialled.get(k), now = Date.now();
-      if (last && (last.value === value || now - last.at < 400)) return;
-      dialled.set(k, { value, at: now }); sys.setDial(k, value);
+      sys.holdDial(k, value);
     },
     hands: h => {
       sent = h;
@@ -335,7 +332,7 @@ async function main() {
     if (now - lastLog > 10000) {
       lastLog = now;
       const on = Object.entries(s.ap).filter(([, x]) => x > 0).map(([k, x]) => k.toUpperCase() + (x === 1 && k !== 'at' ? '*' : '')).join(' ');
-      say(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ${(profile.modeNumbers ?? []).map(n => [sys.raw(n)].flat()[0]).join(',')} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)}${profile.dialShows ? ` (window ${Math.round(sys.dialShows('speed'))})` : ''} vs ${Math.round(s.vs)} thr ${s.throttle.toFixed(2)} | ${flight.phase === 'taxi' ? `gs ${s.gs.toFixed(0)}, ${Math.round(flight.pilot.path.at(-1).s - flight.pilot.path[flight.pilot.i].s)} m to ${flight.route.stand.name}` : `${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`}`);
+      say(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ${(profile.modeNumbers ?? []).map(n => [sys.raw(n)].flat()[0]).join(',')} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)}${profile.dialShows ? ` (window ${Math.round(sys.dialShows('speed'))})` : ''} vs ${Math.round(s.vs)}${s.ap.vs > 0 ? `/${Math.round(sys.dialShows('vs'))}` : ''} thr ${s.throttle.toFixed(2)} | ${flight.phase === 'taxi' ? `gs ${s.gs.toFixed(0)}, ${Math.round(flight.pilot.path.at(-1).s - flight.pilot.path[flight.pilot.i].s)} m to ${flight.route.stand.name}` : `${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`}`);
     }
     if (flight.phase === 'done') { clearInterval(tick); setTimeout(() => flows.then(() => finish(0)), 6000); }
   }, 50);
