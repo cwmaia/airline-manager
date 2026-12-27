@@ -244,7 +244,7 @@ test('localizer rows give frequency and both courses', async () => {
 
 // A CDU with just enough pages to load a route, both ways.
 class FakeCdu {
-  constructor(list) { this.list = list; this.page = 'FPLN'; this.pad = ''; this.route = ''; this.crz = ''; }
+  constructor(list) { this.list = list; this.page = 'FPLN'; this.pad = ''; this.route = ''; this.crz = ''; this.messages = []; }
   lines() {
     const L = Array(16).fill(''), two = (a, b) => a.padEnd(24 - b.length) + b;
     if (this.page === 'INDEX') L[4] = '<ROUTE MENU'.padEnd(24);
@@ -252,7 +252,7 @@ class FakeCdu {
     if (this.page === 'LIST') this.list.slice(0, 5).forEach((n, i) => { L[2 + i * 2] = n; });
     if (this.page === 'FPLN') { L[1] = two(' ORIGIN', 'DEST'); L[2] = two(this.route.slice(0, 4), this.route.slice(4)); L[3] = ' CO ROUTE'; }
     if (this.page === 'CRZ') { L[1] = ' CRZ ALT'; L[2] = this.crz; }
-    L[14] = this.pad;
+    L[13] = `[${(this.messages[0] ?? this.pad).padEnd(22)}]`;
     return L;
   }
   async get(name) { return Buffer.from(this.lines()[Number(name.match(/line(\d+)$/)[1])] + '\0').toString('base64'); }
@@ -261,7 +261,8 @@ class FakeCdu {
     if (k === 'index') this.page = 'INDEX';
     else if (k === 'fpln') this.page = 'FPLN';
     else if (k === 'crz') this.page = 'CRZ';
-    else if (/^key_[A-Z0-9]$/.test(k)) this.pad += k.at(-1);
+    else if (k === 'key_clear') { if (this.messages.length) this.messages.shift(); else this.pad = this.pad.slice(0, -1); }
+    else if (/^key_[A-Z0-9]$/.test(k)) { if (!this.messages.length) this.pad += k.at(-1); }
     else if (this.page === 'INDEX' && k === 'ls_2l') this.page = 'MENU';
     else if (this.page === 'MENU' && k === 'ls_1r') this.page = 'LIST';
     else if (this.page === 'LIST' && /^ls_\dl$/.test(k)) this.route = this.list[Number(k[3]) - 1] ?? '';
@@ -275,6 +276,7 @@ test('the flight computer loads the route from its list, or by name, and the cru
   const cdu = new FakeCdu(['KSEAKPDX', 'SBSGSBGR']), f = new Fmc(cdu, 'boeing', { gapMs: 0 });
   const r = await f.loadRoute(plan);
   assert.equal(r.ok, true, JSON.stringify(r));
+  cdu.messages = ['NAV DATA OUT OF DATE', 'INVALID ENTRY'];
   assert.equal(await f.setCruise(35000), true);
   const typed = await new Fmc(new FakeCdu([]), 'boeing', { gapMs: 0 }).loadRoute(plan);
   assert.equal(typed.ok, true, JSON.stringify(typed));

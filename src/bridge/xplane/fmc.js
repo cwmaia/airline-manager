@@ -45,7 +45,16 @@ export class Fmc {
     for (const k of keys) { await this.x.command(CMD(k)); await sleep(this.gapMs); }
   }
 
-  async type(text) { await this.press(...typeKeys(text)); }
+  // Messages such as NAV DATA OUT OF DATE sit on the entry line and block
+  // typing, and several can be stacked: clear them all first.
+  async clearEntry() {
+    for (let i = 0; i < 6; i++) {
+      if (!/\[.*[^ \]].*\]/.test((await this.screen())[13] ?? '')) return;
+      await this.press('key_clear');
+    }
+  }
+
+  async type(text) { await this.clearEntry(); await this.press(...typeKeys(text)); }
 
   // Presses the line select key beside `pattern`, turning pages if needed.
   async select(pattern, { pages = 1 } = {}) {
