@@ -105,6 +105,7 @@ Speed follows the game clock, so at `TIME_SCALE=2` the C172 flies at twice its s
 ```bash
 npm run jet -- --check   # look only: are all the buttons and readings there? prints the CDU screen
 npm run jet -- --load    # parked: route file, fuel, payload, and the route into the flight computer
+                         # add --arr 18 or --dep 12 to change runway, --direct to skip the SID and STAR
 npm run jet              # lined up, engines running; or airborne, to take over mid-flight
 ```
 

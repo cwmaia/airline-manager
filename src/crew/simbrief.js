@@ -69,6 +69,16 @@ export function ofpToPlan(ofp) {
   };
 }
 
+// The same trip with other runways and without the plan's departure and arrival
+// procedures, which belong to the runways SimBrief picked.
+export function replan(plan, { dep, arr, direct } = {}) {
+  const out = { ...plan };
+  if (dep) out.depRunway = { id: String(dep) };
+  if (arr) out.arrRunway = { id: String(arr) };
+  if (direct) out.waypoints = plan.waypoints.filter((w, i, all) => i === 0 || i === all.length - 1 || !w.sidStar);
+  return out;
+}
+
 export function briefing(plan) {
   const parts = [`${plan.callsign ? plan.callsign + ': ' : ''}${plan.from}${plan.depRunway ? ' runway ' + plan.depRunway.id : ''} to ${plan.to}${plan.arrRunway ? ' runway ' + plan.arrRunway.id : ''}`];
   if (plan.cruiseFt) parts.push(`cruise ${plan.cruiseFt} ft`);

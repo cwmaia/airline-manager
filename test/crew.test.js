@@ -106,3 +106,11 @@ test('the crew server answers only local requests and JSON posts', async () => {
     assert.equal((await fetch(`${base}/`)).status, 200);
   } finally { server.close(); }
 });
+
+test('a plan can change runway and drop its procedures', async () => {
+  const { replan } = await import('../src/crew/simbrief.js');
+  const plan = { from: 'SBSG', to: 'SBRF', depRunway: { id: '12' }, arrRunway: { id: '36' }, waypoints: [{ ident: 'SBSG' }, { ident: 'SG017', sidStar: true }, { ident: 'EDVEG', sidStar: false }, { ident: 'LOLUK', sidStar: true }, { ident: 'SBRF' }] };
+  const r = replan(plan, { arr: 18, direct: true });
+  assert.deepEqual([r.depRunway.id, r.arrRunway.id, r.waypoints.map(w => w.ident).join(' ')], ['12', '18', 'SBSG EDVEG SBRF']);
+  assert.equal(plan.waypoints.length, 5);
+});

@@ -8,6 +8,10 @@
 //   npm run jet                lined up on the departure runway, engines running
 //                              (or already in the air: it takes over from there)
 //
+// Use the same options for --load and for the flight:
+//   --arr 18, --dep 12   use these runways instead of the plan's
+//   --direct             leave out the plan's departure and arrival procedures
+//
 // Ctrl+C hands you the aircraft; the autopilot stays as it is.
 import { XPlaneClient } from '../src/bridge/xplane/webapi.js';
 import { profileFor, decodeBytes } from '../src/bridge/xplane/aircraft.js';
@@ -17,7 +21,7 @@ import { findIls } from '../src/bridge/xplane/navdat.js';
 import { Fmc } from '../src/bridge/xplane/fmc.js';
 import { JetFlight, wrap } from '../src/bridge/xplane/jetflight.js';
 import { loadSettings } from '../src/crew/settings.js';
-import { fetchLatestOfp, ofpToPlan, briefing } from '../src/crew/simbrief.js';
+import { fetchLatestOfp, ofpToPlan, replan, briefing } from '../src/crew/simbrief.js';
 import { writeFms, loadFuelAndPayload } from '../src/crew/simload.js';
 import { distanceKm, bearingDeg } from '../src/world/geo.js';
 
@@ -81,7 +85,7 @@ async function main() {
   if (args.check) { await check(xp, profile); xp.close(); return; }
 
   // ---- Brief
-  const plan = ofpToPlan(await fetchLatestOfp(settings.simbrief));
+  const plan = replan(ofpToPlan(await fetchLatestOfp(settings.simbrief)), { dep: args.dep, arr: args.arr, direct: !!args.direct });
   if (!plan.depRunway || !plan.arrRunway) throw new Error('The SimBrief plan needs a departure and an arrival runway.');
   if (!plan.cruiseFt) throw new Error('The SimBrief plan has no cruise altitude.');
   const folder = settings.xplane.folder;
