@@ -92,7 +92,9 @@ export class JetFlight {
     this.v2 = profile.speeds.v2(massKg);
     this.v1 = this.vr - 5;
     this.vapp = profile.speeds.vref(landingMassKg ?? massKg) + 5;
-    this.buildLegs(plan.waypoints.slice(1, -1));
+    // plan.circuit: take off, fly once around the airport and land on the same runway
+    this.circuit = !!plan.circuit;
+    if (this.circuit) this.legs = this.circuitLegs(dep); else this.buildLegs(plan.waypoints.slice(1, -1));
     this.phase = 'takeoff';
     this.leg = 1;
     this.lnav = 'off';
@@ -113,6 +115,13 @@ export class JetFlight {
     this.legs = [this.dep, ...pts, ...arrivalPoints(last, this.td, this.arrCourse), this.td];
   }
 
+  // Straight ahead, then a left circuit back to final.
+  circuitLegs(from) {
+    const ahead = { ...offsetNm(this.td, this.arrCourse, 6), ident: 'CLIMB OUT', arrival: true };
+    const turn = { ...offsetNm(ahead, this.arrCourse - 90, 6), ident: 'CROSSWIND', arrival: true };
+    return [from, ahead, turn, ...arrivalPoints(turn, this.td, this.arrCourse), this.td];
+  }
+
   // Takes over in the air, on the leg we are closest to.
   resumeAt(s) {
     let best = Infinity;
@@ -129,7 +138,7 @@ export class JetFlight {
     const nm = this.distanceToGo(s);
     this.phase = nm < 16 || this.pathFt(nm) < s.alt + 500 ? 'approach' : s.alt < this.cruiseFt - 300 ? 'climb' : 'cruise';
     if (this.phase === 'climb') { this.crew.dial('altitude', this.cruiseFt); this.pendingFlaps = '0'; }
-    this.speed(this.goArounds ? 210 : this.cruiseSpeed(s.alt, this.phase === 'approach'));
+    this.speed(this.circuit ? 210 : this.cruiseSpeed(s.alt, this.phase === 'approach'));
     this.say(`I have it. ${Math.round(nm)} miles to go, next ${this.legs[this.leg].ident}, ${this.phase}.`);
   }
 
@@ -309,7 +318,7 @@ export class JetFlight {
     if (this.pendingFlaps && agl > 1000) this.setFlaps(this.pendingFlaps);
     const clean = this.flaps === '0';
     const target = agl < 1500 && !this.accelerated ? this.v2 + 20
-      : (this.accelerated = true, this.goArounds ? 210 : clean ? this.cruiseSpeed(s.alt, false) : this.v2 + this.p.retract.at(-1).overV2 + 5);
+      : (this.accelerated = true, this.circuit ? 210 : clean ? this.cruiseSpeed(s.alt, false) : this.v2 + this.p.retract.at(-1).overV2 + 5);
     this.speed(target);
     if (s.alt > 10200) this.once('10up', () => { this.say('10,000 feet.'); this.crew.checklist('ten thousand up'); });
     if (s.alt > 18000) this.once('std', () => { this.crew.baro('std'); this.say('Altimeters standard.'); });
@@ -333,7 +342,7 @@ export class JetFlight {
     if (!this.autopilotOn(s, nav.track)) { this.manualThrust(s); return; }
     this.lateral(s, nav);
     if (Math.abs(s.alt - this.cruiseFt) < 200) this.want('alt', s);
-    this.speed(this.goArounds ? 210 : this.cruiseSpeed(s.alt, false));
+    this.speed(this.circuit ? 210 : this.cruiseSpeed(s.alt, false));
     this.thrustForSpeed(s);
     if (this.pathFt(nm) < this.cruiseFt - 100 || nm < this.p.approach[0].nm + 2) {
       if (this.cruiseFt > this.elev + 3200) this.say(`Top of descent, ${Math.round(nm)} miles to go.`);
@@ -387,7 +396,7 @@ export class JetFlight {
     });
 
     // Speeds, flaps and gear by distance to the runway.
-    let spd = this.goArounds ? 210 : this.cruiseSpeed(s.alt, true);
+    let spd = this.circuit ? 210 : this.cruiseSpeed(s.alt, true);
     for (const a of this.p.approach) {
       if (nm > a.nm) break;
       spd = a.speed === 'vapp' ? this.vapp : Math.max(a.speed, this.vapp);
@@ -483,10 +492,8 @@ export class JetFlight {
     this.flaps = null; this.setFlaps(this.p.goAroundFlaps);
     this.pendingFlaps = null; this.wantFlaps = null; this.accelerated = false;
     this.pressed.clear(); this.attempts.clear();
-    // straight ahead, then a left circuit back to final
-    const ahead = { ...offsetNm(this.td, this.arrCourse, 6), ident: 'CLIMB OUT', arrival: true };
-    const turn = { ...offsetNm(ahead, this.arrCourse - 90, 6), ident: 'CROSSWIND', arrival: true };
-    this.legs = [{ lat: s.lat, lon: s.lon }, ahead, turn, ...arrivalPoints(turn, this.td, this.arrCourse), this.td];
+    this.circuit = true;
+    this.legs = this.circuitLegs({ lat: s.lat, lon: s.lon });
     this.leg = 1;
     this.phase = 'climb';
   }

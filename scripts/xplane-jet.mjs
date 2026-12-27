@@ -17,6 +17,8 @@
 //   --stand "Gate 9"     park here; otherwise it picks the handiest stand
 //   --practice 12        landing practice: starts a NEW flight 12 nm out on final
 //   --at CYYZ            practise at this airport instead of the plan's (needs --arr)
+//   --circuit            with --at and --arr, lined up on that runway: take off, fly once
+//                        around at 3,000 ft and land on it again
 //
 // After landing it taxies to a stand and shuts the aircraft down (--no-taxi: it
 // stops on the runway instead). It does not see other traffic: keep watch.
@@ -91,17 +93,21 @@ async function check(xp, profile) {
 
 // Practice at any airport, without a SimBrief plan: straight in from 40 nm out.
 const practicePlan = async () => {
-  if (!args.practice || !args.arr) throw new Error('--at needs --practice and --arr, for example --practice 12 --at CYYZ --arr 23.');
-  const icao = String(args.at).toUpperCase(), folder = settings.xplane.folder;
+  if (!args.arr || !(args.practice || args.circuit)) throw new Error('--at needs --arr and --practice or --circuit, for example --practice 12 --at CYYZ --arr 23.');
+  const icao = String(args.at ?? '').toUpperCase(), folder = settings.xplane.folder;
   const arr = await findRunway(folder, icao, String(args.arr)), elev = await findElevation(folder, icao);
   const out = offsetNm(arr, bearingDeg(arr.far, arr), 40);
+  if (args.circuit) return {
+    from: icao, to: icao, depRunway: { id: arr.id }, arrRunway: { id: arr.id }, cruiseFt: Math.round((elev + 3000) / 100) * 100, route: '', aircraft: null, callsign: null, circuit: true,
+    waypoints: [0, 1].map(() => ({ kind: 'airport', ident: icao, lat: arr.lat, lon: arr.lon, elev })), fuelKg: {}, payloadKg: null,
+  };
   return {
     from: 'practice', to: icao, depRunway: { id: arr.id }, arrRunway: { id: arr.id }, cruiseFt: 10000, route: '', aircraft: null, callsign: null,
     waypoints: [{ kind: 'fix', ident: 'START', ...out, elev }, { kind: 'airport', ident: icao, lat: arr.lat, lon: arr.lon, elev }],
     fuelKg: { ramp: 5000, takeoff: 5000, landing: 5000 }, payloadKg: 13000, start: { id: arr.id, ...out, far: arr },
   };
 };
-const flightPlan = async () => args.at ? practicePlan() : replan(ofpToPlan(await fetchLatestOfp(settings.simbrief)), { dep: args.dep, arr: args.arr, direct: !!args.direct });
+const flightPlan = async () => args.at || args.circuit ? practicePlan() : replan(ofpToPlan(await fetchLatestOfp(settings.simbrief)), { dep: args.dep, arr: args.arr, direct: !!args.direct });
 
 const lateWrites = [];   // set once the connection is open
 

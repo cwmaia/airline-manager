@@ -108,6 +108,8 @@ npm run jet -- --selftest # parked, engines running: moves each control a little
 npm run jet -- --load    # parked: route file, fuel, payload, and the route into the flight computer
                          # add --arr 18 or --dep 12 to change runway, --direct to skip the SID and STAR
 npm run jet -- --practice 12 --arr 18   # NEW flight on a 12 nm final, to practise landings
+                         # --at CYYZ --arr 23 instead of the plan's airport
+npm run jet -- --circuit --at CYYZ --arr 23   # lined up there: take off, once around, land
                          # add --stand "Gate 9" to choose the stand, --no-taxi to stop on the runway
 npm run jet              # lined up, engines running; or airborne, to take over mid-flight
 ```

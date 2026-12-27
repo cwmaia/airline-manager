@@ -420,6 +420,15 @@ test('practice at an airport without a plan: straight in, set up and on speed by
   assert.ok(at1000.over < 8 && at1000.gear && at1000.flaps === '30', JSON.stringify(at1000));
 });
 
+test('a circuit: takes off, flies around at 3,000 feet and lands on the same runway', () => {
+  const at = (jet, f) => { const same = { ...jet.dep, id: '12' }; jet.arr = same; Object.assign(f, new JetFlight({ profile: f.p, plan: { ...f.plan, circuit: true, cruiseFt: 3200, waypoints: [{ ident: 'X', ...same }, { ident: 'X', ...same }] }, dep: same, arr: same, arrElevFt: 200, crew: jet.crew(), massKg: 64000, ils: f.ils })); };
+  const r = fly({ id: 'zibo738', setup: at });
+  goodLanding({ ...r, arr: r.jet.dep });
+  assert.ok(r.maxAlt < 3600, `climbed to ${r.maxAlt} ft`);
+  assert.equal(r.flight.goArounds, 0);
+  assert.ok(r.text.includes('Next CROSSWIND.') && r.text.includes('500, stable'), r.text);
+});
+
 test('an autothrottle that holds the wrong speed is switched off', () => {
   const r = fly({ id: 'zibo738', legsNm: 85, cruiseFt: 12000, each: (jet, f) => { if (f.phase === 'approach') jet.stuckWindow = 122; } });
   assert.match(r.text, /Autothrottle off, I have the thrust/);
