@@ -58,7 +58,8 @@ async function check(xp, profile) {
   const sys = new Systems(xp, profile);
   const missing = [];
   for (const n of [...Object.values(R), ...Object.values(W), QNH, ...sys.datarefs()]) await xp.lookup([n]).catch(() => missing.push(n));
-  const commands = [...Object.values(profile.autopilot).flatMap(a => [a.command, a.off]).filter(Boolean), ...EXTRA_COMMANDS];
+  const commands = [...Object.values(profile.autopilot).flatMap(a => [a.command, a.off, a.arm]).filter(Boolean),
+    ...Object.values(profile.checklists).flat().flatMap(i => i.press ?? []), ...EXTRA_COMMANDS];
   for (const n of commands) {
     const d = await xp.rest(`/commands?filter[name]=${encodeURIComponent(n)}`).catch(() => null);
     if (!d?.[0]) missing.push(n);
@@ -184,6 +185,8 @@ async function main() {
   const flight = new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, landingMassKg: airborne ? massKg : massKg - burn });
 
   set({ hsi: 0 });
+  // A switched-off autothrottle ignores the speed button.
+  if (sys.apStatus('at') < 0) { await xp.command(profile.autopilot.at.arm); say('Autothrottle armed.'); }
   if (airborne) flight.resumeAt(state(0));
   else {
     const off = distanceKm({ lat: v('lat'), lon: v('lon') }, dep);

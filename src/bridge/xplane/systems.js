@@ -12,6 +12,7 @@ export class Systems {
   constructor(client, profile, opts = {}) {
     this.x = client;
     this.p = profile;
+    this.flapHandle = profile.flapHandle ?? FLAP_HANDLE;
     this.pauseMs = opts.pauseMs ?? 400;
     this.say = opts.say ?? (line => console.log(`  copilot: ${line}`));
   }
@@ -19,7 +20,7 @@ export class Systems {
   datarefs() {
     const sw = Object.values(this.p.switches).map(s => s.dataref);
     const ap = Object.values(this.p.autopilot).map(a => a.status);
-    return [...new Set([...sw, ...ap, ...Object.values(AUTOPILOT_DIALS), FLAP_HANDLE, IAS])];
+    return [...new Set([...sw, ...ap, ...Object.values(AUTOPILOT_DIALS), this.flapHandle, IAS])];
   }
 
   async attach() {
@@ -47,7 +48,7 @@ export class Systems {
   }
 
   flapsLabel() {
-    const r = this.raw(FLAP_HANDLE);
+    const r = this.raw(this.flapHandle);
     if (r === undefined) return undefined;
     let best = null;
     for (const [label, ratio] of Object.entries(this.p.flaps)) {
@@ -63,7 +64,7 @@ export class Systems {
     const vfe = this.p.speeds.vfe?.[label];
     const ias = this.raw(IAS);
     if (vfe && ias !== undefined && ias > vfe) return { ok: false, reason: `speed ${Math.round(ias)} kt is above flaps ${label} limit ${vfe} kt` };
-    this.x.set([[FLAP_HANDLE, ratio]]);
+    this.x.set([[this.flapHandle, ratio]]);
     return { ok: true };
   }
 
@@ -113,7 +114,11 @@ export class Systems {
     const done = [];
     for (const item of list) {
       let changed = false;
-      if (item.set) {
+      if (item.ask) { this.say(item.say); done.push({ say: item.say, result: 'asked' }); continue; }
+      if (item.press) {
+        for (const c of item.press) await this.x.command(c);
+        changed = true;
+      } else if (item.set) {
         for (const [k, v] of [item.set, ...(item.also ?? [])]) {
           if (this.switch(k) !== v) { this.setSwitch(k, v); changed = true; }
         }

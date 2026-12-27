@@ -49,7 +49,7 @@ const AUTOPILOT = {
   loc: { command: 'sim/autopilot/NAV', status: 'sim/cockpit2/autopilot/nav_status' },
   gs: { command: 'sim/autopilot/glide_slope', status: 'sim/cockpit2/autopilot/glideslope_status' },
   // -1 hard off, 0 armed, 1 holding airspeed, 2 holding N1, 3 retard
-  at: { command: 'sim/autopilot/autothrottle_on', off: 'sim/autopilot/autothrottle_off', status: 'sim/cockpit2/autopilot/autothrottle_enabled' },
+  at: { arm: 'sim/autopilot/autothrottle_arm', command: 'sim/autopilot/autothrottle_on', off: 'sim/autopilot/autothrottle_off', status: 'sim/cockpit2/autopilot/autothrottle_enabled' },
 };
 
 export const AUTOPILOT_DIALS = {
@@ -177,6 +177,23 @@ const JET_BASE = {
   checklists: JET_CHECKLISTS,
 };
 
+// The A330's own scripts drive the strobe switch (OFF, AUTO, ON) and the
+// transponder, and overwrite the standard settings, so it needs its own items.
+const strobeCmd = dir => `laminar/A333/toggle_switch/strobe_pos_${dir}`;
+const A333_CHECKLISTS = {
+  ...JET_CHECKLISTS,
+  'before takeoff': [
+    { say: 'Strobes on', press: [strobeCmd('up'), strobeCmd('up')] },
+    { say: 'Transponder: please set it to AUTO, altitude reporting on and TA/RA', ask: true },
+    ...JET_CHECKLISTS['before takeoff'].filter(i => !['strobe', 'transponder'].includes(i.set?.[0])),
+  ],
+  'after landing': [
+    ...JET_CHECKLISTS['after landing'].filter(i => i.set?.[0] !== 'strobe'),
+    { say: 'Strobes auto', press: [strobeCmd('dn')] },
+  ],
+};
+const without = (obj, ...keys) => Object.fromEntries(Object.entries(obj).filter(([k]) => !keys.includes(k)));
+
 const evenDetents = labels => Object.fromEntries(labels.map((l, i) => [l, i / (labels.length - 1)]));
 const byWeight = (refKg, kts) => massKg => Math.round(kts * Math.sqrt(massKg / refKg));
 
@@ -237,16 +254,21 @@ export const PROFILES = [
     match: /Laminar Research[\\/]Airbus A330-300[\\/][^\\/]+\.acf$/i,
     avionics: 'Airbus MCDU',
     fmc: 'airbus',
+    switches: without(JET_BASE.switches, 'strobe', 'transponder'),
+    checklists: A333_CHECKLISTS,
+    // its V/S knob arms the altitude as well
+    autopilot: { ...JET_BASE.autopilot, vs: { ...AUTOPILOT.vs, command: 'sim/autopilot/alt_vs' } },
+    flapHandle: 'sim/cockpit2/controls/flap_handle_request_ratio',
     flaps: evenDetents(['0', '1', '2', '3', 'FULL']),
     speeds: {
       vr: byWeight(210000, 145), v2: byWeight(210000, 151), vref: byWeight(182000, 138),
       climb: 300, climbMach: 0.79, cruiseMach: 0.81, descent: 290,
-      vfe: { 1: 240, 2: 196, 3: 186, FULL: 180 },
+      vfe: { 1: 215, 2: 196, 3: 186, FULL: 180 },
     },
     takeoff: { flaps: '1', throttle: 1, pitch: 13, liftoffPitch: 9 },
     retract: [{ flaps: '0', overV2: 42 }],
     approach: [
-      { nm: 24, speed: 210, flaps: '1' },
+      { nm: 24, speed: 205, flaps: '1' },
       { nm: 18, speed: 180, flaps: '2' },
       { nm: 9.5, speed: 165, flaps: '3', gear: true },
       { nm: 7.5, speed: 'vapp', flaps: 'FULL' },

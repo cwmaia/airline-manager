@@ -60,6 +60,16 @@ test('a checklist flips only the switches that need it', async () => {
   assert.equal(done.find(d => d.say === 'Beacon on').result, 'done');
 });
 
+test('the A330 uses its own strobe switch and asks for the transponder', async () => {
+  const said = [], x = new FakeClient({ 'sim/cockpit2/controls/flap_handle_request_ratio': 0 });
+  const s = new Systems(x, PROFILES.find(p => p.id === 'a333'), { pauseMs: 0, say: m => said.push(m) });
+  await s.runChecklist('before takeoff');
+  assert.deepEqual(x.commands, Array(2).fill('laminar/A333/toggle_switch/strobe_pos_up'));
+  assert.ok(said.some(m => /Transponder: please/.test(m)));
+  assert.equal(s.setFlaps('1').ok, true);
+  assert.equal(x.values.get('sim/cockpit2/controls/flap_handle_request_ratio'), 0.25);
+});
+
 test('flaps are refused above their limit speed', () => {
   const p = profileFor('Cessna_172SP.acf');
   const x = new FakeClient({ 'sim/cockpit2/gauges/indicators/airspeed_kts_pilot': 100, 'sim/cockpit2/controls/flap_ratio': 0 });
