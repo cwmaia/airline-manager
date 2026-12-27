@@ -564,10 +564,11 @@ test('taxi out: to the start of the runway, lined up, crossing another runway', 
     assert.match(f.brief(), /via N, M, A, .* crossing 07\/25 at/);
     let off = 0, fast = 0;
     for (let i = 0; f.phase !== 'done' && jet.t < 1200; i++) { if (i % 2 === 0) f.step(jet.state(), 0.1); jet.step(0.05, f); off = Math.max(off, Math.abs(f.pilot.last.off)); fast = Math.max(fast, jet.state().gs); }
+    if (process.env.TAXI) console.log({ off, fast, t: jet.t });
     const g = onLeg(rw, rw.far, jet), log = jet.log.join('\n');
     assert.ok(jet.isStopped && log.includes('Lined up on runway 16') && log.includes('Crossing runway 07/25'), log);
     assert.ok(Math.abs(g.right * 1852) < 3 && Math.abs(wrap(jet.hdg - 160)) < 3, `${g.right * 1852} m off, heading ${jet.hdg}`);
-    assert.ok(g.along * 1852 < 200 && off < 7 && fast > 21 && fast < 27, `${g.along * 1852} m down, ${off} m off the line, ${fast} kt`);
+    assert.ok(g.along * 1852 < 200 && off < 7 && fast > 24 && fast < 29.5, `${g.along * 1852} m down, ${off} m off the line, ${fast} kt`);
   }
   const away = new TaxiOut({ profile: profile('zibo738'), airport: net, dep: rw, crew: {}, state: { ...at(3000, 900), hdg: 0 } });
   assert.match(away.reason, /no taxiway leads on/);

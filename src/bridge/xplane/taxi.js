@@ -213,7 +213,7 @@ export function planTaxiOut(airport, { runway, position, size = 'C', runways = [
 
 // Rounds each corner with an arc and returns a point about every metre:
 // { x, y, brg, s, k: 1/radius, v: speed limit in m/s }.
-export function buildPath(points, { radius = 32, straightKt = 25, decel = 0.4, runwayM = 0, runwayKt = 28, runwayDecel = 0.65, stopShort = 0 } = {}) {
+export function buildPath(points, { radius = 32, straightKt = 28, decel = 0.4, runwayM = 0, runwayKt = 28, runwayDecel = 0.65, stopShort = 0 } = {}) {
   const raw = [{ ...points[0], k: 0 }];
   const seg = (to, k) => {
     const a = raw.at(-1), d = dist(a, to), n = Math.ceil(d);
@@ -306,7 +306,7 @@ export class TaxiPilot {
     // The slowdown that the next corners and the stand ask for.
     let need = 0;
     for (let i = at; i < path.length && path[i].s < here.s + 300; i += 2) need = Math.max(need, (v * v - path[i].v ** 2) / (2 * Math.max(2.5, path[i].s - here.s)));
-    if (target === 0 || need > 0.4 || over > (target > 7 ? 1.5 : 0.3)) this.braking = true;
+    if (target === 0 || need > 0.4 || over > (target > 7 ? 0.8 : 0.3)) this.braking = true;
     else if (need < 0.15 && over < 0) this.braking = false;
     let brake = 0;
     if (this.braking) {
