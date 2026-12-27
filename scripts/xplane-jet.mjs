@@ -325,7 +325,7 @@ async function main() {
     await xp.command('sim/autopilot/fdir_command_bars_on');
     await sleep(3000);
     say(`Trim set for takeoff (${(await xp.get('sim/cockpit2/controls/elevator_trim')).toFixed(2)}), flight director showing.`);
-    crew.dial('altitude', plan.cruiseFt); crew.dial('speed', flight.v2); crew.dial('heading', v('mpsi'));
+    crew.dial('altitude', plan.cruiseFt); crew.dial('speed', flight.v2); crew.dial('heading', Math.round(v('mpsi')) % 360);
     say(`Weight ${Math.round(massKg / 100) / 10} t: V1 ${flight.v1}, rotate ${flight.vr}, V2 ${flight.v2}, approach ${flight.vapp}. Flaps ${profile.takeoff.flaps}.`);
     const wait = Number(args.wait ?? 20);
     say(`Takeoff in ${wait} seconds. Ctrl+C gives you the controls.`);

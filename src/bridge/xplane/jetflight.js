@@ -91,6 +91,8 @@ export class JetFlight {
     this.vr = profile.speeds.vr(massKg);
     this.v2 = profile.speeds.v2(massKg);
     this.v1 = this.vr - 5;
+    // A light aircraft needs less than full thrust, like a real reduced-thrust takeoff.
+    this.takeoffThrottle = profile.takeoff.throttle * clamp(massKg / (profile.takeoff.fullThrustKg ?? massKg), 0.8, 1);
     this.vapp = profile.speeds.vref(landingMassKg ?? massKg) + 5;
     // plan.circuit: take off, fly once around the airport and land on the same runway
     this.circuit = !!plan.circuit;
@@ -235,7 +237,7 @@ export class JetFlight {
     const spooled = s.t - this.t0 > 4 && Math.min(...s.n1) > 35;
     this.once('power', () => this.say(`Runway ${this.dep.id}, ${this.p.takeoff.flaps === '0' ? '' : `flaps ${this.p.takeoff.flaps}, `}power coming up.`));
     if (spooled) this.once('toga', () => { this.thrustSet = true; this.say('Engines stable, takeoff thrust.'); });
-    this.crew.throttle(this.thrustSet ? this.p.takeoff.throttle : 0.45);
+    this.crew.throttle(this.thrustSet ? this.takeoffThrottle : 0.45);
     if (s.ias > 80) this.once('80', () => this.say('80 knots.'));
     if (this.thrustSet && s.ias > 40 && s.ias < this.v1 && Math.max(...s.n1) - Math.min(...s.n1) > 25) {
       this.say('Engines uneven. Reject, reject.');
@@ -249,8 +251,9 @@ export class JetFlight {
     if (!this.rotating) { this.rotating = true; this.pitchCmd = s.pitch; this.pitchPid.reset(0); this.say('Rotate.'); }
     // 2.5 degrees a second, held low until the tail is clear
     const top = s.ra > 15 ? this.p.takeoff.pitch : this.p.takeoff.liftoffPitch;
+    const was = this.pitchCmd;
     this.pitchCmd = Math.min(top, this.pitchCmd + 2.5 * dt);
-    this.attitude(this.pitchCmd, 0, s.onGround ? { yaw } : {});
+    this.attitude(this.pitchCmd, 0, { ...(s.onGround ? { yaw } : {}), pitch: this.flareYoke(s, dt, dt ? (this.pitchCmd - was) / dt : 0) });
     if (!s.onGround && s.ra > 40 && s.vs > 200) {
       this.say('Positive rate, gear up.');
       this.crew.checklist('after takeoff');
@@ -260,12 +263,17 @@ export class JetFlight {
 
   // Hand-flown to 500 ft: pitch for V2 + 15.
   initial(s, dt) {
-    const pitch = clamp(this.p.takeoff.pitch + (s.ias - (this.v2 + 15)) * 0.35, 7, 18);
-    this.pitchCmd += clamp(pitch - this.pitchCmd, -2 * dt, 2 * dt);
-    this.attitude(this.pitchCmd, clamp(wrap(this.depCourse - s.trk) * 1.2, -15, 15));
+    const pitch = clamp(this.p.takeoff.pitch + (s.ias - (this.v2 + 15)) * 0.35, 7, this.p.takeoff.pitch + 1);
+    const step = clamp(pitch - this.pitchCmd, -2 * dt, 2 * dt);
+    this.pitchCmd += step;
+    this.attitude(this.pitchCmd, clamp(wrap(this.depCourse - s.trk) * 1.2, -15, 15), { pitch: this.flareYoke(s, dt, dt ? step / dt : 0) });
     if (s.ra < 500) return;
     this.crew.dial('altitude', this.cruiseFt);
-    this.crew.dial('speed', this.v2 + 20);
+    // Climb at the speed we have. Asking for less makes the autopilot pull the
+    // nose far up to lose it.
+    this.climbSpeed = Math.round(clamp(s.ias, this.v2 + 20, Math.min(230, (this.p.speeds.vfe[this.flaps] ?? 230) - 15)));
+    this.thr = this.takeoffThrottle;
+    this.crew.dial('speed', this.climbSpeed);
     this.phase = 'climb';
     this.say('500 feet, autopilot on.');
   }
@@ -309,15 +317,27 @@ export class JetFlight {
 
   speed(kts) { this.spd = kts; this.crew.dial('speed', Math.round(kts)); }
 
-  climb(s) {
+  // Our own climb thrust: less when the nose gets high, so that a light aircraft
+  // climbs at a normal angle.
+  climbThrust(s, dt) {
+    const want = s.ias < (this.spd ?? 0) - 3 ? 0.92 : clamp((this.thr ?? 0.92) + (14 - s.pitch) * 0.03, 0.5, 0.92);
+    this.thr = clamp((this.thr ?? 0.92) + clamp(want - (this.thr ?? 0.92), -0.12 * dt, 0.12 * dt), 0.5, 0.92);
+    this.crew.throttle(this.thr);
+  }
+
+  climb(s, dt) {
     const nav = this.navigate(s);
-    if (!this.autopilotOn(s, nav.track)) { this.crew.throttle(0.95); return; }
+    if (!this.autopilotOn(s, nav.track)) { this.climbThrust(s, dt); return; }
     this.lateral(s, nav);
     const agl = s.ra;
-    for (const r of this.p.retract) if (s.ias > this.v2 + r.overV2 - 2) this.pendingFlaps = r.flaps;
-    if (this.pendingFlaps && agl > 1000) this.setFlaps(this.pendingFlaps);
+    // one step at a time, and never back out while climbing
+    if (this.pendingFlaps) { if (agl > 1000) this.setFlaps(this.pendingFlaps); }
+    else {
+      const next = this.p.retract.find(r => this.p.flaps[r.flaps] < (this.p.flaps[this.flaps] ?? 0));
+      if (next && agl > 1000 && s.ias > this.v2 + next.overV2 - 2 && s.t - (this.flapsAt ?? -9) > 5) { this.flapsAt = s.t; this.setFlaps(next.flaps); }
+    }
     const clean = this.flaps === '0';
-    const target = agl < 1500 && !this.accelerated ? this.v2 + 20
+    const target = agl < 1500 && !this.accelerated ? this.climbSpeed ?? this.v2 + 20
       : (this.accelerated = true, this.circuit ? 210 : clean ? this.cruiseSpeed(s.alt, false) : this.v2 + this.p.retract.at(-1).overV2 + 5);
     this.speed(target);
     if (s.alt > 10200) this.once('10up', () => { this.say('10,000 feet.'); this.crew.checklist('ten thousand up'); });
@@ -329,10 +349,13 @@ export class JetFlight {
       return;
     }
     if (this.p.autothrottleClimbs && !this.stuck('at')) this.want('at', s);
+    // A short climb to a low altitude: a steady vertical speed with the
+    // autothrottle on the speed. A light jet in level change goes up like a rocket.
+    const short = this.cruiseFt - this.elev < 6000;
     // Level change: pitch holds the speed, so the thrust is ours to set.
-    if (this.stuck('flc')) { if (this.want('vs', s)) { this.crew.dial('vs', clamp((s.ias - target) * 60 + 1800, 300, 2500)); this.want('at', s); } return; }
+    if (short || this.stuck('flc')) { if (this.want('vs', s)) { this.crew.dial('vs', clamp((s.ias - target) * 60 + 1800, 300, 2500)); this.want('at', s); } return; }
     if (this.want('flc', s) && s.ap.at === 1 && !this.p.autothrottleClimbs) this.crew.thrustManual();
-    if (s.ap.at !== 2) this.crew.throttle(0.92);
+    if (s.ap.at !== 2) this.climbThrust(s, dt);
   }
 
   cruise(s) {
@@ -354,7 +377,7 @@ export class JetFlight {
   // If it lets the speed sag well below what we asked for, it is not doing its job.
   thrustForSpeed(s) {
     if (!this.atFailed) {
-      const sagging = s.ias < this.spd - 12 && s.ias - (this.iasWas ?? s.ias) < 0.02;
+      const sagging = s.vs < 500 && s.ias < this.spd - 12 && s.ias - (this.iasWas ?? s.ias) < 0.02;
       this.iasWas = s.ias;
       this.sagFor = sagging ? (this.sagFor ?? s.t) : null;
       if (this.sagFor !== null && s.t - this.sagFor > 5) {
@@ -504,6 +527,7 @@ export class JetFlight {
     this.apOn = false;
     this.crew.disconnect();
     this.pitchPid.reset(0); this.rollPid.reset(0);
+    this.yokeTrim = this.cmdRate = 0;   // left over from the takeoff
     this.pitchCmd = s.pitch;
     this.approachVs = clamp(this.vs, -1000, -500);
     this.thr = s.throttle;

@@ -238,7 +238,7 @@ const B737_FLYING = {
     climb: 290, climbMach: 0.77, cruiseMach: 0.78, descent: 280,
     vfe: { 1: 250, 2: 250, 5: 250, 10: 210, 15: 200, 25: 190, 30: 175, 40: 162 },
   },
-  takeoff: { flaps: '5', throttle: 1, pitch: 15, liftoffPitch: 9 },
+  takeoff: { flaps: '5', throttle: 1, fullThrustKg: 68000, pitch: 15, liftoffPitch: 9 },
   // flaps come in as speed passes V2 plus these knots
   retract: [{ flaps: '1', overV2: 25 }, { flaps: '0', overV2: 48 }],
   // nm to touchdown at which each step of the approach begins
@@ -312,7 +312,7 @@ export const PROFILES = [
       climb: 300, climbMach: 0.79, cruiseMach: 0.81, descent: 290,
       vfe: { 1: 215, 2: 196, 3: 186, FULL: 180 },
     },
-    takeoff: { flaps: '1', throttle: 1, pitch: 13, liftoffPitch: 9 },
+    takeoff: { flaps: '1', throttle: 1, fullThrustKg: 210000, pitch: 13, liftoffPitch: 9 },
     retract: [{ flaps: '0', overV2: 42 }],
     approach: [
       { nm: 24, speed: 205, flaps: '1' },

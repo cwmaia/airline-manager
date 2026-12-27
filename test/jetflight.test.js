@@ -96,8 +96,8 @@ class FakeJet {
       const vsT = a.gs === 2 ? -Math.tan(3 * Math.PI / 180) * s.gs * 101.27 - this.gsDef * -250 * 1 : a.alt ? clamp((this.hold - this.alt) * 5, -1200, 1200) : a.vs ? this.d.vs : null;
       this.pc ??= s.pitch;
       if (vsT !== null) this.pc += clamp((vsT - s.vs) * 0.0015, -1.5, 1.5) * dt;
-      else if (a.flc) this.pc += clamp((s.ias - this.d.speed) * 0.08 + (s.ias - (this.li ?? s.ias)) / dt * 0.5, -1, 1) * dt;
-      this.pc = clamp(this.pc, -8, 18); pitchT = this.pc; this.li = s.ias;
+      else if (a.flc) this.pc += clamp((s.ias - this.d.speed) * 0.08 + (s.ias - (this.li ?? s.ias)) / dt * 0.5, -1.5, 1.5) * dt;   // pulls as hard as it takes
+      this.pc = clamp(this.pc, -8, a.flc ? 32 : 18); pitchT = this.pc; this.li = s.ias;
     } else this.pc = null;
     if (a.at === 2 && a.flc) this.thr = 0.92, this.ati = null;
     else if (a.at) this.thr = clamp((this.ati ??= this.thr) + ((this.stuckWindow ?? this.d.speed) - s.ias) * 0.05 , 0, 0.95), this.ati = clamp(this.ati + ((this.stuckWindow ?? this.d.speed) - s.ias) * 0.004 * dt, 0, 0.95); else this.ati = null;
@@ -420,9 +420,16 @@ test('practice at an airport without a plan: straight in, set up and on speed by
   assert.ok(at1000.over < 8 && at1000.gear && at1000.flaps === '30', JSON.stringify(at1000));
 });
 
-test('a circuit: takes off, flies around at 3,000 feet and lands on the same runway', () => {
-  const at = (jet, f) => { const same = { ...jet.dep, id: '12' }; jet.arr = same; Object.assign(f, new JetFlight({ profile: f.p, plan: { ...f.plan, circuit: true, cruiseFt: 3200, waypoints: [{ ident: 'X', ...same }, { ident: 'X', ...same }] }, dep: same, arr: same, arrElevFt: 200, crew: jet.crew(), massKg: 64000, ils: f.ils })); };
-  const r = fly({ id: 'zibo738', setup: at });
+for (const massKg of [50000, 64000]) test(`a circuit at ${massKg / 1000} t: takes off, flies around at 3,000 feet and lands on the same runway`, () => {
+  let steepest = 0, lost = 0, fastest = 0;
+  const at = (jet, f) => { const same = { ...jet.dep, id: '12' }; jet.arr = same; Object.assign(f, new JetFlight({ profile: f.p, plan: { ...f.plan, circuit: true, cruiseFt: 3200, waypoints: [{ ident: 'X', ...same }, { ident: 'X', ...same }] }, dep: same, arr: same, arrElevFt: 200, crew: jet.crew(), massKg, ils: f.ils })); jet.scale = 1; };
+  const r = fly({ id: 'zibo738', massKg, setup: at, each: (jet, f) => {
+    if (!['takeoff', 'initial', 'climb'].includes(f.phase)) return;
+    const ias = jet.ias(); steepest = Math.max(steepest, jet.pitch); fastest = Math.max(fastest, ias); if (jet.alt > 300) lost = Math.max(lost, fastest - ias);
+  } });
+  if (process.env.CLIMB) console.log({ massKg, steepest, lost, fastest });
+  assert.ok(steepest < 20, `nose ${steepest} degrees up`);
+  assert.ok(lost < 10, `lost ${lost} kt in the climb`);
   goodLanding({ ...r, arr: r.jet.dep });
   assert.ok(r.maxAlt < 3600, `climbed to ${r.maxAlt} ft`);
   assert.equal(r.flight.goArounds, 0);
