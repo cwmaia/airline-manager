@@ -373,6 +373,14 @@ test('a descent dial that runs away far from the runway ends in a pull-up, not i
   goodLanding(r);
 });
 
+test('the approach speed follows the real weight, not the planned one', () => {
+  const r = fly({ id: 'zibo738', legsNm: 85, cruiseFt: 12000, massKg: 64000, setup: (jet, f) => {
+    f.vapp += 12; const state = jet.state.bind(jet); jet.state = () => ({ ...state(), massKg: 64000 });
+  } });
+  assert.equal(r.flight.vapp, profile('zibo738').speeds.vref(64000) + 5);
+  goodLanding(r);
+});
+
 test('an autothrottle that holds the wrong speed is switched off', () => {
   const r = fly({ id: 'zibo738', legsNm: 85, cruiseFt: 12000, each: (jet, f) => { if (f.phase === 'approach') jet.stuckWindow = 122; } });
   assert.match(r.text, /Autothrottle off, I have the thrust/);

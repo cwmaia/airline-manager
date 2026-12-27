@@ -257,7 +257,7 @@ async function main() {
       t: (Date.now() - started) / 1000, lat: v('lat'), lon: v('lon'), alt: v('alt'), ra: Math.max(0, (v('agl') - restAgl) / FT),
       ias: v('ias'), gs, vs: v('vs'), accel, hdg: psi, trk: v('gs') > 5 ? (Math.atan2(v('vx'), -v('vz')) * 180 / Math.PI + 360) % 360 : psi,
       magvar: wrap(v('mpsi') - psi), pitch: v('theta'), roll: v('phi'), p: v('p'), q: v('q'), r: v('r'),
-      onGround: !!v('ground'), traffic: traffic(), steerDeg: v('steer')?.[0], n1: v('n1').slice(0, profile.engines), throttle: v('thr'), gearDown: sys.switch('gear') === 1,
+      onGround: !!v('ground'), massKg: v('mass'), traffic: traffic(), steerDeg: v('steer')?.[0], n1: v('n1').slice(0, profile.engines), throttle: v('thr'), gearDown: sys.switch('gear') === 1,
       locDots: v('loc'), gsDots: v('gsd'),
       ap: Object.fromEntries(Object.keys(profile.autopilot).map(k => [k, sys.apStatus(k)])),
     };

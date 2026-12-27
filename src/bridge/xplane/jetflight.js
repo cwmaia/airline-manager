@@ -378,6 +378,13 @@ export class JetFlight {
     if (this.fallFor !== null && s.t - this.fallFor >= 1) { this.fallFor = null; return this.pullUp(s, nav.track); }
     if (!this.autopilotOn(s, nav.track)) { this.manualThrust(s); return; }
 
+    // Weigh the aircraft as it is now: some reload their own fuel and payload
+    // after we set the plan's.
+    if (nm < 10 && s.massKg) this.once(`weigh${this.goArounds}`, () => {
+      this.vapp = this.p.speeds.vref(s.massKg) + 5;
+      this.say(`Landing weight ${(s.massKg / 1000).toFixed(1)} t, approach speed ${this.vapp}.`);
+    });
+
     // Speeds, flaps and gear by distance to the runway.
     let spd = this.goArounds ? 210 : this.cruiseSpeed(s.alt, true);
     for (const a of this.p.approach) {
