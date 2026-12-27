@@ -86,6 +86,8 @@ export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', s
       if (!near) return;
       from = near.id; extra = near.d;
     }
+    // Some stands overlap (8 and 8A): rather one with room beside it.
+    if (airport.stands.some(o => o !== s && dist(f.xy(o), p) < 25)) extra += 200;
     if (!goals.has(from)) goals.set(from, []);
     goals.get(from).push({ stand: p, extra });
   });
@@ -146,7 +148,7 @@ export function planTaxi(airport, { runway, position, speedKt = 0, size = 'C', s
 
 // Rounds each corner with an arc and returns a point about every metre:
 // { x, y, brg, s, k: 1/radius, v: speed limit in m/s }.
-export function buildPath(points, { radius = 32, straightKt = 18, decel = 0.4, runwayM = 0, runwayKt = 35, runwayDecel = 0.65 } = {}) {
+export function buildPath(points, { radius = 32, straightKt = 18, decel = 0.4, runwayM = 0, runwayKt = 35, runwayDecel = 0.65, stopShort = 0 } = {}) {
   const raw = [{ ...points[0], k: 0 }];
   const seg = (to, k) => {
     const a = raw.at(-1), d = dist(a, to), n = Math.ceil(d);
@@ -164,6 +166,12 @@ export function buildPath(points, { radius = 32, straightKt = 18, decel = 0.4, r
     for (let j = 1; j <= n; j++) { p = step(p, inn + turn * (j - 0.5) / n, 2 * r * Math.sin(Math.abs(turn) / (2 * n))); raw.push({ ...p, k: Math.sign(turn) / r }); }
   }
   seg(points.at(-1), 0);
+  // The last point is where the nosewheel goes; the path is for the aircraft's own position.
+  for (let cut = stopShort; cut > 0.01 && raw.length > 2;) {
+    const a = raw.at(-2), b = raw.at(-1), d = dist(a, b);
+    if (d <= cut) { raw.pop(); cut -= d; continue; }
+    Object.assign(b, { x: b.x + (a.x - b.x) * cut / d, y: b.y + (a.y - b.y) * cut / d }); break;
+  }
   let s = 0;
   const path = raw.map((p, i) => { if (i) s += dist(raw[i - 1], p); const q = raw[Math.min(i + 1, raw.length - 1)], o = raw[Math.min(i, raw.length - 2)]; return { ...p, s, brg: dir(o, q) }; });
   // Corner speed from sideways force, averaged over 20 m so short kinks don't stop us.

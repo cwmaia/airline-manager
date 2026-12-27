@@ -274,9 +274,10 @@ async function main() {
   xp.listeners.add(e => { if (e.closed && !done) { console.error('X-Plane closed the connection.'); process.exit(1); } });
 
   const airport = args['no-taxi'] ? null : await findTaxi(folder, plan.to);
+  const nose = -(await xp.get('sim/aircraft/parts/acf_gear_znodef').catch(() => []))[0];   // metres ahead of our position
   const massKg = v('mass');
   const burn = plan.fuelKg.takeoff && plan.fuelKg.landing ? plan.fuelKg.takeoff - plan.fuelKg.landing : 0;
-  const flight = new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, airport, stand: args.stand, landingMassKg: airborne ? massKg : massKg - burn });
+  const flight = new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, airport, stand: args.stand, noseM: nose > 2 && nose < 40 ? nose : undefined, landingMassKg: airborne ? massKg : massKg - burn });
 
   set({ hsi: 0 });
   // A switched-off autothrottle ignores the speed button.

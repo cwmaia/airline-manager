@@ -79,9 +79,10 @@ function pid(kp, ki, kd, lo = -1, hi = 1) {
 export class JetFlight {
   // plan: { from, to, cruiseFt, waypoints }, dep/arr: runway ends with `far`,
   // ils: from findIls or null, airport: taxi network and stands of the arrival
-  // airport (findTaxi) or null, stand: a stand by name or null, crew: the hands (see scripts/xplane-jet.mjs)
-  constructor({ profile, plan, dep, arr, arrElevFt, ils, crew, massKg, landingMassKg, airport = null, stand = null }) {
-    Object.assign(this, { p: profile, plan, dep, arr, ils, crew, elev: arrElevFt, airport, standName: stand });
+  // airport (findTaxi) or null, stand: a stand by name or null, noseM: how far the
+  // nosewheel is ahead of the point X-Plane reports as our position, crew: the hands (see scripts/xplane-jet.mjs)
+  constructor({ profile, plan, dep, arr, arrElevFt, ils, crew, massKg, landingMassKg, airport = null, stand = null, noseM = profile.taxi.noseM }) {
+    Object.assign(this, { p: profile, plan, dep, arr, ils, crew, elev: arrElevFt, airport, standName: stand, noseM });
     this.cruiseFt = plan.cruiseFt;
     this.depCourse = bearingDeg(dep, dep.far);
     this.arrCourse = bearingDeg(arr, arr.far);
@@ -525,16 +526,22 @@ export class JetFlight {
     const sink = 2.7 + L.flareRate * Math.max(0, s.ra + fps * 0.5);
     if (!this.flaring && s.ra < 90 && sink < -fps) { this.flaring = true; this.flareAlpha = s.pitch - Math.asin(clamp(fps * FT_M / v, -0.2, 0.2)) * 180 / Math.PI; this.say('Flare.'); }
     const before = this.pitchCmd;
+    // where the sink rate will be in half a second
+    this.vsTrend = (this.vsTrend ?? 0) + ((dt ? (this.vs - (this.vsWas ?? this.vs)) / dt : 0) - (this.vsTrend ?? 0)) * Math.min(1, dt / 0.3);
+    this.vsWas = this.vs;
+    const ahead = this.vs + this.vsTrend * 0.5;
     if (this.flaring) {
       // nose for that sink rate, for bending the path, and for the speed bleeding off
       const path = -Math.asin(clamp(sink * FT_M / v, 0, 0.2)) * 180 / Math.PI;
       const bend = 15 * L.flareRate * sink * FT_M / G;
-      const want = this.flareAlpha + path + bend + clamp((-sink * 60 - this.vs) * 0.007, -1.5, 3) + clamp((this.vapp - s.ias) * 0.2, 0, 3);
+      const want = this.flareAlpha + path + bend + clamp((-sink * 60 - ahead) * 0.007, -1.5, 3) + clamp((this.vapp - s.ias) * 0.2, 0, 3);
       // Once raised, the nose stays up: lowering it near the ground only makes
-      // the sink grow again. Unless we float.
+      // the sink grow again. If the cushion of air holds us up, ease it down a
+      // little and early, and in the last few feet only while we hardly sink.
       this.flarePeak = Math.max(this.flarePeak ?? -9, this.pitchCmd);
-      const low = this.vs > -90 ? -1 : this.flarePeak - 0.4;
-      this.pitchCmd += clamp(clamp(want, low, L.maxPitch) - this.pitchCmd, -0.8 * dt, 3 * dt);
+      const floating = ahead > -sink * 60 * 0.85;
+      const low = s.ra < 5 && this.vs < -110 ? this.pitchCmd : this.flarePeak - (floating ? 1.8 : 0.4);
+      this.pitchCmd += clamp(clamp(want, low, L.maxPitch) - this.pitchCmd, -0.5 * dt, 3 * dt);
     } else this.pitchCmd = clamp(this.pitchCmd + clamp((this.approachVs - this.vs) * 0.003, -1, 1) * dt, -4, 6);
     const bank = clamp(wrap(track - s.trk) * 1.5, -8, 8);
     // Straighten the nose along the runway just before the wheels touch.
@@ -559,7 +566,7 @@ export class JetFlight {
     const r = planTaxi(this.airport, { runway: this.arr, position: s, speedKt: s.gs, size: this.p.taxi.size, standName: this.standName, traffic: s.traffic, decel: 1.6 });
     if (r.reason) { this.say(`I will stop on the runway: ${r.reason}.`); return; }
     const along = r.onRunway(r.frame.xy(s)).along;
-    const path = buildPath(r.points, { radius: this.p.taxi.radiusM, runwayM: Math.max(0, r.exitAlong - along) });
+    const path = buildPath(r.points, { radius: this.p.taxi.radiusM, stopShort: this.noseM, runwayM: Math.max(0, r.exitAlong - along) });
     // the speed the turn off the runway allows
     const exitV = Math.min(...path.filter(q => Math.abs(q.s - (r.exitAlong - along)) < 25).map(q => q.v));
     this.route = { ...r, path, exitV };
@@ -583,22 +590,24 @@ export class JetFlight {
     const v = s.gs * KT;
     this.slowing = (this.slowing ?? 0) + (((this.v0 ?? v) - v) / Math.max(dt, 0.01) - (this.slowing ?? 0)) * Math.min(1, dt / 0.5);
     this.v0 = v;
-    let brake = 0;
+    let brake = 0, turnoff = true;
     if (this.rejected) brake = 0.9;
     else if (s.pitch < 2.5) {
       const toExit = this.route ? this.route.exitAlong - g.along * 1852 - 20 : (g.len - g.along) * 1852 - 150;
       const need = (v * v - (this.route?.exitV ?? 0) ** 2) / (2 * Math.max(5, toExit));
       if (this.route && need > 3 && s.gs > 25) { this.say('Too fast for that exit, taking a later one.'); this.pickExit(s); }
+      // Still too fast for the exit: slow down here, straight ahead.
+      turnoff = need < 0.7 || toExit < 60;
       const goal = this.route ? need : Math.max(need, s.gs < 60 ? 1.2 : 0.8);
       // squeezed on slowly, and never harder than a firm normal stop
-this.brk = squeeze(this.brk, Math.min(goal * 1.08, 2.4) - this.slowing, dt);
+      this.brk = squeeze(this.brk, Math.min(goal * 1.08, 2.4) - this.slowing, dt);
       brake = goal < 0.4 ? 0 : this.brk;
     }
     this.crew.hands({
       pitch: s.ias > 60 && s.pitch > 0.5 ? this.pitchPid.step(this.pitchCmd - s.pitch, s.q, dt) : 0, roll: clamp(-s.roll * 0.02, -0.2, 0.2),
       yaw: clamp(herr * 0.07 - s.r * 0.06, -1, 1), brake,
     });
-    if (this.route && this.stowed) {
+    if (this.route && this.stowed && turnoff) {
       const r = this.route;
       this.pilot = new TaxiPilot(r.path, r.frame, this.p.taxi).join(s);
       this.phase = 'taxi';

@@ -245,13 +245,14 @@ const B737_FLYING = {
   approach: [
     { nm: 24, speed: 210, flaps: '1' },
     { nm: 18, speed: 180, flaps: '5' },
-    { nm: 9.5, speed: 160, flaps: '15', gear: true },
-    { nm: 7.5, speed: 'vapp', flaps: '30' },
+    // 160 knots until about 4 miles, like line pilots do, and on speed by 700 ft
+    { nm: 6.5, speed: 160, flaps: '15', gear: true },
+    { nm: 4.3, speed: 'vapp', flaps: '30' },
   ],
   goAroundFlaps: '15',
   landing: { flareRate: 0.22, retardFt: 28, maxPitch: 7 },
-  // ICAO size letter, wheelbase, nosewheel angle at full pedal, corner radius
-  taxi: { size: 'C', wheelbaseM: 15.4, steerDeg: 78, radiusM: 30, maxThrottle: 0.3 },
+  // ICAO size letter, wheelbase, nosewheel ahead of the reference point, nosewheel angle at full pedal, corner radius
+  taxi: { size: 'C', wheelbaseM: 15.4, noseM: 14.3, steerDeg: 78, radiusM: 30, maxThrottle: 0.3 },
 };
 
 export const PROFILES = [
@@ -316,12 +317,12 @@ export const PROFILES = [
     approach: [
       { nm: 24, speed: 205, flaps: '1' },
       { nm: 18, speed: 180, flaps: '2' },
-      { nm: 9.5, speed: 165, flaps: '3', gear: true },
-      { nm: 7.5, speed: 'vapp', flaps: 'FULL' },
+      { nm: 7, speed: 165, flaps: '3', gear: true },
+      { nm: 4.8, speed: 'vapp', flaps: 'FULL' },
     ],
     goAroundFlaps: '2',
     landing: { flareRate: 0.2, retardFt: 32, maxPitch: 8 },
-    taxi: { size: 'E', wheelbaseM: 25.4, steerDeg: 65, radiusM: 45, maxThrottle: 0.3 },
+    taxi: { size: 'E', wheelbaseM: 25.4, noseM: 23, steerDeg: 65, radiusM: 45, maxThrottle: 0.3 },
   },
 ];
 

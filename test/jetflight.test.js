@@ -110,7 +110,9 @@ class FakeJet {
     // forces
     const fl = this.p.flaps[this.flapsLabel] ?? 0, V = Math.max(this.v, 1), rho = 1.225 * this.sigma(), S = 125 * this.scale;
     const alpha = clamp(this.pitch - this.gamma * 180 / Math.PI, -5, 15);
-    const CL = 0.15 + 0.095 * alpha + fl * 1.15 * (fl < 0.7 ? 1.2 : 1), CD = 0.02 + 0.042 * CL * CL + fl * 0.045 + (this.gear ? 0.018 : 0) + this.sb * 0.035;
+    // near the ground the wing carries more: the air cushion that makes a flare float
+    const cushion = 1 + (this.cushion ?? 0) * Math.max(0, 1 - s.ra / 60) ** 2;
+    const CL = (0.15 + 0.095 * alpha + fl * 1.15 * (fl < 0.7 ? 1.2 : 1)) * cushion, CD = 0.02 + 0.042 * CL * CL + fl * 0.045 + (this.gear ? 0.018 : 0) + this.sb * 0.035;
     const Q = 0.5 * rho * V * V * S, L = Q * CL, D = Q * CD;
     const tgt = 22 + 78 * this.thr;
     this.n1 = this.n1.map((n, i) => n + clamp(tgt - n, -9 * dt, 9 * dt) * (this.badEngine === i ? 0 : 1));
@@ -198,18 +200,20 @@ for (const id of ['b738', 'zibo738', 'a333']) {
 }
 
 test('the flare still works with a heavy, slow elevator', () => {
-  for (const [elevator, lagS] of [[0.5, 0.35], [1, 0.7], [0.4, 0.6], [1.6, 0.3], [2.5, 0.35], [2, 0.6]]) {
+  for (const cushion of [0, 0.1, 0.2]) for (const [elevator, lagS] of [[0.5, 0.35], [1, 0.7], [0.4, 0.6], [1.6, 0.3], [2.5, 0.35], [2, 0.6]]) {
     let was, shake = 0, worst = 0;
     const r = fly({ each: (jet, f) => {
       if (f.phase !== 'landing') return;
-      Object.assign(jet, { elevator, lagS });
+      Object.assign(jet, { elevator, lagS, cushion });
+      if (f.flaring && !jet.state().onGround) jet.balloon = Math.max(jet.balloon ?? 0, jet.vs());
       const y = jet.h.pitch;
       if (was !== undefined && y !== was) { shake += Math.abs(y - was); worst = Math.max(worst, Math.abs(y - was)); }
       was = y;
     } });
     if (process.env.FLARE) console.log({ elevator, lagS, fpm: r.jet.tdVs, shake, worst });
     assert.ok(worst < 0.15, `yoke jumped ${worst}`);
-    assert.ok(jetVs(r) < 320, `elevator ${elevator}, lag ${lagS}: ${jetVs(r)} fpm`);
+    assert.ok(r.jet.balloon < 120, `climbed again at ${r.jet.balloon} fpm`);
+    assert.ok(jetVs(r) < 280, `elevator ${elevator}, lag ${lagS}: ${jetVs(r)} fpm`);
   }
 });
 const jetVs = r => Math.abs(r.jet.tdVs);
@@ -245,7 +249,7 @@ for (const [name, opts, change] of [
   ['parks at the handiest gate that fits', {}, {}], ['a named gate', { stand: 'Gate 1' }, {}],
   ['with weak nosewheel steering', {}, { tiller: 0.6 }], ['with sharp nosewheel steering', {}, { tiller: 1.3 }], ['with fierce brakes', {}, { bite: 5 }], ['with weak brakes', {}, { bite: 0.8 }], ['an A330', { id: 'a333' }, {}],
 ]) test(`taxi in: ${name}`, () => {
-  let maxOff = 0, maxTurnKt = 0, hardest = 0, hardestTaxi = 0, last = [];
+  let maxOff = 0, maxTurnKt = 0, hardest = 0, hardestTaxi = 0, joinedAt, last = [];
   const { id, stand } = opts;
   const r = fly({ id, legsNm: 85, cruiseFt: 12000, setup: (jet, f) => { f.airport = airport(f.arr); f.standName = stand ?? null; Object.assign(jet, change); },
     each: (jet, f) => {
@@ -253,17 +257,21 @@ for (const [name, opts, change] of [
       last.push(jet.v); if (last.length > 10) last.shift();
       const slow = (last[0] - jet.v) / (last.length * 0.05);
       if (f.phase === 'rollout' && jet.state().gs < 110) hardest = Math.max(hardest, slow);
-      if (f.phase === 'taxi') { hardestTaxi = Math.max(hardestTaxi, slow); maxOff = Math.max(maxOff, Math.abs(f.pilot.last?.off ?? 0)); if (Math.abs(jet.r) > 4) maxTurnKt = Math.max(maxTurnKt, jet.state().gs); } } });
+      if (f.phase === 'taxi') { if (f.pilot.last) joinedAt ??= jet.state().gs - f.pilot.last.limit; hardestTaxi = Math.max(hardestTaxi, slow); maxOff = Math.max(maxOff, Math.abs(f.pilot.last?.off ?? 0)); if (Math.abs(jet.r) > 4) maxTurnKt = Math.max(maxTurnKt, jet.state().gs); } } });
   assert.equal(r.flight.phase, 'done', r.text);
   assert.ok(r.jet.isParked, r.text);
   const s = r.flight.route.stand;
   assert.equal(s.name, stand ?? (id === 'a333' ? 'Gate 1' : 'Gate 2'));
-  const f = r.flight.route.frame, miss = Math.hypot(f.xy(r.jet).x - s.x, f.xy(r.jet).y - s.y);
-  if (process.env.TAXI) console.log(name, { hardest, hardestTaxi, miss, maxOff, maxTurnKt, hdg: wrap(r.jet.hdg - s.heading), t: r.jet.t }, r.text.split('\n').slice(-12).join('\n'));
+  // the nosewheel belongs on the mark, not the middle of the aircraft
+  const f = r.flight.route.frame, me = f.xy(r.jet), h = r.jet.hdg * Math.PI / 180, nose = r.flight.noseM;
+  const miss = Math.hypot(me.x + Math.sin(h) * nose - s.x, me.y + Math.cos(h) * nose - s.y);
+  assert.ok(nose > 10);
+  if (process.env.TAXI) console.log(name, { joinedAt, along: (me.x - s.x) * Math.sin(h) + (me.y - s.y) * Math.cos(h) + nose, hardest, hardestTaxi, miss, maxOff, maxTurnKt, hdg: wrap(r.jet.hdg - s.heading), t: r.jet.t }, r.text.split('\n').slice(-12).join('\n'));
   assert.ok(hardest < 3, `braked at ${hardest} m/s² on the runway`);
   assert.ok(hardestTaxi < 1.5, `braked at ${hardestTaxi} m/s² while taxiing`);
-  assert.ok(miss < 4, `${miss} m from the stand`);
+  assert.ok(miss < 3, `${miss} m from the stand`);
   assert.ok(Math.abs(wrap(r.jet.hdg - s.heading)) < 6, `heading ${r.jet.hdg}, stand ${s.heading}`);
+  assert.ok(joinedAt < 6, `started to taxi ${joinedAt} kt too fast`);
   assert.ok(maxOff < 6, `${maxOff} m off the line`);
   assert.ok(maxTurnKt < 16, `turned at ${maxTurnKt} kt`);
 });
