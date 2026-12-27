@@ -100,10 +100,11 @@ Speed follows the game clock, so at `TIME_SCALE=2` the C172 flies at twice its s
 
 ### Airliners: Boeing 737-800 and Airbus A330-300
 
-`scripts/xplane-jet.mjs` flies X-Plane's own two airliners from a SimBrief plan (add-ons such as the Zibo 737 use their own buttons and are not matched).
+`scripts/xplane-jet.mjs` flies X-Plane's own two airliners from a SimBrief plan, and also the freeware Zibo 737-800X, which has its own buttons and flight computer (`zibo.js`; no files of the add-on are kept here).
 
 ```bash
 npm run jet -- --check   # look only: are all the buttons and readings there? prints the CDU screen
+npm run jet -- --selftest # parked, engines running: moves each control a little and reports what answers
 npm run jet -- --load    # parked: route file, fuel, payload, and the route into the flight computer
                          # add --arr 18 or --dep 12 to change runway, --direct to skip the SID and STAR
 npm run jet -- --practice 12 --arr 18   # NEW flight on a 12 nm final, to practise landings

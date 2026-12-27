@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // The copilot flies a SimBrief plan in X-Plane's own Boeing 737-800 or Airbus
-// A330-300: it programs the flight computer, takes off by hand, hands over to
+// A330-300, or the Zibo 737-800X: it programs the flight computer, takes off by hand, hands over to
 // the autopilot at 500 ft, and takes it back at 100 ft to land.
 //
 //   npm run jet -- --check     look only: are all the buttons this needs there?
 //   npm run jet -- --load      parked: fuel, payload and the route into the FMC
+//   npm run jet -- --selftest  parked, engines running: moves each control a little and
+//                              reports what answers. For an aircraft we have not flown yet.
 //   npm run jet                lined up on the departure runway, engines running
 //                              (or already in the air: it takes over from there)
 //
@@ -24,7 +26,8 @@ import { Systems } from '../src/bridge/xplane/systems.js';
 import { findRunway, findTaxi } from '../src/bridge/xplane/aptdat.js';
 import { findIls } from '../src/bridge/xplane/navdat.js';
 import { Fmc } from '../src/bridge/xplane/fmc.js';
-import { JetFlight, wrap } from '../src/bridge/xplane/jetflight.js';
+import { JetFlight, wrap, ktsToMach } from '../src/bridge/xplane/jetflight.js';
+import { selfTest } from '../src/bridge/xplane/selftest.js';
 import { createWriteStream, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { loadSettings, SETTINGS_PATH } from '../src/crew/settings.js';
@@ -68,8 +71,8 @@ const EXTRA_COMMANDS = ['sim/flight_controls/pitch_trim_takeoff', 'sim/autopilot
 async function check(xp, profile) {
   const sys = new Systems(xp, profile);
   const missing = [];
-  for (const n of [...Object.values(R), ...Object.values(W), QNH, ...sys.datarefs(), ...Object.values(profile.checklists).flat().flatMap(i => i.read?.[0] ?? [])]) await xp.lookup([n]).catch(() => missing.push(n));
-  const commands = [...Object.values(profile.autopilot).flatMap(a => [a.command, a.off, a.arm]).filter(Boolean),
+  for (const n of [...Object.values(R), ...Object.values(W), QNH, ...sys.datarefs(), ...Object.values(profile.checklists).flat().flatMap(i => [i.read?.[0], ...(i.write ?? []).map(w => w[0])].filter(Boolean)), ...(profile.courses ?? []), ...[profile.tiller, profile.thrustLever, profile.reverseLever].filter(Boolean)]) await xp.lookup([n]).catch(() => missing.push(n));
+  const commands = [...Object.values(profile.autopilot).flatMap(a => [a.commands ?? a.command, a.off, a.arm].flat()).filter(Boolean), ...Object.values(profile.switches).flatMap(s => Object.values(s.press ?? {})), profile.parkBrake.toggle, profile.toga,
     ...Object.values(profile.checklists).flat().flatMap(i => i.press ?? []).filter((c, i, all) => all.indexOf(c) === i), profile.parkBrake.set, profile.parkBrake.release, ...EXTRA_COMMANDS].filter(Boolean);
   for (const n of commands) {
     const d = await xp.rest(`/commands?filter[name]=${encodeURIComponent(n)}`).catch(() => null);
@@ -90,7 +93,7 @@ async function practiceStart(xp) {
   const nm = Number(args.practice) || 12, plan = await flightPlan();
   if (!plan.arrRunway) throw new Error('Practice needs an arrival runway: add --arr 18.');
   const path = decodeBytes(await xp.get('sim/aircraft/view/acf_relative_path'));
-  if (profileFor(path)?.kind !== 'jet') throw new Error(`Load X-Plane's own Boeing 737-800 or Airbus A330-300 first (found ${path}).`);
+  if (profileFor(path)?.kind !== 'jet') throw new Error(`Load X-Plane's own Boeing 737-800 or Airbus A330-300, or the Zibo 737, first (found ${path}).`);
   const runway = await findRunway(settings.xplane.folder, plan.to, plan.arrRunway.id);
   say(`Landing practice: ${nm} nm final, ${plan.to} runway ${runway.id}. X-Plane is loading it.`);
   await xp.startFlight({
@@ -112,8 +115,10 @@ async function main() {
   await xp.connect();
   const path = decodeBytes(await xp.get('sim/aircraft/view/acf_relative_path'));
   const profile = profileFor(path);
-  if (profile?.kind !== 'jet') throw new Error(`Load X-Plane's own Boeing 737-800 or Airbus A330-300 first (found ${profile?.name ?? path}).`);
+  if (profile?.kind !== 'jet') throw new Error(`Load X-Plane's own Boeing 737-800 or Airbus A330-300, or the Zibo 737, first (found ${profile?.name ?? path}).`);
   if (args.check) { await check(xp, profile); xp.close(); return; }
+
+  if (args.selftest) { await selfTest(xp, profile, { say }); xp.close(); process.exit(0); }
 
   // ---- Brief
   const plan = await flightPlan();
@@ -144,7 +149,7 @@ async function main() {
   // ---- Hands on the aircraft
   const sys = new Systems(xp, profile, { say: m => say(`  ${m}`) });
   await sys.attach();
-  await xp.lookup([...Object.values(W), QNH]);
+  await xp.lookup([...Object.values(W), QNH, ...(profile.courses ?? []), ...[profile.tiller, profile.thrustLever, profile.reverseLever].filter(Boolean)]);
   await xp.subscribe([...Object.values(R), QNH]);
   for (let i = 0; i < 50 && !Object.values(R).every(n => xp.values.has(n)); i++) await sleep(100);
   const v = k => xp.values.get(R[k]);
@@ -154,28 +159,37 @@ async function main() {
 
   let queue = Promise.resolve();
   const press = cmd => { queue = queue.then(() => xp.command(cmd)).catch(e => say(e.message)); };
+  const pressAll = list => { for (const c of [list].flat()) press(c); };
   const dialled = new Map();
-  let holding = false, flows = Promise.resolve();   // checklists run one after the other
+  let neutralUntil = 0, sent = {}, holding = false, flows = Promise.resolve();   // checklists run one after the other
   const crew = {
     say,
-    press: mode => press(profile.autopilot[mode].command),
+    press: mode => {
+      const c = profile.autopilot[mode].command;
+      if (mode === 'servos' && profile.engageNeutralMs) { neutralUntil = Date.now() + profile.engageNeutralMs; crew.hands(sent); queue = queue.then(() => sleep(profile.engageNeutralMs / 2)); }
+      press(typeof c === 'function' ? c(n => sys.raw(n)) : c);
+    },
     dial: (k, value) => {
+      // the speed window may show Mach
+      if (k === 'speed' && profile.machFlag && sys.raw(profile.machFlag) > 0) value = Math.round(ktsToMach(value, v('alt')) * 100) / 100;
       const last = dialled.get(k), now = Date.now();
       if (last && (last.value === value || now - last.at < 400)) return;
       dialled.set(k, { value, at: now }); sys.setDial(k, value);
     },
     hands: h => {
       sent = h;
-      const w = { pitch: h.pitch, roll: h.roll, yaw: h.yaw ?? 0 };
+      const still = Date.now() < neutralUntil;
+      const w = { pitch: still ? 0 : h.pitch ?? 0, roll: still ? 0 : h.roll ?? 0, yaw: h.yaw ?? 0 };
+      if (h.tiller !== undefined && profile.tiller) xp.set([[profile.tiller, h.tiller]]);
       if (!holding) { holding = true; w.joy = 1; }
       if (h.brake !== undefined) { w.lbrake = h.brake; w.rbrake = h.brake; }
       set(w);
     },
     release: () => { holding = false; set({ pitch: 0, roll: 0, yaw: 0, joy: 0 }); },
-    throttle: t => set({ throttle: t }),
-    thrustManual: () => press('sim/autopilot/autothrottle_off'),
+    throttle: t => { set({ throttle: t }); if (profile.thrustLever) xp.set([[profile.thrustLever, t]]); },
+    thrustManual: () => pressAll(profile.autopilot.at.off),
     flaps: label => sys.setFlaps(label).ok,
-    gear: down => sys.setSwitch('gear', down ? 1 : 0),
+    gear: down => { sys.setSwitch('gear', down ? 1 : 0)?.catch(e => say(e.message)); },
     speedbrake: r => sys.setSwitch('speedbrake', r),
     checklist: name => { flows = flows.then(() => sys.runChecklist(name)).catch(e => say(e.message)); },
     baro: which => { const q = which === 'std' ? 29.92 : xp.values.get(QNH); set({ baro: q, baro2: q }); },
@@ -183,17 +197,17 @@ async function main() {
       const variation = wrap(v('mpsi') - v('psi'));
       const course = i.courseMag ?? (bearingDeg(arr, arr.far) + variation + 360) % 360;
       set({ hsi: 0, nav1: i.freq, nav2: i.freq });
-      xp.set([[W.crs, course, 0], [W.crs, course, 1]]);
+      xp.set(profile.courses ? profile.courses.map(n => [n, Math.round(course)]) : [[W.crs, course, 0], [W.crs, course, 1]]);
     },
-    disconnect: () => { press('sim/autopilot/servos_off_any'); press('sim/autopilot/autothrottle_off'); },
-    goAround: () => { press('sim/autopilot/take_off_go_around'); press('sim/autopilot/autothrottle_off'); },
-    reverse: r => set({ reverse: -r }),
-    stopped: () => { set({ reverse: 0 }); flows = flows.then(() => sys.parkingBrake(true)).then(ok => say(ok ? 'Parking brake set.' : 'Please set the parking brake.')).catch(e => say(e.message)); },
+    disconnect: () => { pressAll(profile.autopilot.servos.off); pressAll(profile.autopilot.at.off); },
+    goAround: () => { press(profile.toga ?? 'sim/autopilot/take_off_go_around'); pressAll(profile.autopilot.at.off); },
+    reverse: r => { set({ reverse: -r }); if (profile.reverseLever) xp.set([[profile.reverseLever, r]]); },
+    stopped: () => { crew.reverse(0); flows = flows.then(() => sys.parkingBrake(true)).then(ok => say(ok ? 'Parking brake set.' : 'Please set the parking brake.')).catch(e => say(e.message)); },
     parked: () => { crew.throttle(0); crew.stopped(); if (profile.checklists.parking) crew.checklist('parking'); },
   };
 
   // Black box: one row per step from 300 ft to the stand.
-  let box = null, sent = {};
+  let box = null;
   const record = (s, flight) => {
     if (!box) {
       const file = join(dirname(SETTINGS_PATH), `landing-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`);
@@ -238,7 +252,7 @@ async function main() {
 
   set({ hsi: 0 });
   // A switched-off autothrottle ignores the speed button.
-  if (sys.apStatus('at') < 0) { await xp.command(profile.autopilot.at.arm); say('Autothrottle armed.'); }
+  if (profile.autopilot.at.arm && sys.apStatus('at') < 0) { await xp.command(profile.autopilot.at.arm); say('Autothrottle armed.'); }
   if (airborne) flight.resumeAt(state(0));
   else {
     const off = distanceKm({ lat: v('lat'), lon: v('lon') }, dep);
@@ -275,7 +289,7 @@ async function main() {
     if (now - lastLog > 10000) {
       lastLog = now;
       const on = Object.entries(s.ap).filter(([, x]) => x > 0).map(([k, x]) => k.toUpperCase() + (x === 1 && k !== 'at' ? '*' : '')).join(' ');
-      say(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)} vs ${Math.round(s.vs)} thr ${s.throttle.toFixed(2)} | ${flight.phase === 'taxi' ? `gs ${s.gs.toFixed(0)}, ${Math.round(flight.pilot.path.at(-1).s - flight.pilot.path[flight.pilot.i].s)} m to ${flight.route.stand.name}` : `${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`}`);
+      say(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ${(profile.modeNumbers ?? []).map(n => [sys.raw(n)].flat()[0]).join(',')} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)} vs ${Math.round(s.vs)} thr ${s.throttle.toFixed(2)} | ${flight.phase === 'taxi' ? `gs ${s.gs.toFixed(0)}, ${Math.round(flight.pilot.path.at(-1).s - flight.pilot.path[flight.pilot.i].s)} m to ${flight.route.stand.name}` : `${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`}`);
     }
     if (flight.phase === 'done') { clearInterval(tick); setTimeout(() => flows.then(() => finish(0)), 6000); }
   }, 50);

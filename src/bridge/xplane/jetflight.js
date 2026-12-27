@@ -30,6 +30,13 @@ export function onLeg(a, b, p) {
   return { along: d * Math.cos(ang), right: d * Math.sin(ang), len, course };
 }
 
+// Calibrated airspeed (kt) → Mach number.
+export function ktsToMach(kts, altFt) {
+  let lo = 0, hi = 1.5;
+  for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; if (machToKts(m, altFt) < kts) lo = m; else hi = m; }
+  return lo;
+}
+
 // Mach number → calibrated airspeed (kt) in the standard atmosphere.
 export function machToKts(mach, altFt) {
   const h = altFt * 0.3048;
@@ -311,9 +318,10 @@ export class JetFlight {
       this.say(`Level ${this.cruiseFt.toLocaleString('en-US')} feet.`);
       return;
     }
+    if (this.p.autothrottleClimbs && !this.stuck('at')) this.want('at', s);
     // Level change: pitch holds the speed, so the thrust is ours to set.
     if (this.stuck('flc')) { if (this.want('vs', s)) { this.crew.dial('vs', clamp((s.ias - target) * 60 + 1800, 300, 2500)); this.want('at', s); } return; }
-    if (this.want('flc', s) && s.ap.at === 1) this.crew.thrustManual();
+    if (this.want('flc', s) && s.ap.at === 1 && !this.p.autothrottleClimbs) this.crew.thrustManual();
     if (s.ap.at !== 2) this.crew.throttle(0.92);
   }
 
@@ -559,7 +567,7 @@ export class JetFlight {
       this.crew.stopped(); this.phase = 'done'; return;
     }
     this.crew.throttle(c.throttle);
-    this.crew.hands({ pitch: 0, roll: 0, yaw: c.yaw, brake: c.brake });
+    this.crew.hands({ pitch: 0, roll: 0, yaw: c.yaw, tiller: c.yaw, brake: c.brake });
     if (!c.stopped) return;
     this.say(`Parked at ${r.stand.name}. Welcome to ${this.plan.to}.`);
     this.crew.parked();

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PROFILES } from '../src/bridge/xplane/aircraft.js';
 import { JetFlight, offsetNm, onLeg, machToKts, arrivalPoints, clamp, wrap } from '../src/bridge/xplane/jetflight.js';
-import { Fmc, lineKey, typeKeys } from '../src/bridge/xplane/fmc.js';
+import { Fmc, lineKey, typeKeys, overlay } from '../src/bridge/xplane/fmc.js';
 import { parseLocalizerRow, findIls } from '../src/bridge/xplane/navdat.js';
 import { parseTaxi } from '../src/bridge/xplane/aptdat.js';
 import { planTaxi } from '../src/bridge/xplane/taxi.js';
@@ -41,7 +41,7 @@ class FakeJet {
         if (lat.includes(k)) { for (const x of lat) this.ap[x] = 0; this.ap.loc = 0; this.ap[k] = on ? 0 : 2; }
         else if (ver.includes(k)) { for (const x of ver) this.ap[x] = 0; this.ap.gs = 0; this.ap[k] = on ? 0 : 2; if (k === 'vs') this.d.vs = this.vs(); if (k === 'alt') this.hold = this.d.altitude; }
         else if (k === 'apr') { this.ap.apr = on ? 0 : 1; if (!on) { this.ap.loc = 1; this.ap.gs = 1; } }
-        else if (k === 'at') this.ap.at = on ? 0 : 1;
+        else if (k === 'at') this.ap.at = on ? 0 : this.p.autothrottleClimbs ? 2 : 1;
         else if (k === 'servos') this.ap.servos = 1;
       },
       dial: (k, v) => { this.d[k] = v; },
@@ -98,7 +98,8 @@ class FakeJet {
       else if (a.flc) this.pc += clamp((s.ias - this.d.speed) * 0.08 + (s.ias - (this.li ?? s.ias)) / dt * 0.5, -1, 1) * dt;
       this.pc = clamp(this.pc, -8, 18); pitchT = this.pc; this.li = s.ias;
     } else this.pc = null;
-    if (a.at === 1) this.thr = clamp((this.ati ??= this.thr) + (this.d.speed - s.ias) * 0.05 , 0, 0.95), this.ati = clamp(this.ati + (this.d.speed - s.ias) * 0.004 * dt, 0, 0.95); else this.ati = null;
+    if (a.at === 2 && a.flc) this.thr = 0.92, this.ati = null;
+    else if (a.at) this.thr = clamp((this.ati ??= this.thr) + (this.d.speed - s.ias) * 0.05 , 0, 0.95), this.ati = clamp(this.ati + (this.d.speed - s.ias) * 0.004 * dt, 0, 0.95); else this.ati = null;
     // attitude: the stick commands a rate that builds up over a third of a second
     const lag = 1 - Math.exp(-dt / (this.lagS ?? 0.35)), eff = clamp(s.ias / 110, 0, 1.2);
     const qT = apOn ? clamp((pitchT - this.pitch) * 1.2, -3, 3) : (this.h.pitch ?? 0) * 9 * eff * (this.elevator ?? 1);
@@ -147,7 +148,7 @@ const runway = (id, lat, lon, course, nm = 1.6) => { const e = { id, lat, lon, d
 
 // Flies a whole trip and returns what happened.
 function fly({ id = 'b738', depCourse = 119, arrCourse = 160, legsNm = 200, routeBrg = 180, massKg, cruiseFt = 33000, ils = true, wind, broken, setup, each, maxMin = 90 } = {}) {
-  const p = profile(id); massKg ??= id === 'b738' ? 64000 : 190000;
+  const p = profile(id); massKg ??= id === 'a333' ? 190000 : 64000;
   const dep = runway('12', -5.76, -35.38, depCourse, 1.9);
   const far = offsetNm(dep, routeBrg, legsNm);
   const arr = runway('16', far.lat, far.lon, arrCourse, 1.6);
@@ -179,7 +180,7 @@ function goodLanding({ jet, flight, arr, text }) {
   assert.ok(jet.minAir > flight.vapp - 12, `min ${jet.minAir} kt, vapp ${flight.vapp}`);
 }
 
-for (const id of ['b738', 'a333']) {
+for (const id of ['b738', 'zibo738', 'a333']) {
   test(`${id}: takeoff, LNAV, cruise, ILS, autopilot off at 100 ft, landing`, () => {
     const r = fly({ id });
     goodLanding(r);
@@ -380,6 +381,19 @@ test('the flight computer loads the route from its list, or by name, and the cru
   const bad = await new Fmc(new FakeCdu([]), 'airbus', { gapMs: 0 }).loadRoute(plan);
   assert.equal(bad.ok, false);
   assert.ok(bad.screen);
+  // the Zibo's: other key names, and a screen in layers
+  const names = { init_ref: 'index', rte: 'fpln', clr: 'key_clear', next_page: 'next' };
+  const inner = new FakeCdu([]);
+  const zibo = {
+    command: async c => { const k = c.replace('laminar/B738/button/fmc1_', ''); await inner.command('sim/FMS/' + (names[k] ?? (/^\d[LR]$/.test(k) ? `ls_${k.toLowerCase()}` : k.length === 1 ? `key_${k}` : k))); },
+    get: async n => {
+      const L = inner.lines(), k = n.replace('laminar/B738/fmc1/Line', ''), m = k.match(/^0(\d)_(X|L)$/);
+      return Buffer.from(k === '_entry' ? L[13].slice(1, -1) : m ? (m[1] === '0' ? L[0] : L[m[1] * 2 - (m[2] === 'X' ? 1 : 0)]) : '').toString('base64');
+    },
+  };
+  const z = await new Fmc(zibo, 'zibo', { gapMs: 0 }).loadRoute(plan);
+  assert.equal(z.ok, true, JSON.stringify(z));
+  assert.equal(overlay(['AB  ', '  CD']).trim(), 'ABCD');
   assert.equal(lineKey(['', '', '', '', '               CO ROUTE>'], /CO ROUTE/), 'ls_2r');
   assert.deepEqual(typeKeys('A/1'), ['key_A', 'key_slash', 'key_1']);
 });

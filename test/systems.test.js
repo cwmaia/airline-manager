@@ -19,6 +19,7 @@ class FakeClient {
     return true;
   }
   async command(name) { this.commands.push(name); }
+  async get(name) { return this.values.get(name) ?? 1; }
 }
 
 const quiet = { pauseMs: 0, say: () => {} };
@@ -28,7 +29,9 @@ test('profiles are found from the aircraft path', () => {
   assert.equal(profileFor('Aircraft/Laminar Research/Cessna 172 SP/Cessna_172SP_G1000.acf').id, 'c172-g1000');
   assert.equal(profileFor('Aircraft/Laminar Research/Boeing 737-800/b738.acf').id, 'b738');
   assert.equal(profileFor('Aircraft/Laminar Research/Airbus A330-300/A330.acf').id, 'a333');
-  assert.equal(profileFor('Aircraft/Zibo/B737-800X/b738.acf'), null);
+  assert.equal(profileFor('Aircraft/B737-800X/b738.acf').id, 'zibo738');
+  assert.equal(profileFor('Aircraft/B737-800X/b738_4k.acf').id, 'zibo738');
+  assert.equal(profileFor('Aircraft/LevelUp/737-700.acf'), null);
   assert.equal(decodeBytes('QzE3MgAAAA=='), 'C172');
 });
 
@@ -115,4 +118,23 @@ test('the G1000 plan load presses the manual\'s keys and finds the plan in the c
   assert.equal(catalogIndex(dir, 'SBSGSBJP.fms').index, 2);
   assert.throws(() => catalogIndex(dir, 'XXXXYYYY.fms'));
   assert.deepEqual(loadKeys(2).map(k => k.split('_').slice(1).join('_')), ['fpl', 'fms_inner_up', 'cursor', 'fms_outer_up', 'fms_outer_up', 'ent']);
+});
+
+test('the Zibo reads its modes from the pilot display and turns on what is missing', async () => {
+  const p = PROFILES.find(x => x.id === 'zibo738'), ap = n => `laminar/B738/autopilot/${n}`;
+  const x = new FakeClient({ [ap('cmd_a_status')]: 1, [ap('pfd_hdg_mode')]: [1, 1], [ap('pfd_hdg_mode_arm')]: [1, 1], [ap('pfd_alt_mode')]: [4, 4], [ap('pfd_alt_mode_arm')]: [1, 1], [ap('app_status')]: 1, [ap('pfd_spd_mode')]: [3, 3] });
+  const s = new Systems(x, p, quiet);
+  assert.deepEqual(s.modes(), { servos: 2, fd: 0, hdg: 2, loc: 1, gs: 1, apr: 1, gpss: 0, vs: 0, alt: 2, flc: 0, at: 2 });
+  x.set([[ap('pfd_hdg_mode'), [2, 2]], [ap('pfd_hdg_mode_arm'), [0, 0]], [ap('pfd_alt_mode'), [5, 5]], [ap('pfd_alt_mode_arm'), [0, 0]], [ap('app_status'), 0]]);
+  assert.deepEqual([s.apStatus('loc'), s.apStatus('gs'), s.apStatus('apr'), s.apStatus('hdg')], [2, 2, 1, 0]);
+  s.setSwitch('speedbrake', -0.5);
+  assert.equal(x.values.get('laminar/B738/flt_ctrls/speedbrake_lever'), 0.0889);
+  assert.equal(s.switch('speedbrake'), -0.5);
+  const raw = n => x.values.get(n);
+  assert.match(p.autopilot.at.command(raw), /arm_toggle/);
+  x.set([[ap('autothrottle_arm_pos'), 1]]);
+  assert.match(p.autopilot.at.command(raw), /speed_press/);
+  x.set([['sim/cockpit2/engine/indicators/N1_percent', [3, 3]]]);
+  await s.runChecklist('parking');
+  assert.ok(x.commands.includes('laminar/B738/engine/mixture1_cutoff') && x.commands.at(-1) === 'laminar/B738/switch/battery_up');
 });

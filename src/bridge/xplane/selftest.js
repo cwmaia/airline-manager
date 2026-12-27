@@ -1,0 +1,82 @@
+// Parked test for an aircraft the copilot has not flown yet. It moves each
+// control a little, reads back whether the aircraft answered, and puts it back.
+// Several ways to move a lever are tried where add-ons are known to differ.
+import { Systems } from './systems.js';
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const C2 = 'sim/cockpit2/', M2 = 'sim/flightmodel2/', JOY = 'sim/operation/override/override_joystick';
+const first = v => (Array.isArray(v) ? v[0] : v);
+const show = v => (typeof v === 'number' ? Number(v.toFixed(3)) : v);
+
+export async function selfTest(xp, profile, { say = console.log } = {}) {
+  const get = async n => first(await xp.get(n).catch(() => undefined));
+  const write = async w => { await xp.lookup(w.map(x => x[0])); xp.set(w); };
+  const results = [];
+  // Holds a value for a while, repeating it as the flight loop does.
+  const hold = async (w, ms) => { for (let t = 0; t < ms; t += 50) { await write(w); await sleep(50); } };
+  const move = async (name, w, back, reading, ms = 1200) => {
+    try {
+      const before = await get(reading); await hold(w, ms); const after = await get(reading);
+      const ok = typeof after === 'number' && Math.abs(after - before) > 0.01;
+      results.push({ name, ok }); say(`${ok ? 'OK  ' : 'NO  '} ${name}: ${reading.split('/').at(-1)} ${show(before)} to ${show(after)}`);
+      return ok;
+    } catch (e) { results.push({ name, ok: false }); say(`NO   ${name}: ${e.message}`); return false; } finally { await write(back).catch(() => {}); await sleep(400); }
+  };
+
+  if (!await get('sim/flightmodel/failures/onground_any') || await get('sim/flightmodel/position/groundspeed') > 0.5) throw new Error('The self test needs the aircraft parked on the ground.');
+  const sys = new Systems(xp, profile, { say: () => {} });
+  await sys.attach(); await sleep(500);
+  say(`${profile.name} self test.`);
+  if (!await sys.parkingBrake(true)) { say('NO   parking brake: it does not read set. Stopping here, because the next tests use thrust.'); return results; }
+  say('OK   parking brake set');
+
+  await write([[JOY, 1]]);
+  const Y = 'sim/joystick/yoke_';
+  await move('yoke pitch', [[`${Y}pitch_ratio`, 0.5]], [[`${Y}pitch_ratio`, 0]], `${C2}controls/total_pitch_ratio`);
+  await move('yoke roll', [[`${Y}roll_ratio`, 0.5]], [[`${Y}roll_ratio`, 0]], `${C2}controls/total_roll_ratio`);
+  const wheel = `${M2}gear/tire_steer_command_deg`;
+  await move('nosewheel by pedals', [[`${Y}heading_ratio`, 0.4]], [[`${Y}heading_ratio`, 0]], wheel);
+  if (profile.tiller) await move('nosewheel by tiller', [[profile.tiller, 0.4]], [[profile.tiller, 0]], wheel);
+  await write([[JOY, 0]]);
+
+  await move('brake pedal', [[`${C2}controls/left_brake_ratio`, 0.5]], [[`${C2}controls/left_brake_ratio`, 0]], `${C2}controls/left_brake_ratio`, 600);
+  const flap0 = await get(sys.flapHandle);
+  await move('flap lever', [[sys.flapHandle, profile.flaps[Object.keys(profile.flaps)[1]]]], [[sys.flapHandle, flap0]], `${C2}controls/flap_handle_deploy_ratio`, 5000);
+  const sb = profile.switches.speedbrake;
+  sys.setSwitch('speedbrake', -0.5); await sleep(700);
+  say(`${sys.switch('speedbrake') === -0.5 ? 'OK  ' : 'NO  '} speedbrake armed: lever ${show(sys.raw(sb.dataref))}`);
+  sys.setSwitch('speedbrake', 0); await sleep(700);
+
+  const n1 = await get(`${C2}engine/indicators/N1_percent`), N1 = `${C2}engine/indicators/N1_percent`;
+  if (n1 > 15) {
+    const T = `${C2}engine/actuators/throttle_ratio_all`, REV = `${C2}engine/actuators/throttle_jet_rev_ratio_all`;
+    await move('thrust, X-Plane lever', [[T, 0.2]], [[T, 0]], N1, 4000);
+    await sleep(3000);
+    if (profile.thrustLever) { await move('thrust, its own lever', [[profile.thrustLever, 0.2]], [[profile.thrustLever, 0]], N1, 4000); await sleep(3000); }
+    const open = `${M2}engines/thrust_reverser_deploy_ratio`;
+    await move('reversers, X-Plane lever', [[REV, -0.2]], [[REV, 0]], open, 3000);
+    await sleep(2000);
+    if (profile.reverseLever) await move('reversers, its own lever', [[profile.reverseLever, 0.2]], [[profile.reverseLever, 0]], open, 3000);
+  } else say(`--   thrust and reversers skipped: engines are not running (N1 ${show(n1)})`);
+
+  for (const [k, value] of [['heading', 123], ['altitude', 7000], ['speed', 170], ['vs', -700]]) {
+    const was = sys.raw(sys.dials[k]);
+    if (k === 'vs') { say('--   V/S dial skipped: it only works with V/S engaged'); continue; }
+    sys.setDial(k, value); await sleep(700);
+    const now = sys.raw(sys.dials[k]);
+    say(`${Math.abs(now - value) < 1 ? 'OK  ' : 'NO  '} ${k} dial: ${show(was)} to ${show(now)}`);
+    if (was !== undefined) sys.setDial(k, was);
+  }
+  const modes = () => JSON.stringify(Object.fromEntries(Object.keys(profile.autopilot).map(k => [k, sys.apStatus(k)])));
+  say(`     modes now ${modes()}`);
+  const fdWas = sys.apStatus('fd') > 0;
+  await sys.engage('fd'); await sleep(700);
+  say(`${sys.apStatus('fd') > 0 ? 'OK  ' : 'NO  '} flight director`);
+  await xp.command(profile.autopilot.hdg.command); await sleep(700);
+  say(`${sys.apStatus('hdg') > 0 ? 'OK  ' : 'NO  '} heading mode button. Modes ${modes()}. Numbers ${(profile.modeNumbers ?? []).map(n => [sys.raw(n)].flat()[0]).join(', ')}`);
+  if (sys.apStatus('hdg') > 0) await xp.command(profile.autopilot.hdg.command);
+  if (!fdWas && sys.apStatus('fd') > 0) await xp.command(profile.autopilot.fd.command);
+  await sleep(300);
+  say(`Self test done: ${results.filter(r => r.ok).length} of ${results.length} controls answered. Parking brake is set.`);
+  return results;
+}

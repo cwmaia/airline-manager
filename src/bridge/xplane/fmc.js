@@ -3,7 +3,7 @@
 // screen afterwards. Steps follow X-Plane's FMS and A330 manuals.
 const CMD = k => `sim/FMS/${k}`;
 const LINE = i => `sim/cockpit2/radios/indicators/fms_cdu1_text_line${i}`;
-const LINES = 16;
+const LINES = 16, WIDTH = 24;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 export const decodeLine = v => (typeof v === 'string' ? Buffer.from(v, 'base64').toString('utf8').replace(/\0.*$/s, '') : '');
@@ -30,19 +30,34 @@ export function typeKeys(text) {
 
 const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// The Zibo has its own flight computer with its own keys and a screen drawn in
+// layers (large, small, inverse...), which are laid over each other here.
+const ZIBO_KEYS = { key_clear: 'clr', key_delete: 'del', key_slash: 'slash', key_minus: 'minus', key_period: 'period', key_space: 'SP', index: 'init_ref', fpln: 'rte', next: 'next_page', prev: 'prev_page' };
+export const ziboKey = k => `laminar/B738/button/fmc1_${ZIBO_KEYS[k] ?? (/^key_/.test(k) ? k.slice(4) : /^ls_/.test(k) ? k.slice(3).toUpperCase() : k)}`;
+export const overlay = layers => Array.from({ length: WIDTH }, (_, i) => layers.map(l => l[i]).find(c => c && c !== ' ') ?? ' ').join('');
+const ZIBO_LINE = n => `laminar/B738/fmc1/Line${n}`;
+
 export class Fmc {
   constructor(client, style, { gapMs = 250 } = {}) {
     this.x = client; this.style = style; this.gapMs = gapMs;
   }
 
+  async layers(names) { return overlay(await Promise.all(names.map(async n => decodeLine(await this.x.get(ZIBO_LINE(n)).catch(() => ''))))); }
+
   async screen() {
     const out = [];
+    if (this.style === 'zibo') {
+      out.push(await this.layers(['00_L', '00_S', '00_C', '00_G', '00_I', '00_M']));
+      for (let i = 1; i <= 6; i++) out.push(await this.layers([`0${i}_X`, `0${i}_LX`, `0${i}_GX`]), await this.layers(['L', 'S', 'I', 'M', 'G'].map(s => `0${i}_${s}`)));
+      out.push(`[${(await this.layers(['_entry', '_entry_I'])).trimEnd()}]`);
+      return out;
+    }
     for (let i = 0; i < LINES; i++) out.push(decodeLine(await this.x.get(LINE(i)).catch(() => '')));
     return out;
   }
 
   async press(...keys) {
-    for (const k of keys) { await this.x.command(CMD(k)); await sleep(this.gapMs); }
+    for (const k of keys) { await this.x.command(this.style === 'zibo' ? ziboKey(k) : CMD(k)); await sleep(this.gapMs); }
   }
 
   // Messages such as NAV DATA OUT OF DATE sit on the entry line and block
@@ -84,6 +99,12 @@ export class Fmc {
         steps.push(`typed ${name} into CO ROUTE`);
       }
       await this.press('exec');
+    } else if (this.style === 'zibo') {
+      await this.press('fpln');
+      await this.type(name);
+      if (!await this.select(/CO ROUTE/)) return fail('no CO ROUTE field on the RTE page');
+      steps.push(`typed ${name} into CO ROUTE`);
+      if (await this.select(/ACTIVATE/)) await this.press('exec');
     } else {
       await this.press('key_clear', 'index');
       await this.type(name);
@@ -111,7 +132,7 @@ export class Fmc {
     } else {
       await this.press('index');
       await this.type(fl);
-      if (!await this.select(/CRZ FL/)) { await this.press('key_clear'); return false; }
+      if (!await this.select(this.style === 'zibo' ? /CRZ ALT/ : /CRZ FL/)) { await this.press('key_clear'); return false; }
     }
     return (await this.screen()).join('\n').includes(fl);
   }

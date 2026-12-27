@@ -3,6 +3,8 @@
 // checklists. The systems layer (systems.js) turns these into dataref writes
 // and command presses, so the copilot flips the same switches a pilot would.
 
+import { ZIBO } from './zibo.js';
+
 const DR = {
   battery: { dataref: 'sim/cockpit2/electrical/battery_on', index: 0 },
   alternator: { dataref: 'sim/cockpit2/electrical/generator_on', index: 0 },
@@ -228,6 +230,30 @@ const without = (obj, ...keys) => Object.fromEntries(Object.entries(obj).filter(
 const evenDetents = labels => Object.fromEntries(labels.map((l, i) => [l, i / (labels.length - 1)]));
 const byWeight = (refKg, kts) => massKg => Math.round(kts * Math.sqrt(massKg / refKg));
 
+// Flying numbers shared by both 737s: X-Plane's own and the Zibo.
+const B737_FLYING = {
+  flaps: evenDetents(['0', '1', '2', '5', '10', '15', '25', '30', '40']),
+  speeds: {
+    vr: byWeight(70000, 141), v2: byWeight(70000, 147), vref: byWeight(65000, 143),
+    climb: 290, climbMach: 0.77, cruiseMach: 0.78, descent: 280,
+    vfe: { 1: 250, 2: 250, 5: 250, 10: 210, 15: 200, 25: 190, 30: 175, 40: 162 },
+  },
+  takeoff: { flaps: '5', throttle: 1, pitch: 15, liftoffPitch: 9 },
+  // flaps come in as speed passes V2 plus these knots
+  retract: [{ flaps: '1', overV2: 25 }, { flaps: '0', overV2: 48 }],
+  // nm to touchdown at which each step of the approach begins
+  approach: [
+    { nm: 24, speed: 210, flaps: '1' },
+    { nm: 18, speed: 180, flaps: '5' },
+    { nm: 9.5, speed: 160, flaps: '15', gear: true },
+    { nm: 7.5, speed: 'vapp', flaps: '30' },
+  ],
+  goAroundFlaps: '15',
+  landing: { flareRate: 0.22, retardFt: 28, maxPitch: 7 },
+  // ICAO size letter, wheelbase, nosewheel angle at full pedal, corner radius
+  taxi: { size: 'C', wheelbaseM: 15.4, steerDeg: 78, radiusM: 30, maxThrottle: 0.3 },
+};
+
 export const PROFILES = [
   {
     ...C172_BASE,
@@ -251,6 +277,7 @@ export const PROFILES = [
   },
   {
     ...JET_BASE,
+    ...B737_FLYING,
     id: 'b738',
     type: 'B738',
     name: 'Boeing 737-800',
@@ -261,28 +288,9 @@ export const PROFILES = [
     switches: { ...JET_BASE.switches, ...Object.fromEntries(['Left', 'Centre', 'Right'].map((n, index) => [`fuelPump${n}`, { dataref: 'sim/cockpit2/fuel/fuel_tank_pump_on', index }])) },
     // the lever is a valve that traps pedal pressure; the takeoff warning watches it
     parkBrake: { valve: 'sim/cockpit2/controls/park_brake_valve' },
-    flaps: evenDetents(['0', '1', '2', '5', '10', '15', '25', '30', '40']),
-    speeds: {
-      vr: byWeight(70000, 141), v2: byWeight(70000, 147), vref: byWeight(65000, 143),
-      climb: 290, climbMach: 0.77, cruiseMach: 0.78, descent: 280,
-      vfe: { 1: 250, 2: 250, 5: 250, 10: 210, 15: 200, 25: 190, 30: 175, 40: 162 },
-    },
-    takeoff: { flaps: '5', throttle: 1, pitch: 15, liftoffPitch: 9 },
-    // flaps come in as speed passes V2 plus these knots
-    retract: [{ flaps: '1', overV2: 25 }, { flaps: '0', overV2: 48 }],
-    // nm to touchdown at which each step of the approach begins
-    approach: [
-      { nm: 24, speed: 210, flaps: '1' },
-      { nm: 18, speed: 180, flaps: '5' },
-      { nm: 9.5, speed: 160, flaps: '15', gear: true },
-      { nm: 7.5, speed: 'vapp', flaps: '30' },
-    ],
-    goAroundFlaps: '15',
-    landing: { flareRate: 0.22, retardFt: 28, maxPitch: 7 },
-    // ICAO size letter, wheelbase, nosewheel angle at full pedal, corner radius
-    taxi: { size: 'C', wheelbaseM: 15.4, steerDeg: 78, radiusM: 30, maxThrottle: 0.3 },
     checklists: B738_CHECKLISTS,
   },
+  { ...JET_BASE, ...B737_FLYING, ...ZIBO },
   {
     ...JET_BASE,
     id: 'a333',

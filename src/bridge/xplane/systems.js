@@ -13,6 +13,8 @@ export class Systems {
   constructor(client, profile, opts = {}) {
     this.x = client;
     this.p = profile;
+    this.dials = profile.dials ?? AUTOPILOT_DIALS;
+    this.modeMemory = {};
     this.flapHandle = profile.flapHandle ?? FLAP_HANDLE;
     this.pauseMs = opts.pauseMs ?? 400;
     this.say = opts.say ?? (line => console.log(`  copilot: ${line}`));
@@ -21,7 +23,8 @@ export class Systems {
   datarefs() {
     const sw = Object.values(this.p.switches).map(s => s.dataref);
     const ap = Object.values(this.p.autopilot).map(a => a.status);
-    return [...new Set([...sw, ...ap, ...Object.values(AUTOPILOT_DIALS), ...(this.p.parkBrake?.valve ? [this.p.parkBrake.valve, ...PEDALS] : []), this.flapHandle, IAS])];
+    return [...new Set([...sw, ...ap, ...Object.values(this.dials), ...(this.p.modeDatarefs ?? []), ...(this.p.modeNumbers ?? []), ...(this.p.machFlag ? [this.p.machFlag] : []),
+      ...(this.p.parkBrake?.read ? [this.p.parkBrake.read] : []), ...(this.p.parkBrake?.valve ? [this.p.parkBrake.valve, ...PEDALS] : []), this.flapHandle, IAS])];
   }
 
   async attach() {
@@ -39,19 +42,27 @@ export class Systems {
   switch(item) {
     const s = this.p.switches[item];
     if (!s) throw new Error(`${this.p.name} has no ${item} switch`);
-    return this.raw(s.dataref, s.index);
+    const v = this.raw(s.dataref, s.index);
+    return s.from && v !== undefined ? s.from(v) : v;
   }
 
+  // A switch with `press` moves by command; others take a value.
   setSwitch(item, value) {
     const s = this.p.switches[item];
     if (!s) throw new Error(`${this.p.name} has no ${item} switch`);
-    this.x.set([[s.dataref, value, s.index]]);
+    if (s.press) return this.x.command(s.press[value]);
+    this.x.set([[s.dataref, s.to ? s.to(value) : value, s.index]]);
   }
 
   // Moves the parking brake the way this aircraft's own lever does. Returns
   // whether the lever reads as asked.
   async parkingBrake(on) {
     const b = this.p.parkBrake, wait = () => new Promise(r => setTimeout(r, this.pauseMs));
+    if (b?.toggle) {
+      const is = () => (this.raw(b.read) > 0.5) === on;
+      if (!is()) { await this.x.command(b.toggle); await wait(); await wait(); }
+      return is();
+    }
     if (b?.valve) {
       // pedals down, close the valve, pedals up: the pressure stays trapped
       if (on) { this.x.set(PEDALS.map(n => [n, 1])); await wait(); }
@@ -90,8 +101,11 @@ export class Systems {
     return { ok: true };
   }
 
+  modes() { return this.p.readModes(n => this.raw(n), this.modeMemory); }
+
   apStatus(mode) {
     const a = this.p.autopilot[mode];
+    if (a && this.p.readModes) return this.modes()[mode];
     return a ? (this.raw(a.status) ?? 0) : undefined;
   }
 
@@ -107,11 +121,11 @@ export class Systems {
 
   async disconnect() {
     const a = this.p.autopilot.servos;
-    if (a?.off && this.apStatus('servos') > 0) await this.x.command(a.off);
+    if (a?.off && this.apStatus('servos') > 0) for (const c of [a.off].flat()) await this.x.command(c);
   }
 
   setDial(dial, value) {
-    const name = AUTOPILOT_DIALS[dial];
+    const name = this.dials[dial];
     if (!name) throw new Error(`no autopilot dial ${dial}`);
     this.x.set([[name, value]]);
   }
@@ -123,7 +137,7 @@ export class Systems {
     const ap = {};
     for (const k of Object.keys(this.p.autopilot)) ap[k] = this.apStatus(k);
     const dials = {};
-    for (const [k, n] of Object.entries(AUTOPILOT_DIALS)) dials[k] = this.raw(n);
+    for (const [k, n] of Object.entries(this.dials)) dials[k] = this.raw(n);
     return { aircraft: this.p.name, flaps: this.flapsLabel(), ias: this.raw(IAS), switches: sw, autopilot: ap, dials };
   }
 
@@ -154,9 +168,13 @@ export class Systems {
           if (item.read) await new Promise(r => setTimeout(r, this.pauseMs));
         }
         if (changed && item.read && !await this.reads(item.read)) { this.say(`${item.say}: the switch did not move, please check it`); done.push({ say: item.say, result: 'unable' }); continue; }
+      } else if (item.write) {
+        await this.x.lookup(item.write.map(w => w[0]));
+        this.x.set(item.write);
+        changed = true;
       } else if (item.set) {
         for (const [k, v] of [item.set, ...(item.also ?? [])]) {
-          if (this.switch(k) !== v) { this.setSwitch(k, v); changed = true; }
+          if (this.switch(k) !== v) { await this.setSwitch(k, v); changed = true; }
         }
       } else if (item.flaps !== undefined) {
         if (this.flapsLabel() !== item.flaps) {
