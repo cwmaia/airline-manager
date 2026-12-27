@@ -114,7 +114,12 @@ async function practiceStart(xp) {
     if (i % 15 === 14) say(`Still loading: ${fresh ? 'new flight' : 'old flight'}, ${agl === null ? 'no answer' : `${Math.round(agl / FT)} ft above the ground`}${paused ? ', paused' : ''}.`);
     if (!fresh || clock === null || lat === null || agl < 200 || distanceKm({ lat, lon }, runway) > (nm + 3) * 1.852) continue;
     // Hold still while the hands get ready; the flight continues at takeover.
-    if (!paused) await xp.command('sim/operation/pause_toggle');
+    // Engines and instruments read zero until some flight time has passed.
+    if (paused) await xp.command('sim/operation/pause_toggle');
+    let turning = false;
+    for (let j = 0; j < 30 && !turning; j++) { await sleep(500); turning = Math.min(...(await xp.get(R.n1).catch(() => [0])).slice(0, 2)) > 15 && await xp.get(R.ias).catch(() => 0) > 60; }
+    await xp.command('sim/operation/pause_toggle');
+    if (!turning) throw new Error('The engines did not come up within 15 seconds of the practice start. X-Plane is paused.');
     say('In position and paused while I get ready.');
     await loadFuelAndPayload(xp, { ...plan, fuelKg: { ramp: plan.fuelKg.landing } }, { airborne: true });
     return;
