@@ -203,9 +203,9 @@ export class Systems {
         // one press at a time, and no more than it takes
         for (const c of item.press) {
           if (item.read && await this.reads(item.read)) break;
-          await this.x.command(c);
+          await this.x.command(c, this.p.holdS ?? 0);
           changed = true;
-          if (item.read) await new Promise(r => setTimeout(r, this.pauseMs));
+          if (item.read || this.p.holdS) await new Promise(r => setTimeout(r, this.pauseMs));
         }
         if (changed && item.read && !await this.reads(item.read)) { this.say(`${item.say}: the switch did not move, please check it`); done.push({ say: item.say, result: 'unable' }); continue; }
       } else if (item.write) {

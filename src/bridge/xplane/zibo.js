@@ -47,6 +47,7 @@ export const ZIBO = {
   // its autothrottle also sets climb thrust, and CMD refuses while the yoke is moved
   autothrottleClimbs: true,
   engageNeutralMs: 700,
+  holdS: 0.2,   // its plugin misses shorter presses of some switches
   autopilot: {
     servos: { command: AP('cmd_a_press'), off: AP('capt_disco_press'), status: LAMPS.cmd },
     fd: { command: AP('flight_director_toggle'), status: LAMPS.fd },
@@ -130,7 +131,14 @@ export const ZIBO = {
       { say: 'Hydraulic pumps off', write: set(Object.fromEntries(['hydro_pumps1', 'hydro_pumps2', 'electric_hydro_pumps1', 'electric_hydro_pumps2'].map(k => [`toggle_switch/${k}_pos`, 0]))) },
       { say: 'Packs and bleeds off', write: set({ 'air/l_pack_pos': 0, 'air/r_pack_pos': 0, 'toggle_switch/bleed_air_1_pos': 0, 'toggle_switch/bleed_air_2_pos': 0 }) },
       { say: 'Position lights off', press: [Z('toggle_switch/position_light_off')] },
+      // left running on the battery, the navigation units sound a horn
+      { say: 'Left IRS off', press: twice(Z('toggle_switch/irs_L_left')), read: [Z('toggle_switch/irs_left'), 0] },
+      { say: 'Right IRS off', press: twice(Z('toggle_switch/irs_R_left')), read: [Z('toggle_switch/irs_right'), 0] },
+      { say: 'Emergency exit lights off', press: [Z('push_button/emer_exit_full_off')], read: [Z('toggle_switch/emer_exit_lights'), 0] },
+      // closing these guards again would put the switches back on
+      { say: 'Standby power guard open', press: [Z('button_switch_cover03')], read: [Z('button_switch/cover_position'), 1, 3] },
       { say: 'Standby power off', press: [Z('switch/standby_bat_off')], read: [Z('electric/standby_bat_pos'), 0] },
+      { say: 'Battery guard open', press: [Z('button_switch_cover02')], read: [Z('button_switch/cover_position'), 1, 2] },
       { say: 'Battery off', press: [Z('switch/battery_up')], read: [Z('electric/battery_pos'), 0] },
     ],
   },
