@@ -257,17 +257,17 @@ ${stand(2460, 'Gate 3', 'B')}`.split('\n'));
 
 for (const [name, opts, change] of [
   ['parks at the handiest gate that fits', {}, {}], ['a named gate', { stand: 'Gate 1' }, {}],
-  ['with weak nosewheel steering', {}, { tiller: 0.6 }], ['with sharp nosewheel steering', {}, { tiller: 1.3 }], ['with fierce brakes', {}, { bite: 5 }], ['with weak brakes', {}, { bite: 0.8 }], ['with a nosewheel that keeps its full reach at speed', { id: 'zibo738' }, { fullReach: true }], ['an A330', { id: 'a333' }, {}],
+  ['with weak nosewheel steering', {}, { tiller: 0.6 }], ['with sharp nosewheel steering', {}, { tiller: 1.3 }], ['at 15 kt at most', { taxiKt: 15 }, {}], ['with fierce brakes', {}, { bite: 5 }], ['with weak brakes', {}, { bite: 0.8 }], ['with a nosewheel that keeps its full reach at speed', { id: 'zibo738' }, { fullReach: true }], ['an A330', { id: 'a333' }, {}],
 ]) test(`taxi in: ${name}`, () => {
-  let maxOff = 0, maxTurnKt = 0, hardest = 0, hardestTaxi = 0, joinedAt, last = [];
+  let fastTaxi = 0, maxOff = 0, maxTurnKt = 0, hardest = 0, hardestTaxi = 0, joinedAt, last = [];
   const { id, stand } = opts;
-  const r = fly({ id, legsNm: 85, cruiseFt: 12000, setup: (jet, f) => { f.airport = airport(f.arr); f.standName = stand ?? null; Object.assign(jet, change); },
+  const r = fly({ id, legsNm: 85, cruiseFt: 12000, setup: (jet, f) => { f.airport = airport(f.arr); f.standName = stand ?? null; f.taxiKt = opts.taxiKt; Object.assign(jet, change); },
     each: (jet, f) => {
       // slowdown over half a second, m/s²
       last.push(jet.v); if (last.length > 10) last.shift();
       const slow = (last[0] - jet.v) / (last.length * 0.05);
       if (f.phase === 'rollout' && jet.state().gs < 110) hardest = Math.max(hardest, slow);
-      if (f.phase === 'taxi') { if (f.pilot.last) joinedAt ??= jet.state().gs - f.pilot.last.limit; hardestTaxi = Math.max(hardestTaxi, slow); maxOff = Math.max(maxOff, Math.abs(f.pilot.last?.off ?? 0)); if (Math.abs(jet.r) > 4) maxTurnKt = Math.max(maxTurnKt, jet.state().gs); } } });
+      if (f.phase === 'taxi') { if (f.pilot.last?.left < f.pilot.path.at(-1).s - 150) fastTaxi = Math.max(fastTaxi, jet.state().gs); if (f.pilot.last) joinedAt ??= jet.state().gs - f.pilot.last.limit; hardestTaxi = Math.max(hardestTaxi, slow); maxOff = Math.max(maxOff, Math.abs(f.pilot.last?.off ?? 0)); if (Math.abs(jet.r) > 4) maxTurnKt = Math.max(maxTurnKt, jet.state().gs); } } });
   assert.equal(r.flight.phase, 'done', r.text);
   assert.ok(r.jet.isParked, r.text);
   const s = r.flight.route.stand;
@@ -283,6 +283,7 @@ for (const [name, opts, change] of [
   assert.ok(Math.abs(wrap(r.jet.hdg - s.heading)) < 6, `heading ${r.jet.hdg}, stand ${s.heading}`);
   assert.ok(joinedAt < 6, `started to taxi ${joinedAt} kt too fast`);
   assert.ok(maxOff < 6, `${maxOff} m off the line`);
+  if (opts.taxiKt) assert.ok(fastTaxi < opts.taxiKt + 2, `taxied at ${fastTaxi} kt`);
   assert.ok(maxTurnKt < 16, `turned at ${maxTurnKt} kt`);
 });
 

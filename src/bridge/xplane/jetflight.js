@@ -81,8 +81,8 @@ export class JetFlight {
   // ils: from findIls or null, airport: taxi network and stands of the arrival
   // airport (findTaxi) or null, stand: a stand by name or null, noseM: how far the
   // nosewheel is ahead of the point X-Plane reports as our position, crew: the hands (see scripts/xplane-jet.mjs)
-  constructor({ profile, plan, dep, arr, arrElevFt, ils, crew, massKg, landingMassKg, airport = null, stand = null, noseM = profile.taxi.noseM }) {
-    Object.assign(this, { p: profile, plan, dep, arr, ils, crew, elev: arrElevFt, airport, standName: stand, noseM });
+  constructor({ profile, plan, dep, arr, arrElevFt, ils, crew, massKg, landingMassKg, airport = null, stand = null, taxiKt, noseM = profile.taxi.noseM }) {
+    Object.assign(this, { p: profile, plan, dep, arr, ils, crew, elev: arrElevFt, airport, standName: stand, taxiKt, noseM });
     this.cruiseFt = plan.cruiseFt;
     this.depCourse = bearingDeg(dep, dep.far);
     this.arrCourse = bearingDeg(arr, arr.far);
@@ -619,7 +619,7 @@ export class JetFlight {
     const r = planTaxi(this.airport, { runway: this.arr, position: s, speedKt: s.gs, size: this.p.taxi.size, standName: this.standName, traffic: s.traffic, decel: 1.6 });
     if (r.reason) { this.say(`I will stop on the runway: ${r.reason}.`); return; }
     const along = r.onRunway(r.frame.xy(s)).along;
-    const path = buildPath(r.points, { radius: this.p.taxi.radiusM, stopShort: this.noseM, runwayM: Math.max(0, r.exitAlong - along) });
+    const path = buildPath(r.points, { radius: this.p.taxi.radiusM, stopShort: this.noseM, straightKt: this.taxiKt, runwayKt: this.taxiKt, runwayM: Math.max(0, r.exitAlong - along) });
     // the speed the turn off the runway allows
     const exitV = Math.min(...path.filter(q => Math.abs(q.s - (r.exitAlong - along)) < 25).map(q => q.v));
     // where the line starts to bend: by then we must be down to that speed

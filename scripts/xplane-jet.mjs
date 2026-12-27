@@ -319,7 +319,7 @@ async function main() {
   const airport = args['no-taxi'] ? null : await findTaxi(folder, plan.to);
   const massKg = v('mass');
   const burn = plan.fuelKg.takeoff && plan.fuelKg.landing ? plan.fuelKg.takeoff - plan.fuelKg.landing : 0;
-  const flight = taxiOnly ? await taxi() : new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, airport, stand: args.stand, noseM, landingMassKg: airborne ? massKg : massKg - burn });
+  const flight = taxiOnly ? await taxi() : new JetFlight({ profile, plan, dep, arr, arrElevFt: plan.waypoints.at(-1).elev, ils, crew, massKg, airport, stand: args.stand, taxiKt: Number(args['taxi-kt']) || undefined, noseM, landingMassKg: airborne ? massKg : massKg - burn });
 
   if (taxiOnly) {
     if (airborne || v('gs') > 0.3) throw new Error('This taxi starts standing still on the ground.');

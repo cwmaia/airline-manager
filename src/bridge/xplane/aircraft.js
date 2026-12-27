@@ -256,7 +256,7 @@ const B737_FLYING = {
     { nm: 5.2, speed: 'vapp', flaps: '30' },
   ],
   goAroundFlaps: '15',
-  landing: { flareRate: 0.23, retardFt: 28, maxPitch: 7 },
+  landing: { flareRate: 0.23, retardFt: 36, maxPitch: 7 },
   // ICAO size letter, wheelbase, nosewheel ahead of the reference point, nosewheel angle at full pedal, corner radius
   taxi: { size: 'C', wheelbaseM: 15.4, noseM: 14.3, steerDeg: 78, radiusM: 30, maxThrottle: 0.3 },
 };
