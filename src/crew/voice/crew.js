@@ -270,7 +270,7 @@ export class Crew {
     try {
       await this.notebook.ask(this.options.project, text, describe(this.watch?.state(), this.#now()));
       this.say('Sent to Claude.');
-    } catch (e) { console.error(e.message); this.say('That did not get through to Claude.', { keep: true }); }
+    } catch (e) { this.#time({ error: `to the project: ${e.message}`.slice(0, 400) }); console.error(e.message); this.say('That did not get through to Claude.', { keep: true }); }
   }
 
   get silent() { return this.options.talkative === 'silent'; }
