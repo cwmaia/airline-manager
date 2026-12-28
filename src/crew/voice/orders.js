@@ -15,11 +15,11 @@ const where = o => [o.airport && (o.name ?? digits(o.airport)), o.runway && `run
 // make: checks the values. ask: read back and wait for a yes. now: never waits for anything.
 export const ORDERS = {
   lights: { make: o => ({ light: LIGHTS.includes(o.light) ? o.light : refuse(`I can switch these lights: ${LIGHTS.join(', ')}`), to: ['on', 'off', 'dim', 'bright'].includes(o.to) ? o.to : refuse('Say on, off, dim or bright') }) },
-  flaps: { make: o => { const to = String(o.to).toLowerCase().replace('up', '0'); return { to: FLAPS.includes(to) ? to : refuse(`The flaps go to ${FLAPS.join(', ')}`) }; } },
+  flaps: { make: (o, { flaps = FLAPS }) => { const to = String(o.to).toLowerCase().replace('up', '0'), all = flaps.map(String); return { to: all.includes(to) ? to : refuse(`The flaps go to ${all.join(', ')}`) }; } },
   gear: { make: o => ({ to: ['up', 'down'].includes(o.to) ? o.to : refuse('Say gear up or gear down') }) },
-  heading: { make: o => ({ to: number(o.to, 0, 360, 'The heading') || 360 }), read: o => `Heading ${digits(String(o.to).padStart(3, '0'))}` },
-  altitude: { make: o => ({ to: Math.round(number(o.to, 1000, 41000, 'The altitude') / 100) * 100 }), read: o => `${o.to} feet` },
-  speed: { make: o => ({ to: number(o.to, 110, 340, 'The speed') }), read: o => `${o.to} knots` },
+  heading: { make: o => ({ to: number(o.to, 0, 360, 'The heading') || 360, ...(['left', 'right'].includes(o.turn) ? { turn: o.turn } : {}) }), read: o => `${o.turn ? `${o.turn === 'left' ? 'Left' : 'Right'} heading` : 'Heading'} ${digits(String(o.to).padStart(3, '0'))}` },
+  altitude: { make: (o, { altitude = [1000, 41000] }) => ({ to: Math.round(number(o.to, ...altitude, 'The altitude') / 100) * 100 }), read: o => `${o.to} feet` },
+  speed: { make: (o, { speed = [110, 340] }) => ({ to: number(o.to, ...speed, 'The speed') }), read: o => `${o.to} knots` },
   resume: { make: () => ({}), read: () => 'Back to the planned route' },
   prepare: { make: o => some(o, TRIP) },
   takeoff: { make: o => some(o, TRIP), ask: o => `Take off now${trip(o)}?` },
@@ -32,9 +32,10 @@ export const ORDERS = {
 };
 
 // Turns loose input, from a phrase or from Claude, into a checked order.
-export function makeOrder(o) {
+// limits: { speed: [low, high], altitude: [low, high], flaps: [...] } for an aircraft other than the 737.
+export function makeOrder(o, limits = {}) {
   const def = Object.hasOwn(ORDERS, o?.do ?? '') ? ORDERS[o.do] : refuse('I have no such order');
-  return { do: o.do, ...def.make(o) };
+  return { do: o.do, ...def.make(o, limits) };
 }
 
 // ---- spoken numbers: "two seven zero", "three thousand five hundred", "flight level three five zero"
@@ -69,12 +70,12 @@ const PHRASES = [
   [/^go(?:ing)? around$/, () => ({ do: 'go_around' })],
   [/^(?:my controls?|i have (?:the )?controls?|i have control)$/, () => ({ do: 'my_controls' })],
   [/^(?:we are |you are |i'm |you're |we're )?clear(?:ed)? (?:for |to )?(?:take ?-?off)(?: runway [\w ]+)?$/, () => ({ do: 'takeoff' })],
-  [new RegExp(`^(?:(?:turn|fly|set|steer|come|go)\\s+)?(?:(?:left|right)\\s+)?${TO}(?:the )?heading ${TO}(\\d{1,3})(?: degrees)?$`), m => ({ do: 'heading', to: m[1] })],
-  [new RegExp(`^turn (?:left |right )${TO}(\\d{2,3})(?: degrees)?$`), m => ({ do: 'heading', to: m[1] })],
+  [new RegExp(`^(?:(?:turn|fly|set|steer|come|go)\\s+)?(?:(left|right)\\s+)?${TO}(?:the )?heading ${TO}(\\d{1,3})(?: degrees)?$`), m => ({ do: 'heading', to: m[2], turn: m[1] })],
+  [new RegExp(`^turn (left|right) ${TO}(\\d{2,3})(?: degrees)?$`), m => ({ do: 'heading', to: m[2], turn: m[1] })],
   [new RegExp(`^(?:climb|descend|go (?:up|down)|level off|maintain|set|fly)?\\s*(?:and maintain )?${TO}(?:the )?(?:altitude )?${TO}(\\d{4,5})(?: feet| ft)$`), m => ({ do: 'altitude', to: m[1] })],
   [new RegExp(`^(?:climb|descend|level off|(?:set )?(?:the )?altitude) (?:and maintain )?${TO}(\\d{4,5})(?: feet| ft)?$`), m => ({ do: 'altitude', to: m[1] })],
-  [new RegExp(`^(?:slow down|slow|reduce|accelerate|increase|speed up|set|fly)?\\s*(?:(?:the )?speed )?${TO}(\\d{3})(?: knots| kts?)$`), m => ({ do: 'speed', to: m[1] })],
-  [new RegExp(`^(?:set )?(?:the )?speed ${TO}(\\d{3})$`), m => ({ do: 'speed', to: m[1] })],
+  [new RegExp(`^(?:slow down|slow|reduce|accelerate|increase|speed up|set|fly)?\\s*(?:(?:the )?speed )?${TO}(\\d{2,3})(?: knots| kts?)$`), m => ({ do: 'speed', to: m[1] })],
+  [new RegExp(`^(?:set )?(?:the )?speed ${TO}(\\d{2,3})$`), m => ({ do: 'speed', to: m[1] })],
   [new RegExp(`^(?:(?:set|select|give me|extend|retract) )?(?:the )?flaps ${TO}(\\d{1,2}|up)$`), m => ({ do: 'flaps', to: m[1] })],
   [/^(?:(?:put|bring|set) )?(?:the )?(?:landing )?gear (up|down)$/, m => ({ do: 'gear', to: m[1] })],
   [/^(?:(?:turn|switch|put|set|bring) )?(?:(on|off|down|up) )?(?:the )?(cockpit|panel|landing|taxi|strobe|beacon) ?(?:lights?|strobes?)?(?: (on|off|down|up|dim|bright))?$/, m => light(m[2], m[1] ?? m[3])],
@@ -86,10 +87,24 @@ function light(which, to) {
   return { do: 'lights', light: inside ? 'cockpit' : which, to: { down: 'dim', up: 'bright' }[to] ?? to };
 }
 // Returns a checked order, null when Claude should read it, and throws when a value is out of bounds.
-export function hearOrder(text) {
+export function hearOrder(text, limits) {
   const t = clean(text);
-  for (const [re, make] of PHRASES) { const m = t.match(re), o = m && make(m); if (o) return makeOrder(o); }
+  for (const [re, make] of PHRASES) { const m = t.match(re), o = m && make(m); if (o) return makeOrder(o, limits); }
   return null;
+}
+
+// What a controller said, repeated by the captain, often holds several: "tower says
+// turn left heading 270, descend 2,000". Either every part is an order that can be
+// done at once, or Claude reads the whole. Returns a list, or null.
+const ATC = /^\W*(?:(?:the )?(?:atc|a t c|tower|approach|departure|ground|cent(?:er|re)|radar|control(?:ler)?)\s+(?:says?|said|wants?|told|tells|asks?|cleared|gave)(?: (?:us|me|you))?(?: to| that)?)\b[\s,:]*/i;
+const NEXT = /\s*(?:[.;]\s+|,(?!\d{3}\b)\s*(?:and |then )*|(?<!\b(?:climb|descend))\s(?:and|then)\s(?:then )?)(?=(?:turn|fly|climb|descend|maintain|reduce|slow|increase|speed|heading|flaps|gear|left|right)\b)/i;
+export function hearOrders(text, limits) {
+  const t = text.replace(ATC, ''), whole = hearOrder(t, limits);
+  if (whole) return [whole];
+  const parts = t.split(NEXT).filter(p => /\w/.test(p));
+  if (parts.length < 2 || parts.length > 4) return null;
+  const all = parts.map(p => hearOrder(p, limits));
+  return all.every(o => o && ORDERS[o.do].read && !question(o)) && new Set(all.map(o => o.do)).size === all.length ? all : null;
 }
 
 // "yes" and "no" only count as short answers, so that a longer sentence is really read.

@@ -10,6 +10,7 @@ import { request } from 'node:http';
 
 const home = mkdtempSync(join(tmpdir(), 'talk-'));
 process.env.COPILOT_PIPE = join(tmpdir(), 'no-such-pipe');
+process.env.MSFS_COPILOT_PIPE = join(tmpdir(), 'no-such-msfs-pipe');
 process.env.CREW_SETTINGS = join(home, 'settings.json');
 const { pushCheck, takeoffCheck, cabinCheck, stableCheck, summary } = await import('../src/crew/voice/checks.js');
 const { Callouts } = await import('../src/crew/voice/callouts.js');
@@ -20,12 +21,15 @@ const { describe } = await import('../src/crew/voice/describe.js');
 const { run, sessionId } = await import('../src/crew/voice/notebook.js');
 const { Memory } = await import('../src/crew/voice/memory.js');
 const { Crew, isStop } = await import('../src/crew/voice/crew.js');
-const { hearOrder, makeOrder, yesOrNo } = await import('../src/crew/voice/orders.js');
+const { hearOrder, hearOrders, makeOrder, yesOrNo } = await import('../src/crew/voice/orders.js');
 const { vocabulary } = await import('../src/crew/voice/vocabulary.js');
 const { Copilot } = await import('../src/crew/voice/copilot.js');
 const { Hands } = await import('../src/bridge/xplane/hands.js');
 const { serve } = await import('../src/bridge/xplane/desk.js');
 const { profileFor } = await import('../src/bridge/xplane/aircraft.js');
+const { openLine } = await import('../src/bridge/msfs/line.js');
+const { joinMsfs, readings } = await import('../src/bridge/msfs/cockpit.js');
+const { TalkKey } = await import('../src/crew/voice/key.js');
 const { createTalkServer } = await import('../src/crew/voice/server.js');
 const { fakeXPlane } = await import('./helpers/fake-xplane.js');
 
@@ -323,7 +327,7 @@ test('plain orders are understood without Claude, doubtful ones are not', () => 
   is('Landing lights on.', { do: 'lights', light: 'landing', to: 'on' });
   is('Flaps five.', { do: 'flaps', to: '5' }); is('Flaps up, please', { do: 'flaps', to: '0' });
   is('Gear up', { do: 'gear', to: 'up' });
-  is('Turn left heading two seven zero.', { do: 'heading', to: 270 }); is('Fly heading 090', { do: 'heading', to: 90 }); is('heading zero niner zero', { do: 'heading', to: 90 });
+  is('Turn left heading two seven zero.', { do: 'heading', to: 270, turn: 'left' }); is('Fly heading 090', { do: 'heading', to: 90 }); is('heading zero niner zero', { do: 'heading', to: 90 });
   is('Climb to five thousand five hundred feet', { do: 'altitude', to: 5500 }); is('Descend and maintain 3,000 feet.', { do: 'altitude', to: 3000 }); is('Climb to flight level three five zero', { do: 'altitude', to: 35000 });
   is('Reduce speed to two hundred ten knots', { do: 'speed', to: 210 }); is('Speed one eight zero', { do: 'speed', to: 180 }); is('slow to 160 knots', { do: 'speed', to: 160 });
   is('Clear for takeoff.', { do: 'takeoff' }); is('Go around!', { do: 'go_around' }); is('I have control', { do: 'my_controls' });
@@ -478,7 +482,7 @@ test('interrupting an answer keeps the conversation valid', async () => {
 });
 
 test('missing readings are described as unknown', () => {
-  assert.match(describe(null), /not connected/);
+  assert.match(describe(null), /No simulator is connected/);
   assert.match(describe({ known: true, aircraft: 'Zibo', doors: {}, windows: {} }), /unknown: forward cargo door/);
   assert.match(describe({ ...GOOD, doors: { ...shut, aft_Cargo: 1 } }), /OPEN: aft cargo door/);
 });
@@ -539,4 +543,68 @@ test('the crew watches a simulated Zibo, answers, and never writes to it', async
   assert.deepEqual(sim.writes, []);
   assert.ok(!seen.join('').includes(key));
   assert.equal(readFileSync(join(home, 'claude-key'), 'utf8'), key);
+});
+
+test('ATC instructions repeated by the captain become orders, all or none', () => {
+  const is = (text, list) => assert.deepEqual(hearOrders(text), list, text);
+  is('Tower says turn left heading two seven zero, descend and maintain 2,000 feet.', [{ do: 'heading', to: 270, turn: 'left' }, { do: 'altitude', to: 2000 }]);
+  is('ATC wants us to climb to three thousand and turn right heading zero niner zero', [{ do: 'altitude', to: 3000 }, { do: 'heading', to: 90, turn: 'right' }]);
+  is('approach says reduce speed to 160 knots', [{ do: 'speed', to: 160 }]);
+  is('Tower says go around!', [{ do: 'go_around' }]);
+  is('Climb to 2,500 feet', [{ do: 'altitude', to: 2500 }]);
+  for (const t of ['Tower says turn left heading 270, contact departure on 119.1', 'Tower says cleared to land runway one nine', 'turn left heading 270, then heading 180', 'Turn left heading 270, cleared for takeoff', 'The tower is on the left', 'What did approach say, descend 2000?']) is(t, null);
+  assert.throws(() => makeOrder({ do: 'speed', to: 90 })); assert.equal(makeOrder({ do: 'speed', to: 90 }, { speed: [60, 140] }).to, 90);
+  assert.throws(() => hearOrders('Climb to 20000 feet', { altitude: [1000, 14000] }), /between 1000 and 14000/);
+});
+
+test('the same crew flies in Flight Simulator, through the program that flies there', async t => {
+  const path = join(mkdtempSync(join(tmpdir(), 'msfs-')), 's'), got = [];
+  const NOW = { simTime: 10, lat: 64.13, lon: -21.94, altFt: 2000, aglFt: 1900, iasKt: 100, gsKt: 95, vsFpm: 0, headingMag: 300, onGround: false, paused: false, engines: [true], gear: [1, 1, 1], flaps: 0, fuelKg: 'lots', secret: 1 };
+  const line = await openLine({ path, hello: { aircraft: 'Cessna 172', can: ['heading', 'altitude', 'land'], limits: { speed: [60, 140], altitude: [500, 14000] } }, onOrder: async o => { got.push(o); if (o.to === 13000) throw new Error('no power'); return { ok: true, say: 'Turning' }; } });
+  const beat = setInterval(() => line.readings(NOW), 20);
+  const { crew, said } = await crewWith({ client: fakeClient([{ text: 'Hello.' }]) });
+  crew.watch = null; crew.sims = [async () => { throw new Error('X-Plane is not running'); }, () => joinMsfs({ path })];
+  t.after(() => { clearInterval(beat); crew.close(); line.close(); });
+  await crew.ask('Heading 270'); assert.equal(said.at(-1), 'No simulator is connected');
+  crew.run(); await wait(() => crew.watch);
+  assert.equal(crew.status().sim, 'Flight Simulator'); assert.equal(crew.status().aircraft, 'Cessna 172');
+  assert.deepEqual([crew.watch.state().altFt, crew.watch.state().fuelKg, crew.watch.state().secret], [2000, undefined, undefined]);
+  assert.match(describe(crew.watch.state(), { sim: crew.watch.name }), /Cessna 172 in Flight Simulator, airborne.*\n.*\nFuel unknown/);
+  await crew.ask('Tower says turn right heading 010 and descend to 1500 feet');
+  assert.deepEqual(got.map(({ id, ...o }) => o), [{ do: 'heading', to: 10, turn: 'right' }, { do: 'altitude', to: 1500 }]);
+  assert.equal(said.at(-1), 'Right heading 0 1 0. Turning. 1500 feet. Turning.');
+  await crew.ask('Gear up'); assert.match(said.at(-1), /can't do that in the Cessna 172 yet/); assert.equal(got.length, 2);
+  await crew.ask('Climb to 13000 feet'); assert.match(said.at(-1), /did not work: no power/);
+  clearInterval(beat); line.state(true, 'cruise'); await wait(() => crew.flyer.flying);
+  await wait(() => crew.watch.state().altFt === undefined, 5000);                       // old readings are not shown as now
+  line.close(); await wait(() => said.some(x => /lost touch/.test(x))); await wait(() => !crew.watch);
+  assert.equal(crew.flyer, crew.usual);
+  assert.deepEqual(readings({ altFt: NaN, engines: [1], gear: [], onGround: 1 }), {});
+});
+
+test('a turn the airliner would make the other way is refused', async t => {
+  const sim = await fakeFlyer(), flyer = new Copilot({ path: sim.path, start: () => {} }), { crew, said } = await crewWith({ flyer });
+  t.after(() => { crew.close(); sim.close(); });
+  await flyer.join(); sim.news({ event: 'state', flying: true, phase: 'cruise' }); await wait(() => flyer.flying);
+  const at = h => { crew.watch.state = () => ({ onGround: false, headingMag: h }); };
+  at(300); await crew.ask('Turn left heading 010'); assert.match(said.at(-1), /would turn right to that heading, not left/); assert.equal(sim.got.length, 0);
+  await crew.ask('Turn right heading 010'); assert.equal(sim.got.at(-1).to, 10);
+  at(undefined); await crew.ask('Turn right heading 020'); assert.match(said.at(-1), /can't read our heading/);
+});
+
+test('in a small aircraft it speaks up without the 737 checks', () => {
+  const small = { known: false, engines: [false], beacon: undefined, v1: undefined, vr: undefined };
+  const got = talkative(new Initiative(), [{ secs: 20 }, { secs: 40, engines: [true] }, { secs: 5, onGround: false, aglFt: 2000, altFt: 2100 }, { secs: 40 }, { secs: 5, aglFt: 0, altFt: 100 }, { secs: 20, onGround: true, gsKt: 10 }], small, null);
+  assert.ok(got.length >= 4, got.map(g => g.brief).join('\n')); assert.ok(got.every(g => !g.check && !/737|A P U|strobe/.test(`${g.brief}${g.fallback}`)));
+  const said = fly(new Callouts(), [{ secs: 60, aglFt: 300, altFt: 400 }], { ...GROUND, known: false, onGround: false, aglFt: 1500, altFt: 1600, vsFpm: -600, flaps: 10, iasKt: 70 });
+  assert.deepEqual(said, ['One thousand', 'Five hundred']);
+});
+
+test('the talk key reports down and up, and lets go when its helper ends', () => {
+  const child = Object.assign(new EventEmitter(), { stdout: Object.assign(new EventEmitter(), { setEncoding() { return this; } }), kill() {} }), got = [];
+  const key = new TalkKey(d => got.push(d), { platform: 'win32', run: (cmd, args) => { assert.match(args.at(-1), /GetAsyncKeyState\(163\)/); return child; } });
+  key.set('right ctrl'); child.stdout.emit('data', 'do'); child.stdout.emit('data', 'wn\r\nup\r\ndown\r\n'); assert.deepEqual(got, [true, false, true]);
+  const log = console.error; console.error = () => {}; child.emit('exit', 1); console.error = log;
+  assert.deepEqual(got, [true, false, true, false]); assert.equal(key.ready, false);
+  key.set('off'); assert.equal(key.ready, false);
 });

@@ -100,9 +100,16 @@ Speed follows the game clock, so at `TIME_SCALE=2` the C172 flies at twice its s
 
 ### Talking crew
 
-`npm run talk` (or double-click `talk.cmd`) puts Claude in the cockpit of the Zibo 737: it listens, answers, calls out and does what the captain asks, in a window on http://localhost:8091 (127.0.0.1 only).
+`npm run talk` (or double-click `talk.cmd`) puts Claude in the cockpit: it listens, answers, calls out and does what the captain asks, in a window on http://localhost:8091 (127.0.0.1 only).
 
 Once: `npm run talk:setup` installs the speech engine in `voice/` and two models (about 800 MB, checksums pinned) in `~/.afk-crew/models`. For a talk button in X-Plane, copy `voice/afk-crew.lua` into FlyWithLua's `Scripts` folder and bind "Talk to the crew (hold)". The Anthropic API key is entered in the window and kept in `~/.afk-crew/claude-key`; the page never gets it back.
+
+It joins whichever simulator is running. Each one is a `cockpit.js` with the same few things (readings, small orders, the program that flies), and nothing in `src/crew/voice` knows more about it:
+
+- `src/bridge/xplane/cockpit.js`: X-Plane's web API. The checklists, cabin callouts and small orders are for the Zibo 737.
+- `src/bridge/msfs/cockpit.js`: Microsoft Flight Simulator, through the copilot program that flies there (see "Flight Simulator").
+
+The captain can repeat what a controller said: "tower says turn left heading 270, descend 2,000". Plain instructions become orders at once and are read back; the rest goes through Claude. The crew does not hear or see ATC itself. The talk key (right Ctrl, or another in the settings) works while the simulator is in front; `src/crew/voice/key.js` asks Windows about that one key only.
 
 - `src/bridge/xplane/watch.js` turns dataref names into plain values. A value that can't be read is left out.
 - `src/crew/voice/checks.js` holds the checks as plain functions: `pushCheck(state, plan)`, `takeoffCheck`, `cabinCheck(state, fieldFt)`, `stableCheck`. Items are `{ id, ok, say, fix }` where `ok` is `true`, `false` or `null` for "couldn't be checked"; never treat `null` as a pass.
@@ -187,3 +194,22 @@ Every order `{id, do, ...}` gets `{id, ok, say}`. News: `{event: "say", say}`,
 
 Flaps, gear and engines are refused: the copilot moves flaps and gear itself. It goes no lower
 than the plan's cruise altitude or 10,000 ft, whichever is lower, because it has no map of the hills.
+
+### Flight Simulator
+
+The copilot program for Microsoft Flight Simulator owns the connection to the simulator. It opens a named pipe with `openLine` from `src/bridge/msfs/line.js` (`\\.\pipe\afk-copilot-msfs`, or `MSFS_COPILOT_PIPE`), and the talking crew joins it. `line.js` has no dependencies.
+
+```js
+const line = await openLine({
+  hello: { aircraft: 'Cessna 172', can: ['heading', 'altitude', 'speed', 'land', 'status'], limits: { speed: [60, 140], altitude: [500, 13000], flaps: [0, 10, 20, 30] } },
+  onOrder: async o => ({ ok: true, say: 'Turning' }),
+});
+line.readings({ simTime, lat, lon, altFt, aglFt, iasKt, gsKt, vsFpm, headingMag, onGround, paused, engines: [true] });
+line.state(true, 'cruise');
+line.say('Turning final');
+```
+
+- Send `readings` two to ten times a second. Other names: `windKt`, `windDir`, `fuelKg`, `massKg`, `flaps`, `gear`, `parkingBrake`, `beacon`, `autopilot`, `selAltFt`, `selHeading`, `selSpeed`. Leave out what can't be read, so that it counts as unknown. After three seconds of silence the crew stops trusting the old ones.
+- Orders are those under "Orders", plus `turn: "left"` or `"right"` with a heading: turn that way or refuse. Only what is in `can` is sent, and always `stop`, `go_around` and `my_controls`. Answer within three seconds with what was started, not when it is finished.
+- `limits` only keeps misheard numbers out. The program itself must refuse what is unsafe: ground, stall, too much bank or wind.
+- `my_controls`: the captain may have no yoke, so leave the aircraft's own autopilot holding it, or pause the simulator.

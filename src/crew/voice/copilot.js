@@ -14,7 +14,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 export const launch = () => { spawn(process.execPath, [SCRIPT, '--serve'], { detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref(); };
 
 export class Copilot {
-  constructor({ path = PIPE, start = launch, onEvent = () => {}, patience = 3000 } = {}) { Object.assign(this, { path, start, onEvent, patience }); this.jobs = new Map(); this.next = 1; this.flying = false; this.phase = null; this.socket = null; }
+  constructor({ path = PIPE, start = launch, onEvent = () => {}, onReadings = () => {}, onHello = () => {}, patience = 3000 } = {}) { Object.assign(this, { path, start, onEvent, onReadings, onHello, patience }); this.jobs = new Map(); this.next = 1; this.flying = false; this.phase = null; this.socket = null; }
   // at work from getting ready until it lets go: nothing else may move flaps, gear or dials then
   get busy() { return this.flying || !['idle', null].includes(this.phase); }
   get linked() { return Boolean(this.socket); }
@@ -40,6 +40,8 @@ export class Copilot {
   #read(line) {
     let m; try { m = JSON.parse(line); } catch { return; }
     if (m.id !== undefined) { const j = this.jobs.get(m.id); this.jobs.delete(m.id); return j?.(m); }
+    if (m.event === 'readings') return this.onReadings(m.state);
+    if (m.event === 'hello') return this.onHello(m);
     if (typeof m.flying === 'boolean') this.flying = m.flying;
     if (m.phase !== undefined) this.phase = m.phase;
     this.onEvent(m);

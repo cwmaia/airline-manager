@@ -3,7 +3,7 @@
 import { Airports } from '../../world/airports.js';
 
 const COCKPIT = ['flaps', 'gear', 'heading', 'runway', 'altitude', 'takeoff', 'go around', 'my controls', 'cockpit lights', 'landing lights', 'strobes', 'beacon', 'flight level', 'LNAV', 'VNAV', 'ILS', 'localizer', 'glideslope', 'autopilot', 'autothrottle', 'autobrake', 'speedbrake',
-  'bleeds', 'packs', 'pressurization', 'FMC', 'APU', 'pushback', 'final approach', 'knots', 'Zibo', 'SimBrief', 'FlyHub'];
+  'bleeds', 'packs', 'pressurization', 'FMC', 'APU', 'pushback', 'tower', 'descend', 'cleared to land', 'hold short', 'squawk', 'Cessna', 'final approach', 'knots', 'Zibo', 'SimBrief', 'FlyHub'];
 const DULL = new Set('international airport airfield regional municipal intercontinental metropolitan domestic county city field base air force memorial new north south east west old the and of de la le do da del den der el los las san saint st'.split(' '));
 const plain = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ð/g, 'd').replace(/þ/gi, 'Th').replace(/[^A-Za-z\s-]/g, ' ').replace(/[-\s]+/g, ' ').trim();
 

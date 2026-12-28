@@ -4,12 +4,12 @@ const LB = 2.20462;
 const n = (v, unit = '', round = 1) => (v === undefined ? 'unknown' : `${Math.round(v / round) * round}${unit}`);
 const yn = (v, a = 'on', b = 'off') => (v === undefined ? 'unknown' : v ? a : b);
 
-export function describe(s, { copilot = [], flying = null } = {}) {
-  if (!s) return 'X-Plane is not connected: no readings at all.';
+export function describe(s, { copilot = [], flying = null, sim } = {}) {
+  if (!s) return 'No simulator is connected: no readings at all.';
   const shut = Object.keys(DOOR_NAMES).map(k => [DOOR_NAMES[k], s.doors?.[k]]);
   const open = shut.filter(([, v]) => v >= 0.02).map(([k]) => k), unread = shut.filter(([, v]) => v === undefined).map(([k]) => k);
   const lines = [
-    `Aircraft ${s.aircraft}${s.paused ? ', simulator PAUSED' : ''}, ${yn(s.onGround, 'on the ground', 'airborne')}, position ${s.lat?.toFixed(3) ?? 'unknown'} ${s.lon?.toFixed(3) ?? ''}`,
+    `Aircraft ${s.aircraft}${sim ? ` in ${sim}` : ''}${s.paused ? ', simulator PAUSED' : ''}, ${yn(s.onGround, 'on the ground', 'airborne')}, position ${s.lat?.toFixed(3) ?? 'unknown'} ${s.lon?.toFixed(3) ?? ''}`,
     `Altitude ${n(s.altFt, ' ft', 10)}, above ground ${n(s.aglFt, ' ft', 10)}, airspeed ${n(s.iasKt, ' kt')}, ground speed ${n(s.gsKt, ' kt')}, vertical speed ${n(s.vsFpm, ' fpm', 50)}, heading ${n(s.headingMag)}, wind ${n(s.windDir)} at ${n(s.windKt, ' kt')}`,
     `Fuel ${n(s.fuelKg === undefined ? undefined : s.fuelKg * LB, ' lb', 100)}, weight ${n(s.massKg === undefined ? undefined : s.massKg * LB, ' lb', 100)}, engines ${s.engines ? s.engines.map(e => (e ? 'running' : 'off')).join('/') : 'unknown'}, N1 ${s.n1 ? s.n1.map(x => Math.round(x)).join('/') : 'unknown'}`,
   ];
@@ -21,7 +21,10 @@ export function describe(s, { copilot = [], flying = null } = {}) {
     `Flaps ${s.flaps ?? 'unknown'}, gear ${s.gear ? (s.gear.every(g => g > 0.98) ? 'down' : s.gear.every(g => g < 0.02) ? 'up' : 'moving') : 'unknown'}, parking brake ${yn(s.parkingBrake, 'set', 'released')}, beacon ${yn(s.beacon)}, position lights ${s.positionLight ?? 'unknown'}, autopilot A ${yn(s.autopilot)}`,
     `Selected altitude ${n(s.selAltFt)}, speed ${n(s.selSpeed)}, heading ${n(s.selHeading)}; takeoff flaps ${s.takeoffFlaps ?? 'not entered'}, V1 ${s.v1 ?? 'not entered'}, VR ${s.vr ?? 'not entered'}`,
   );
-  else lines.push('This is not the Zibo 737, so I have no readings for its doors, cabin and switches.');
+  else lines.push(
+    `Flaps ${s.flaps ?? 'unknown'}, parking brake ${yn(s.parkingBrake, 'set', 'released')}, autopilot ${yn(s.autopilot)}, selected altitude ${n(s.selAltFt)}, heading ${n(s.selHeading)}, speed ${n(s.selSpeed)}`,
+    'This is not the Zibo 737: no readings for doors, cabin and other switches, and no checklist.',
+  );
   if (flying !== null) lines.push(flying ? `YOU are flying the aircraft now${flying === true ? '' : ` (${flying})`}.` : 'You are not flying: the captain or the autopilot is.');
   if (copilot.length) lines.push(`What you did and reported lately, oldest first: ${copilot.join(' | ')}`);
   return lines.join('\n');

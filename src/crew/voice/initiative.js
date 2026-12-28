@@ -28,7 +28,7 @@ export class Initiative {
 
   // free: nobody is talking or being answered. copilot: the copilot program is at work and sets the switches
   feed(s, plan, { free = true, copilot = false, now = Date.now() } = {}) {
-    if (!s?.known || s.paused || s.simTime === undefined || s.onGround === undefined || !s.engines) return null;
+    if (!s || s.paused || s.simTime === undefined || s.onGround === undefined || !s.engines) return null;
     const p = this.prev;
     if (p && (s.simTime < p.simTime || Math.abs(s.altFt - p.altFt) > 5000)) this.reset();
     this.prev = s;
@@ -60,7 +60,7 @@ export class Initiative {
 
   #moments(s, p, plan, now) {
     const level = LEVELS[this.level] ?? 1;
-    const add = (id, min, m) => { if (!this.said.has(id)) { this.said.add(id); if (level >= min) this.pending.push({ at: now, ...m }); } };
+    const add = (id, min, m) => { if (!this.said.has(id)) { this.said.add(id); if (level >= min) this.pending.push({ at: now, ...(s.known ? m : { brief: m.simple ?? m.brief, fallback: m.simpleFallback ?? m.fallback }) }); } };
     // true once something has held for so many seconds of flight time
     const held = (id, yes, secs) => { if (!yes) { delete this.since[id]; return false; } this.since[id] ??= s.simTime; return s.simTime - this.since[id] >= secs; };
     const running = s.engines.every(Boolean), stopped = s.engines.every(e => !e);
@@ -73,19 +73,19 @@ export class Initiative {
 
     if (s.onGround && !this.flown) {
       if (held('gate', stopped && s.gsKt < 1, 5)) add('gate', 1, { brief: 'You have just joined the captain at the gate. Greet them in a few words, name today\'s flight if there is a plan, and ask what they would like you to help with first.', fallback: 'Hello captain. I am ready when you are.' });
-      if (held('push', stopped && s.gsKt < 1 && s.beacon, 5)) add('push', 0, { check: 'push', brief: 'The beacon is on, so pushback or engine start is next.', fallback: 'Captain, the check is complete. Ready to push.' });
-      if (held('started', running, 20)) add('started', 0, { check: 'takeoff', skip: ['position lights'], brief: plan ? 'Both engines are running. Next are the after start items and the taxi. Say what to do first.' : 'Both engines are running on a practice flight without a flight plan. Say in a few words that you are with the captain and whether everything you can see is set.', fallback: 'Both engines are running, and everything I can see is set.' });
-      if (this.said.has('started') && held('taxi', s.gsKt > 8, 45)) add('taxi', 0, { check: 'takeoff', onlyWrong: true, brief: 'You are taxiing to the runway. Everything must be right before takeoff. The strobes go on when you enter the runway.' });
+      if (s.known && held('push', stopped && s.gsKt < 1 && s.beacon, 5)) add('push', 0, { check: 'push', brief: 'The beacon is on, so pushback or engine start is next.', fallback: 'Captain, the check is complete. Ready to push.' });
+      if (held('started', running, 20)) add('started', 0, { simple: 'The engine is running. Say in a few words that you are with the captain, and ask whether they want you to fly this one and where to.', simpleFallback: 'The engine is running. Shall I fly this one, captain?', check: 'takeoff', skip: ['position lights'], brief: plan ? 'Both engines are running. Next are the after start items and the taxi. Say what to do first.' : 'Both engines are running on a practice flight without a flight plan. Say in a few words that you are with the captain and whether everything you can see is set.', fallback: 'Both engines are running, and everything I can see is set.' });
+      if (s.known && this.said.has('started') && held('taxi', s.gsKt > 8, 45)) add('taxi', 0, { check: 'takeoff', onlyWrong: true, brief: 'You are taxiing to the runway. Everything must be right before takeoff. The strobes go on when you enter the runway.' });
     }
     if (!s.onGround) {
       const field = plan?.waypoints?.at(-1), level_ = Math.abs(s.vsFpm) < 300;
       if (s.altFt > 11000 && s.altFt < 20000 && s.vsFpm > 300) add('climb', 1, { brief: 'You are through ten thousand feet in the climb, so there is time to talk. Say how the climb is going, mention one thing the captain should do or check now, such as the landing lights, and ask whether they are happy with it.', fallback: 'Captain, landing lights off if you agree.' });
-      if (held('cruise', level_ && s.altFt > (plan?.cruiseFt ? plan.cruiseFt - 1000 : 24000), 60)) {
+      if (held('cruise', level_ && s.altFt > (plan?.cruiseFt ? plan.cruiseFt - 1000 : s.known ? 24000 : 9000), 60)) {
         add('cruise', 1, { brief: 'You have just levelled off in cruise. Tell the captain how the aircraft is doing, fuel and cabin included, and ask one question: something you want to agree on for this flight, or whether they would like to go over a system or the arrival.', fallback: 'Captain, we are level in cruise. Would you check the fuel against the plan?' });
         this.nextCheckin ??= s.simTime + CHECKIN_S[level];
         if (s.simTime > this.nextCheckin) {
           this.nextCheckin = s.simTime + CHECKIN_S[level];
-          this.pending.push({ at: now, brief: 'It has been quiet for a while in cruise. Start a short conversation. Pick what fits best and what you have not done yet: something the readings show, a small task the captain could take, a question that lets them practise the 737, or something about the area below. If you are not sure about a place, say so.' });
+          this.pending.push({ at: now, brief: 'It has been quiet for a while in cruise. Start a short conversation. Pick what fits best and what you have not done yet: something the readings show, a small task the captain could take, a question that lets them practise flying this aircraft, or something about the area below. If you are not sure about a place, say so.' });
         }
       } else if (!level_) this.nextCheckin = undefined;
       if (field && Number.isFinite(field.lat) && s.lat !== undefined && s.altFt > 12000 && s.vsFpm > -500) {
@@ -97,7 +97,7 @@ export class Initiative {
       this.wasHigh = this.wasHigh || s.altFt > 11000;
     }
     if (s.onGround && this.flown) {
-      if (held('landed', s.gsKt < 30, 8)) add('landed', 1, { brief: `You have landed and slowed down.${this.touchdown === null ? '' : ` Touchdown was about ${Math.round(-this.touchdown / 10) * 10} feet per minute; for a 737, 100 to 250 is good.`} Say one honest thing about the landing, then ask for the after landing items once clear of the runway: flaps up, landing lights and strobes off, A P U on.`, fallback: 'Captain, once we are clear of the runway: flaps up, strobes off and A P U on.' });
+      if (held('landed', s.gsKt < 30, 8)) add('landed', 1, { simple: `You have landed and slowed down.${this.touchdown === null ? '' : ` Touchdown was about ${Math.round(-this.touchdown / 10) * 10} feet per minute.`} Say one honest thing about the landing, and ask where to taxi.`, simpleFallback: 'We are down, captain. Where would you like to park?', brief: `You have landed and slowed down.${this.touchdown === null ? '' : ` Touchdown was about ${Math.round(-this.touchdown / 10) * 10} feet per minute; for a 737, 100 to 250 is good.`} Say one honest thing about the landing, then ask for the after landing items once clear of the runway: flaps up, landing lights and strobes off, A P U on.`, fallback: 'Captain, once we are clear of the runway: flaps up, strobes off and A P U on.' });
       if (held('shutdown', stopped && s.gsKt < 1, 10)) add('shutdown', 1, { brief: 'You are parked with the engines off. Name one thing that went well and one to practise next time, only from what you really saw. Then ask the captain how it felt.', fallback: 'Parked and shut down. Nice work, captain. How did that feel?' });
     }
   }

@@ -40,7 +40,12 @@ export class Callouts {
     if (down('altFt', 10000)) say('ten down', 'Ten thousand feet, descending. Landing lights and speed two fifty');
     if (s.known) { this.#cabin(s, field, plan, out); this.#centreTank(s, out); }
 
-    // the last thousand feet, only on the way down with the ground close below
+    // the last thousand feet, only on the way down with the ground close below. Flaps and speeds are only known for the 737.
+    if (!s.known) {
+      const sink = s.vsFpm < -1000 ? '. Sinking too fast' : '';
+      for (const [ft, words] of [[1000, 'One thousand'], [500, 'Five hundred']]) if (s.vsFpm < -200 && down('aglFt', ft)) say(words, words + sink, sink || ft === 500 ? URGENT : NORMAL);
+      return out;
+    }
     if (s.vsFpm < -200 && down('aglFt', 1000)) { const c = stableCheck(s); say('thousand', `One thousand. ${c.say}`, c.ok === false ? URGENT : NORMAL); }
     if (s.vsFpm < -200 && down('aglFt', 500)) { const c = stableCheck(s); say('five hundred', c.ok === false ? `Five hundred. ${c.say}. Go around` : 'Five hundred', URGENT); }
     return out;

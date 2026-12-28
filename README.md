@@ -17,7 +17,7 @@ npm install
 npm start            # real time, http://localhost:8080
 npm run dev          # 60x speed: one game hour per real minute
 npm test
-npm run talk         # talking crew for X-Plane, see docs/bridge.md
+npm run talk         # talking crew for X-Plane and Flight Simulator, see docs/bridge.md
 ```
 
 Open the hub, name your airline, pick a hub airport, and watch.
