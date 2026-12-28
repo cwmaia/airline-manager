@@ -16,7 +16,7 @@ const { Brain, TOOLS } = await import('../src/crew/voice/brain.js');
 const { describe } = await import('../src/crew/voice/describe.js');
 const { run, sessionId } = await import('../src/crew/voice/notebook.js');
 const { Memory } = await import('../src/crew/voice/memory.js');
-const { Crew } = await import('../src/crew/voice/crew.js');
+const { Crew, isStop } = await import('../src/crew/voice/crew.js');
 const { createTalkServer } = await import('../src/crew/voice/server.js');
 const { fakeXPlane } = await import('./helpers/fake-xplane.js');
 
@@ -206,7 +206,7 @@ function fakeClient(answers) {
 const use = (name, input = {}) => ({ content: [{ type: 'tool_use', id: 't1', name, input }], stop: 'tool_use' });
 
 test('Claude has only looking tools and its own logbook, and bad tool input is refused', async () => {
-  assert.deepEqual(TOOLS.map(t => t.name), ['run_check', 'read_flight_computer', 'read_flight_plan', 'remember', 'ask_project']);
+  assert.deepEqual(TOOLS.map(t => t.name), ['run_check', 'read_flight_computer', 'read_flight_plan', 'remember', 'tell_copilot', 'ask_project']);
   const client = fakeClient([use('run_check', { check: 'push' }), { text: 'Not yet. The door is open.' }, use('run_check', { check: 'gear up' }), { text: 'Sorry.' }]);
   const ran = [], b = new Brain({ client, tools: { run_check: i => { ran.push(i.check); return 'NOT OK doors'; } } }), heard = [];
   await b.ask('ready?', 'S', s => heard.push(s));
@@ -285,6 +285,34 @@ test('a question goes to the project and its answer is spoken when it arrives', 
   git(other, 'add', '.'); git(other, 'commit', '-qm', 'b'); git(other, 'push', '-q', 'origin', 'HEAD:main');
   await wait(() => lines.includes('About the cabin: both cargo doors were open.'), 12000);
   assert.match(client.asked.at(-1).messages.at(-1).content, /\[MOMENT\] The project answered.*Both cargo doors were open/);
+});
+
+test("the captain's request reaches the copilot program in the captain's own words", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'talk-')), file = join(dir, 'captain-requests.jsonl'), said = [];
+  const client = fakeClient([use('tell_copilot', { request: 'Prepare and fly to Reykjavik' }), { text: "I'm passing it on." }, use('tell_copilot', { request: 'Take off' }), { text: 'Captain, are you ready?' }]);
+  const crew = new Crew({ home: dir, makeBrain: o => new Brain({ ...o, client }), send: (type, d) => type === 'line' && said.push(d.text) });
+  crew.saveKey(`sk-ant-test-${'x'.repeat(30)}`);
+  const lines = () => readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  await crew.ask('prepare the plane and fly us into rake ya vick');
+  assert.equal(lines().length, 1);
+  assert.equal(lines()[0].heard, 'prepare the plane and fly us into rake ya vick');
+  assert.match(client.asked[1].messages.at(-1).content[0].content, /Delivered, not done/);
+  // the crew can't ask for anything the captain didn't say
+  crew.captainSaid = null;
+  await crew.brain.ask('You are lined up', '', () => {}, undefined, { moment: true });
+  assert.equal(lines().length, 1);
+  assert.match(client.asked.at(-1).messages.at(-1).content[0].content, /has not asked for this/);
+  crew.close();
+});
+
+test('stop goes straight to the copilot program, without Claude', async () => {
+  for (const [text, yes] of [['Stop!', true], ['Abort the takeoff.', true], ['Reject, reject', true], ['Can we stop in time?', false], ["Don't stop", false], ['Stop talking please', false], ['Tell me how long we need to stop on that runway', false]]) assert.equal(isStop(text), yes, text);
+  const dir = mkdtempSync(join(tmpdir(), 'talk-')), crew = new Crew({ home: dir });
+  crew.copilotAt = Date.now();
+  await crew.ask('Stop!');
+  const l = JSON.parse(readFileSync(join(dir, 'captain-requests.jsonl'), 'utf8'));
+  assert.equal(l.heard, 'Stop!'); assert.ok(l.id && l.t);
+  crew.close();
 });
 
 test('a plan for another airport is put aside', async t => {

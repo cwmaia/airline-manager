@@ -1,6 +1,7 @@
 // The talking crew: joins X-Plane, the fixed callouts, hearing, Claude and the
 // voice. It watches and talks; it has no way to move a control.
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, statSync, openSync, readSync, closeSync, unlinkSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { XPlaneClient } from '../../bridge/xplane/webapi.js';
@@ -24,6 +25,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 export const TALK_DEFAULTS = { model: DEFAULT_MODEL, voice: 'michael', takeoffCallouts: true, sayCopilot: true, talkative: 'normal', project: '', talkCommand: 'afk/crew/talk' };
 const FIXED = ['Eighty knots', 'V 1', 'Rotate', 'Positive rate', 'Ten thousand feet, climbing', 'One thousand. Stable', 'Five hundred'];
 
+// "Stop", "abort the takeoff": a short order, not a question about stopping.
+export const isStop = text => /\b(stop|abort|reject)\b/i.test(text) && !text.includes('?') && text.trim().split(/\s+/).length <= 5 && !/\b(don'?t|not|talking|speaking)\b/i.test(text);
+
 export class Crew {
   constructor({ home = HOME, speech = null, send = () => {}, fetchImpl = fetch, makeBrain = o => new Brain(o), exec } = {}) {
     Object.assign(this, { home, speech, send, fetchImpl, makeBrain });
@@ -35,7 +39,7 @@ export class Crew {
     this.initiative = new Initiative({ level: this.options.talkative });
     this.thinking = 0; this.quietAt = 0; this.holding = false;
     this.queue = []; this.copilot = []; this.plan = null; this.watch = null; this.turn = 0; this.closed = false; this.spent = 0;
-    this.feedPath = join(home, 'copilot-feed.jsonl');
+    this.feedPath = join(home, 'copilot-feed.jsonl'); this.requestPath = join(home, 'captain-requests.jsonl'); this.captainSaid = null;
     this.feedAt = existsSync(this.feedPath) ? statSync(this.feedPath).size : 0;
   }
 
@@ -222,6 +226,11 @@ export class Crew {
   ask(text, startedAt = Date.now()) {
     this.hush();
     this.send('line', { who: 'you', text });
+    if (isStop(text) && Date.now() - (this.copilotAt ?? 0) < 30 * 60_000) {     // no time to think about this one
+      this.#request(text, 'stop');
+      this.say('Stop, passed on. Take over if it does not react.', { urgent: true });
+      return Promise.resolve();
+    }
     return this.#think(text, { startedAt });
   }
 
@@ -231,6 +240,7 @@ export class Crew {
     if (!key && !this.brain) return moment ? fallback && this.say(fallback) : this.say('I need an A P I key before I can talk. Please add it in the crew window.');
     this.brain ??= this.makeBrain({ apiKey: key, model: this.options.model, tools: this.#tools(), knowledge: this.memory.text() });
     if (!moment) this.first = { turn, startedAt, heardMs: Date.now() - startedAt };
+    this.captainSaid = moment ? null : text;
     this.thinking++;
     try {
       await this.brain.ask(text, describe(this.watch?.state(), { copilot: this.copilot }), s => { if (this.first?.turn === turn) this.first.thoughtMs ??= Date.now() - this.first.startedAt; if (turn === this.turn) this.say(s, { turn }); }, abort.signal, { moment });
@@ -240,6 +250,13 @@ export class Crew {
       if (turn === this.turn && words) this.say(words, { turn });
     } finally { this.thinking--; }
     this.send('status', this.status());
+  }
+
+  // What the captain asked of the copilot program. `heard` is always the captain's
+  // own words, so whoever acts on it doesn't depend on Claude's reading of them.
+  #request(heard, request) {
+    mkdirSync(this.home, { recursive: true });
+    appendFileSync(this.requestPath, `${JSON.stringify({ t: Date.now(), id: randomUUID().slice(0, 8), heard, request })}\n`);
   }
 
   #tools() {
@@ -263,6 +280,11 @@ export class Crew {
         return (await new Fmc(this.watch.x, style).screen()).join('\n');
       },
       remember: ({ note }) => { this.#write('note', note); return 'Written down.'; },
+      tell_copilot: ({ request }) => {
+        if (!this.captainSaid) throw new Error('The captain has not asked for this. Ask them first.');
+        this.#request(this.captainSaid, request);
+        return 'Delivered, not done. The copilot program decides and answers later. Tell the captain only that you passed it on.';
+      },
       ask_project: async ({ question }) => {
         await this.notebook.ask(this.options.project, question, describe(this.watch?.state(), { copilot: this.copilot }));
         return 'Sent. The answer comes later and you will be told when it is there.';
