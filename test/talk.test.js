@@ -304,12 +304,14 @@ test('a question goes to the project and its answer is spoken when it arrives', 
   assert.equal(crew.notebook.messages().length, 0);
 });
 
+// Windows has pipe names, other systems a file.
+const pipeName = () => (process.platform === 'win32' ? `\\\\.\\pipe\\afk-test-${Math.random()}` : join(mkdtempSync(join(tmpdir(), 'pipe-')), 's'));
 // A stand-in for the flying program at the other end of the pipe.
 function fakeFlyer(answer = o => ({ ok: true, say: `did ${o.do}` })) {
-  const path = process.platform === 'win32' ? `\\\\.\\pipe\\afk-test-${Math.random()}` : join(mkdtempSync(join(tmpdir(), 'pipe-')), 's'), got = [];
-  let socket;
-  const server = createServer(s => { socket = s; s.on('error', () => {}); s.on('data', d => { for (const l of String(d).trim().split('\n')) { const o = JSON.parse(l), r = answer(o); got.push(o); if (r) s.write(`${JSON.stringify({ id: o.id, ...r })}\n`); } }); });
-  return new Promise(ok => server.listen(path, () => ok({ path, got, news: m => socket.write(`${JSON.stringify(m)}\n`), drop: () => socket.destroy(), close: () => { socket?.destroy(); server.close(); } })));
+  const path = pipeName(), got = [];
+  let socket, early = '';                                    // the caller can be connected before this side knows
+  const server = createServer(s => { socket = s; if (early) s.write(early); early = ''; s.on('error', () => {}); s.on('data', d => { for (const l of String(d).trim().split('\n')) { const o = JSON.parse(l), r = answer(o); got.push(o); if (r) s.write(`${JSON.stringify({ id: o.id, ...r })}\n`); } }); });
+  return new Promise(ok => server.listen(path, () => ok({ path, got, news: m => { const l = `${JSON.stringify(m)}\n`; if (socket) socket.write(l); else early += l; }, drop: () => socket.destroy(), close: () => { socket?.destroy(); server.close(); } })));
 }
 async function crewWith({ client, flyer, hands } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'talk-')), said = [];
@@ -408,7 +410,7 @@ test('hands move only what is safe, and read it back', async () => {
 });
 
 test('the crew and the real order desk understand each other', async t => {
-  const path = join(mkdtempSync(join(tmpdir(), 'desk-')), 's'), jobs = [];
+  const path = pipeName(), jobs = [];
   const { server } = await serve(path, { other: () => null, start: args => { const c = Object.assign(new EventEmitter(), { args, connected: true, got: [], send(m) { c.got.push(m); if (m.do !== 'mine') c.emit('message', { id: m.id, ok: true, say: 'Turning.' }); } }); jobs.push(c); return c; } });
   const flyer = new Copilot({ path, start: () => {} }), { crew, said } = await crewWith({ flyer });
   t.after(() => { crew.close(); server.close(); });
@@ -558,7 +560,7 @@ test('ATC instructions repeated by the captain become orders, all or none', () =
 });
 
 test('the same crew flies in Flight Simulator, through the program that flies there', async t => {
-  const path = join(mkdtempSync(join(tmpdir(), 'msfs-')), 's'), got = [];
+  const path = pipeName(), got = [];
   const NOW = { simTime: 10, lat: 64.13, lon: -21.94, altFt: 2000, aglFt: 1900, iasKt: 100, gsKt: 95, vsFpm: 0, headingMag: 300, onGround: false, paused: false, engines: [true], gear: [1, 1, 1], flaps: 0, fuelKg: 'lots', secret: 1 };
   const line = await openLine({ path, hello: { aircraft: 'Cessna 172', can: ['heading', 'altitude', 'land'], limits: { speed: [60, 140], altitude: [500, 14000] } }, onOrder: async o => { got.push(o); if (o.to === 13000) throw new Error('no power'); return { ok: true, say: 'Turning' }; } });
   const beat = setInterval(() => line.readings(NOW), 20);
