@@ -157,3 +157,30 @@ pressurize holds the flight at 10,000 ft until it has been healthy for two minut
 centre tank that does not empty is called out. `--cruise-x 2` runs time at 2x in a calm
 cruise only; a freeze, a cabin problem or the coming descent brings back normal time.
 Everything the copilot says also goes to `~/.afk-crew/copilot-feed.jsonl`.
+
+### Orders
+
+`npm run jet -- --serve` waits for orders on a named pipe (`\\.\pipe\afk-copilot`, on Linux
+`afk-copilot.sock` in the temp folder, or `COPILOT_PIPE`), one JSON object per line. A second
+one ends at once. It starts the copilot program for each job as a process of its own
+(`src/bridge/xplane/desk.js`, log in `~/.afk-crew/copilot.log`), so a flight goes on when the
+pipe, the crew app or the desk is lost.
+
+Every order `{id, do, ...}` gets `{id, ok, say}`. News: `{event: "say", say}`,
+`{event: "state", flying, phase}` (also on connecting) and `{event: "done", job, ok}`.
+
+| do | fields | |
+| --- | --- | --- |
+| `status` | | where we are |
+| `prepare` | `from, to, dep, arr` | runs the takeoff check and says what is missing; moves nothing |
+| `takeoff` | `from, to, dep, arr, missed`, or none | lined up, engines running; checks again, then goes after 20 s. Without places: those of `prepare`, or the SimBrief plan |
+| `taxi` | `to: "runway"` or a stand | |
+| `altitude`, `speed`, `heading` | `to` | climb and cruise only; heading is magnetic |
+| `resume` | | back to the route and its altitude |
+| `land` | `airport, runway` | lands there from where we are; the airport may be left out |
+| `go_around` | | on final |
+| `stop` | | rejects the takeoff below 80 kt, stops a taxi |
+| `my_controls` | | the copilot lets go; the autopilot stays as it is |
+
+Flaps, gear and engines are refused: the copilot moves flaps and gear itself. It goes no lower
+than the plan's cruise altitude or 10,000 ft, whichever is lower, because it has no map of the hills.

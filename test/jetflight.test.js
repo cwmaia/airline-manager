@@ -718,3 +718,43 @@ test('a short runway: down within 600 m, also when the air cushion holds it up',
     assert.ok(m < 600, `cushion ${cushion}: ${Math.round(m)} m`);
   }
 });
+
+test('orders in flight: altitude, heading, speed, back on the route, and a landing after it all', () => {
+  const done = {}, said = {};
+  const at = (key, ok, jet, flight, what, value) => { if (!done[key] && ok) { done[key] = jet.t; said[key] = flight.order(what, value, jet.state()); } };
+  let held, hdg, slow;
+  const r = fly({ id: 'zibo738', legsNm: 320, each: (jet, flight) => {
+    const cr = flight.phase === 'cruise';
+    at('low', jet.alt > 8000, jet, flight, 'altitude', 3000);
+    at('hold', jet.alt > 14000, jet, flight, 'altitude', 20000);
+    if (done.hold && jet.t > done.hold + 420) held ??= jet.alt;
+    at('up', done.hold && jet.t > done.hold + 440, jet, flight, 'altitude', 33000);
+    at('hdg', cr, jet, flight, 'heading', 200);
+    if (done.hdg && jet.t > done.hdg + 90) hdg ??= jet.hdg;
+    at('speed', done.hdg, jet, flight, 'speed', 240);
+    if (done.hdg && jet.t > done.hdg + 200) slow ??= jet.ias();
+    at('back', done.hdg && jet.t > done.hdg + 210, jet, flight, 'resume');
+    at('late', flight.phase === 'approach', jet, flight, 'altitude', 20000);
+  } });
+  assert.equal(said.low.ok, false); assert.match(said.low.say, /hills/);
+  assert.ok(said.hold.ok && Math.abs(held - 20000) < 300, `held ${held}`);
+  assert.ok(said.hdg.ok && Math.abs(wrap(hdg - 200)) < 5, `heading ${hdg}`);
+  assert.ok(said.speed.ok && slow < 255, `speed ${slow}`);
+  assert.match(said.back.say, /Back on the route/);
+  assert.equal(said.late.ok, false);
+  goodLanding(r);
+});
+
+test('stop and go around do what they say, and only when they make sense', () => {
+  const s0 = [];
+  const roll = fly({ id: 'zibo738', maxMin: 5, each: (jet, flight) => { if (!s0.length && jet.ias() > 60) s0.push(flight.order('stop', undefined, jet.state())); } });
+  assert.ok(s0[0].ok); assert.match(roll.text, /Stopped/);
+  const late = [], around = [];
+  const r = fly({ id: 'zibo738', each: (jet, flight) => {
+    if (!late.length && jet.ias() > 100) late.push(flight.order('stop', undefined, jet.state()), flight.order('goaround', undefined, jet.state()));
+    if (!around.length && flight.phase === 'approach' && jet.alt < 900) around.push(flight.order('goaround', undefined, jet.state()));
+  } });
+  assert.deepEqual(late.map(x => x.ok), [false, false]);
+  assert.ok(around[0].ok); assert.equal(r.flight.goArounds, 1);
+  goodLanding(r);
+});
