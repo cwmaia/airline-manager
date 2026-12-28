@@ -91,3 +91,19 @@ test('over the pipe: a restarted crew app finds the running flight; a second des
   await assert.rejects(serve(path), /already running/);
   b.c.destroy(); server.close();
 });
+
+test('no order stays without an answer when the copilot is just ending, or hangs', async () => {
+  const { desk, sent, started } = setup({ stubborn: true });
+  await desk.take({ id: 1, do: 'prepare' });
+  await desk.take({ id: 2, do: 'my_controls' }); await desk.take({ id: 3, do: 'altitude', to: 12000 });
+  started[0].emit('exit', 0);
+  assert.deepEqual(sent.filter(m => m.id > 1).map(m => [m.id, m.ok]), [[2, true], [3, false]]);
+
+  desk.answerMs = 10;
+  await desk.take({ id: 4, do: 'takeoff' });
+  let killed = 0; started[1].kill = () => { killed++; started[1].emit('exit', null); };
+  await desk.take({ id: 5, do: 'my_controls' });
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(killed, 1);
+  assert.deepEqual(sent.filter(m => m.id === 5).map(m => m.ok), [true]);
+});
