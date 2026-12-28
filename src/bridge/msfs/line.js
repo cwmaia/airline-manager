@@ -25,7 +25,7 @@ export async function openLine({ hello, onOrder, path = MSFS_PIPE }) {
       let o; try { o = JSON.parse(l); } catch { return; }
       if (typeof o?.do !== 'string') return;
       const r = await Promise.resolve().then(() => onOrder(o)).catch(e => ({ ok: false, say: `That did not work: ${e.message}` }));
-      if (guests.has(guest)) guest.write(text({ id: o.id, ok: Boolean(r?.ok), say: r?.say }));
+      if (guests.has(guest)) guest.write(text({ id: o.id, ok: Boolean(r?.ok), say: r?.say, ...(r?.pass === true ? { pass: true } : {}) }));
     }).on('error', () => {});
   });
   const listen = () => new Promise((ok, no) => { server.once('error', no); server.listen(path, () => { server.off('error', no); ok(); }); });

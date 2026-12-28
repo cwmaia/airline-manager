@@ -3,7 +3,7 @@
 //   node scripts/msfs-copilot.mjs [--joystick]          run it: waits for orders on its pipe
 //   node scripts/msfs-copilot.mjs --practice            the jet: also what is not proven yet, for free flight only
 //   node scripts/msfs-copilot.mjs --watch               only reads and records: it cannot move anything
-//   node scripts/msfs-copilot.mjs --order '{"do":"heading","to":270,"turn":"left"}'
+//   node scripts/msfs-copilot.mjs --order '{"do":"heading","to":270,"turn":"left"}'      for the jet add "at": when the captain wrote it
 import { connect } from 'node:net';
 import { createWriteStream, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -18,7 +18,7 @@ import { openLine, MSFS_PIPE } from '../src/bridge/msfs/line.js';
 
 const i = process.argv.indexOf('--order');
 if (i > 0) {
-  const c = connect(MSFS_PIPE, () => c.write(`${JSON.stringify({ id: 'cli', ...JSON.parse(process.argv[i + 1]) })}\n`));
+  const c = connect(MSFS_PIPE, () => c.write(`${JSON.stringify({ ...JSON.parse(process.argv[i + 1]), id: 'cli', from: 'chat' })}\n`));
   let b = ''; c.on('data', d => { b += d; for (const l of b.split('\n').slice(0, -1)) { const m = JSON.parse(l); if (m.id === 'cli') { console.log(m.ok ? 'ok:' : 'refused:', m.say); process.exit(0); } } b = b.slice(b.lastIndexOf('\n') + 1); });
   c.on('error', e => { console.error('No copilot running:', e.message); process.exit(1); });
   setTimeout(() => { console.error('No answer'); process.exit(1); }, 8000);
@@ -38,7 +38,7 @@ if (i > 0) {
   const stick = jet && !watch ? watchStick(w => { log(`stick ${w}`); if (w === 'none') tellCaptain('I can not see your stick. Take over with the autopilot button.', true); }) : undefined;
   c = jet ? createJet({ sim, type, stick, log, say: tellCaptain, heights, practice: process.argv.includes('--practice') })
     : createCopilot({ sim, type: type ?? TYPES[0], joystick: process.argv.includes('--joystick'), log, say: tellCaptain });
-  line = await openLine({ hello: { ...(jet ? { radio: true } : {}), aircraft: type?.name ?? title, can: watch ? ['status'] : jet ? JET_CAN : CAN, limits: type ? { ...type.limits, flaps: [0, ...type.flaps.map(f => Number(f.name))] } : {} }, onOrder: async o => { const r = watch && o.do !== 'status' ? { ok: false, say: 'I am only watching this flight.' } : await c.order(o); log(`${JSON.stringify(o)} -> ${r.ok ? 'ok' : 'refused'}: ${r.say}`); return r; } }).catch(e => { console.error(e.code === 'EADDRINUSE' ? 'Another flight program is already running. Only one may fly the aircraft, so I stop here.' : e); process.exit(1); });
+  line = await openLine({ hello: { ...(jet ? { radio: true } : {}), aircraft: type?.name ?? title, can: watch ? ['status'] : jet ? JET_CAN : CAN, limits: type ? { ...type.limits, flaps: [0, ...type.flaps.map(f => Number(f.name))] } : {} }, onOrder: async o => { const r = watch && o.do !== 'status' ? { ok: false, say: 'I am only watching this flight.' } : await c.order(o); log(`${JSON.stringify(o)} -> ${r.pass ? 'not for me' : r.ok ? 'ok' : 'refused'}: ${r.say ?? ''}`); return r; } }).catch(e => { console.error(e.code === 'EADDRINUSE' ? 'Another flight program is already running. Only one may fly the aircraft, so I stop here.' : e); process.exit(1); });
   if (!watch) c.start?.();                                    // the pipe is ours, so nobody else is flying
   // also after letting go or parking, which are no phase of a flight
   let told = 'false idle';

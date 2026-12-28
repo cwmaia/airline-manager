@@ -231,6 +231,6 @@ The same script flies the Cirrus Vision Jet with `src/bridge/msfs/jet.js`, and i
 - It works the jet's own autopilot and the power, and never steers with the yoke. It centres the controls when it starts, stops, hands over, or takes over, and after a pause if it finds them turned. The captain lands.
 - Taking over: move the stick clearly (`stick.js`), switch the autopilot off, or say "my controls". None of the first two needs the voice app. A bank or a low speed that it can't stop pauses the simulator.
 - `brief` on the ground settles everything: `{"do":"brief","airport":"PA88","runway":"05","route":[["BRNDN",39.49717,-79.53023]],"alternate":"KCKB","goals":"..."}`. Then `resume` flies the route and `land` needs no more words. In the air it asks only for what the captain must do or see.
-- `hello` has `radio: true`: the voice app only carries words. It must not answer, ask or decide anything itself for this aircraft.
-- An order passed on from a chat needs `"from":"chat"` and `"at"`, the time it was written. Old, overtaken or low-altitude ones are refused, and "my controls" is never taken from there.
+- Spoken words arrive as `{"do":"heard","text":"..."}` and only this program decides (`heard.js`). What is not about flying gets `pass: true`. It flies only after "your controls" or "resume"; until then heading, altitude, speed and landing are refused.
+- An order passed on from a chat needs `"from":"chat"` (`--order` adds it) and `"at"`, the time it was written. Old, overtaken or low-altitude ones are refused, and "my controls" is never taken from there.
 - Going around is announced as untried until `proven` in `types.js` says otherwise. `terrain.js` reads ground heights from public elevation tiles; without them an approach needs a `safe` altitude.

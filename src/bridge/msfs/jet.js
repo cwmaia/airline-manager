@@ -1,6 +1,7 @@
 // The one program that flies the Vision Jet: orders, route, speed, approach, going around and handing over.
 // It works the jet's own autopilot and the power lever. It never steers with the yoke; it only centres it.
 // Everything runs on simulator time, so a pause of any length changes nothing.
+import { hearJet } from './heard.js';
 import { clamp, wrap, plane2d, runwayEnd, leg } from './pilot.js';
 const NM = 1852, rad = Math.PI / 180, G3 = Math.tan(3 * rad) * 3.28084;
 const digits = n => String(n).split('').join(' '), hdg3 = h => digits(String(((Math.round(h) + 359) % 360) + 1).padStart(3, '0'));
@@ -12,7 +13,7 @@ export const JET_VARS = {
   apV: ['AUTOPILOT VERTICAL HOLD', 'bool'], apF: ['AUTOPILOT FLIGHT LEVEL CHANGE', 'bool'], gear: ['GEAR HANDLE POSITION', 'bool'], gearOut: ['GEAR TOTAL PCT EXTENDED', 'percent over 100'],
   ail: ['AILERON POSITION', 'position'], rud: ['RUDDER POSITION', 'position'], cloud: ['AMBIENT IN CLOUD', 'bool'], vis: ['AMBIENT VISIBILITY', 'meters'],
 };
-export const JET_CAN = ['brief', 'heading', 'altitude', 'speed', 'route', 'resume', 'land', 'runway_in_sight', 'go_around', 'my_controls', 'stop', 'status'];
+export const JET_CAN = ['heard', 'brief', 'heading', 'altitude', 'speed', 'route', 'resume', 'land', 'runway_in_sight', 'go_around', 'my_controls', 'stop', 'status'];
 
 export function createJet({ sim, type: Y, say = () => {}, log = () => {}, heights = null, practice = false, now = Date.now, clock = Date.now, stick = { held: false } }) {
   const s = sim.s, c = { mode: 'off', pilot: { phase: 'idle', xtk: 0 }, practice };
@@ -54,6 +55,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     free(); return yes(was === 'off' ? 'You have the controls.' : 'You have the controls, and the power.');
   }
 
+  // flying needs a clear handover first: "your controls"
+  const mine = () => c.mode === 'fly' ? null : s.ground ? 'We are on the ground.' : 'You have the controls. Say "your controls" first.';
+
   // ---- ground below: the highest within reach, in feet
   async function highest(points, reach = 2.5) {
     if (!heights) return null;
@@ -64,23 +68,23 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
 
   const orders = {
     heading(o) {
-      const e = take(); if (e) return no(e); if (app?.stage === 'final' && s.alt - app.elev < 1500) return no('We are low on final. Say go around first.');
+      const e = mine(); if (e) return no(e); if (app?.stage === 'final' && s.alt - app.elev < 1500) return no('We are low on final. Say go around first.');
       app = null; nav = { hdg: o.to % 360, turn: o.turn }; phase('cruise'); return yes(`${o.turn ? `Turning ${o.turn}, h` : 'H'}eading ${hdg3(o.to)}.`);
     },
     async altitude(o) {
+      const e = mine(); if (e) return no(e);
       if (o.to < Y.limits.altitude[0] || o.to > Y.limits.altitude[1]) return no(`I stay between ${Y.limits.altitude.join(' and ')} feet.`);
       if (o.to < s.ialt - 200) {
         const top = await highest(along(pos(), off(pos(), trk(), 12 * NM))).catch(() => null);
         if (top !== null && o.to < top + 1000 && !app) return no(`Not below ${Math.ceil((top + 1000) / 100) * 100} here, because of the high ground.`);
         if (top === null && s.ialt - o.to > s.agl - 1500) return no('I can not see the ground heights, and that is too low to try.');
       }
-      const e = take(); if (e) return no(e);
       if (app) { app.cap = o.to; return yes(`${o.to} feet, on my path to the runway.`); }
       vert = { alt: o.to }; return yes(`${o.to} feet.`);
     },
     speed(o) {
       if (o.to < Y.limits.speed[0] || o.to > Y.limits.speed[1]) return no(`I fly between ${Y.limits.speed.join(' and ')} knots.`);
-      const e = take(); if (e) return no(e); if (app) return no('I need the approach speeds now.');
+      const e = mine(); if (e) return no(e); if (app) return no('I need the approach speeds now.');
       power.mine = true; power.want = o.to; power.cmd = s.thr; return yes(`${o.to} knots.`);
     },
     // points: [["BRNDN", lat, lon], ...]
@@ -108,7 +112,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     },
     async land(o) {
       o = { ...(plan ? { airport: plan.airport, runway: plan.runway } : {}), ...o }; if (!o.airport || !o.runway) return no('Tell me the airport and the runway.');
-      const e0 = c.mode === 'fly' ? null : s.ground ? 'We are on the ground.' : s.agl < 1500 ? 'We are too low to begin an approach.' : null; if (e0) return no(e0);
+      const e0 = mine() ?? (app?.stage === 'final' ? 'We are on final already.' : null); if (e0) return no(e0);
       if (looking) return no('One moment, I am still checking the ground around the runway.');
       looking = true;
       try {
@@ -121,19 +125,28 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
         const ways = [p, ...pts, ff]; let top = null;
         try { top = await highest(ways.slice(1).flatMap((q, i) => along(ways[i], q)).concat(along(ff, r.thr), along(r.far, off(r.far, r.hdg, 6 * NM)))); } catch { /* said below */ }
         if (top === null && !o.safe) return no('I can not read the ground heights, so I will not plan an approach. Give me a safe altitude.');
-        const safe = Math.ceil(Math.max(o.safe ?? 0, (top ?? 0) + 1000, r.elev + 2000) / 100) * 100, e = take(); if (e) return no(e);
+        const safe = Math.ceil(Math.max(o.safe ?? 0, (top ?? 0) + 1000, r.elev + 2000) / 100) * 100, e = mine(); if (e) return no(e);
         app = { icao: o.airport, name: r.name, hdg: r.hdg, elev: r.elev, thr: r.thr, far: r.far, pts, i: 0, stage: 'to', safe, min: Math.ceil((r.elev + 700) / 10) * 10, take: r.elev + (practice ? 450 : 700), cap: null, sight: false };
         warned = {}; nav = { app: true }; phase('descent'); log(`approach ${o.airport} ${r.name}: safe ${safe}, minimum ${app.min}, highest ground ${top === null ? 'unknown' : Math.round(top)}`);
         return yes(`Runway ${digits(r.name)}. ${safe} feet until final, then minimum ${app.min}. You land it, and I will tell you when to take it.`);
       } finally { looking = false; }
     },
-    runway_in_sight() { if (!app) return no('We are not on an approach.'); app.sight = true; return yes('You have the runway.'); },
-    go_around() { if (!app || app.stage !== 'final') return no('We are not on final.'); if (c.mode !== 'fly') return no('You have the controls. Full power and climb.'); away('as you asked'); return yes('Going around.'); },
+    runway_in_sight() { if (!app) return no('We are not on an approach.'); app.sight = true; app.blind = false; return yes('Continue.'); },
+    no_runway() { if (app?.stage !== 'final') return no('We are not on final.'); app.sight = false; app.blind = true; if (s.alt < app.min + 60) { away('no runway in sight'); return yes(''); } return yes('Keep looking.'); },
+    go_around() { if (!app || app.stage !== 'final') return no('We are not on final.'); if (c.mode !== 'fly') return no('You have the controls. Full power and climb.'); away('as you asked'); return yes(''); },
     my_controls() { return handOver(); },
-    stop() { if (c.mode === 'assist') return no('You have the stick.'); const e = take(); if (e) return no(e); if (app?.stage === 'final') return no('Say go around instead.'); app = null; nav = { hdg: s.hm }; vert = { alt: Math.round(s.ialt / 100) * 100 }; return yes('Holding this heading and altitude.'); },
+    stop() { if (c.mode === 'off') return yes('You have the controls. I am not moving anything.'); if (c.mode === 'assist') return no('You have the stick.'); const e = mine(); if (e) return no(e); if (app?.stage === 'final') return no('Say go around instead.'); app = null; nav = { hdg: s.hm }; vert = { alt: Math.round(s.ialt / 100) * 100 }; return yes('Holding this heading and altitude.'); },
     status() { return yes(c.mode === 'off' ? 'You have the controls.' : `${{ cruise: 'Flying', descent: 'Going to the runway', final: 'On final', away: 'Going around', assist: 'You steer, I have the power' }[c.pilot.phase] ?? 'Flying'}, ${Math.round(s.ialt / 100) * 100} feet, ${Math.round(s.ias)} knots, heading ${hdg3(s.hm)}.`); },
   };
   orders.nav = orders.resume;
+  // the captain's own words, from the radio app. { pass: true }: not about flying, so the app sends it on.
+  orders.heard = async o => {
+    let all; try { all = hearJet(String(o.text ?? ''), { limits: Y.limits, asked: app?.wait > 0, low: c.mode !== 'off' && s.agl < 2000 }); } catch (e) { return no(`${e.message}.`); }
+    if (all === null) return { ok: true, pass: true }; if (all === 'again') return no('Say again, captain?');
+    const said = []; let ok = true;
+    for (const q of all) { const a = !Object.hasOwn(orders, q.do) ? no(q.do === 'flaps' || q.do === 'gear' || q.do === 'lights' ? 'That one is your switch.' : 'I can not do that in this jet.') : await orders[q.do](q); ok &&= a.ok; if (a.say) said.push(a.say); if (!a.ok) break; }
+    return { ok, say: said.join(' ') };
+  };
   // An order passed on from the chat ({ from: 'chat', at: when the captain wrote it }) can be a minute old: only done while it still makes sense.
   function stale(o) {
     const t = Date.parse(o.at ?? ''), age = (clock() - t) / 1000; if (!Number.isFinite(age) || age < -30) return 'That order has no usable time on it.';
@@ -226,7 +239,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (s.alt < app.min + 700) once('look', 'Look for the runway. Tell me when you see it.');
     if (s.alt < app.min + 60) {
       // the captain's eyes come first, the simulator's cloud and visibility only stand in for them
-      if (!app.sight && s.cloud < 0.5 && s.vis > Math.max(1, app.D) * NM * 1.05) app.sight = true;
+      if (!app.sight && !app.blind && s.cloud < 0.5 && s.vis > Math.max(1, app.D) * NM * 1.05) app.sight = true;
       if (!app.sight) { app.wait = (app.wait ?? 0) + dt; once('min', 'Minimum. Do you see it?', true); if (app.wait > 5) return away('no runway in sight'); }
     }
     if (up < 1000 && (s.gear < 0.5 || s.gearOut < 0.95)) return away('the gear is not down');

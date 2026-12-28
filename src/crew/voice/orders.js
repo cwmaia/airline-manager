@@ -62,7 +62,7 @@ function numbers(text) {
 }
 
 const POLITE = /^(?:(?:ok|okay|hey|claude|captain|copilot|co-pilot|please|now|and|then|can you|could you|would you|will you|let's|i want you to|request|just)\s+)+|(?:\s+(?:please|now|for me|thanks|thank you|claude))+$/g;
-const clean = text => numbers(text.toLowerCase().replace(/(\d),(\d{3})\b/g, '$1$2').replace(/[.,!?;:"]+/g, ' ').replace(/(\d)\s*°/g, '$1').replace(/\s+/g, ' ').trim()).replace(POLITE, '').replace(/\bflight level (\d{2,3})\b/, (_, n) => `${n * 100} feet`).trim();
+export const clean = text => numbers(text.toLowerCase().replace(/(\d),(\d{3})\b/g, '$1$2').replace(/[.,!?;:"]+/g, ' ').replace(/(\d)\s*°/g, '$1').replace(/\s+/g, ' ').trim()).replace(POLITE, '').replace(/\bflight level (\d{2,3})\b/, (_, n) => `${n * 100} feet`).trim();
 
 // The whole phrase has to fit: anything longer or doubtful goes to Claude.
 const TO = '(?:to |at |on |of )?';
