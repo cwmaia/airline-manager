@@ -69,8 +69,9 @@ const FT = 0.3048, KT = 0.514444;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // The talking crew reads this file, to say aloud what the copilot does.
 const FEED = join(dirname(SETTINGS_PATH), 'copilot-feed.jsonl');
+const log = m => console.log(`[${new Date().toLocaleTimeString()}] ${m}`);   // for the screen only
 const say = m => {
-  console.log(`[${new Date().toLocaleTimeString()}] ${m}`);
+  log(m);
   try { mkdirSync(dirname(FEED), { recursive: true }); appendFileSync(FEED, JSON.stringify({ t: Date.now(), text: m }) + '\n'); } catch { /* flying matters more */ }
 };
 
@@ -234,7 +235,7 @@ async function main() {
   }
 
   // ---- Hands on the aircraft
-  const sys = new Systems(xp, profile, { say: m => say(`  ${m}`) });
+  const sys = new Systems(xp, profile, { say: m => log(`  ${m}`) });
   await sys.attach();
   await xp.lookup([...Object.values(W), QNH, ...(profile.courses ?? []), ...sys.groundDatarefs(), ...Object.values(profile.yokeAxes ?? {}), ...[profile.thrustLever, profile.reverseLever].filter(Boolean)]);
   await xp.subscribe([...Object.values(R), QNH]);
@@ -301,7 +302,7 @@ async function main() {
       mkdirSync(dirname(file), { recursive: true });
       box = createWriteStream(file);
       box.write('t,phase,ra,ias,gs,vs,vsSmooth,pitch,pitchCmd,q,yokePitch,roll,yokeRoll,yaw,hdg,trk,throttle,n1,onGround,brake,wheelDeg,taxiOffM,taxiLeftM,taxiLimitKt,centreM,locDots,g,windKt,windDirMag,trim\n');
-      say(`Recording the flight in ${file}`);
+      log(`Recording the flight in ${file}`);
     }
     const f = (x, d = 2) => (typeof x === 'number' ? x.toFixed(d) : '');
     box.write([f(s.t), flight.phase, f(s.ra, 1), f(s.ias, 1), f(s.gs, 1), f(s.vs, 0), f(flight.vs, 0), f(s.pitch), f(flight.pitchCmd), f(s.q), f(sent.pitch, 3), f(s.roll), f(sent.roll, 3), f(sent.yaw, 3), f(s.hdg), f(s.trk), f(s.throttle), f(s.n1[0], 1), s.onGround ? 1 : 0, f(sent.brake), f(s.steerDeg, 1), f(flight.pilot?.last?.off, 1), f(flight.pilot?.last?.left, 0), f(flight.pilot?.last?.limit, 1), f(onLeg(arr, arr.far, s).right * 1852, 1), f(s.locDots), f(v('g')), f(v('wind'), 1), f(v('windDir'), 0), f(v('trim'), 4)].join(',') + '\n');
@@ -458,7 +459,7 @@ async function main() {
     if (now - lastLog > 10000) {
       lastLog = now;
       const on = Object.entries(s.ap).filter(([, x]) => x > 0).map(([k, x]) => k.toUpperCase() + (x === 1 && k !== 'at' ? '*' : '')).join(' ');
-      say(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ${(profile.modeNumbers ?? []).map(n => [sys.raw(n)].flat()[0]).join(',')} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)}${profile.dialShows ? ` (window ${Math.round(sys.dialShows('speed'))})` : ''} vs ${Math.round(s.vs)}${s.ap.vs > 0 ? `/${Math.round(sys.dialShows('vs'))}` : ''} thr ${s.throttle.toFixed(2)} | ${flight.phase === 'taxi' ? `gs ${s.gs.toFixed(0)}, ${Math.round(flight.pilot.path.at(-1).s - flight.pilot.path[flight.pilot.i].s)} m to ${flight.route.stand.name}` : `${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`}`);
+      log(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ${(profile.modeNumbers ?? []).map(n => [sys.raw(n)].flat()[0]).join(',')} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)}${profile.dialShows ? ` (window ${Math.round(sys.dialShows('speed'))})` : ''} vs ${Math.round(s.vs)}${s.ap.vs > 0 ? `/${Math.round(sys.dialShows('vs'))}` : ''} thr ${s.throttle.toFixed(2)} | ${flight.phase === 'taxi' ? `gs ${s.gs.toFixed(0)}, ${Math.round(flight.pilot.path.at(-1).s - flight.pilot.path[flight.pilot.i].s)} m to ${flight.route.stand.name}` : `${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`}`);
     }
     if (flight.phase === 'done') { clearInterval(tick); setTimeout(() => flows.then(() => finish(0)), 6000); }
   }, 50);
