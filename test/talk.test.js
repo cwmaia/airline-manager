@@ -332,6 +332,7 @@ test('plain orders are understood without Claude, doubtful ones are not', () => 
   is('Turn left heading two seven zero.', { do: 'heading', to: 270, turn: 'left' }); is('Fly heading 090', { do: 'heading', to: 90 }); is('heading zero niner zero', { do: 'heading', to: 90 });
   is('Climb to five thousand five hundred feet', { do: 'altitude', to: 5500 }); is('Descend and maintain 3,000 feet.', { do: 'altitude', to: 3000 }); is('Climb to flight level three five zero', { do: 'altitude', to: 35000 });
   is('Reduce speed to two hundred ten knots', { do: 'speed', to: 210 }); is('Speed one eight zero', { do: 'speed', to: 180 }); is('slow to 160 knots', { do: 'speed', to: 160 });
+  is('You have control', { do: 'resume' });
   is('Clear for takeoff.', { do: 'takeoff' }); is('Go around!', { do: 'go_around' }); is('I have control', { do: 'my_controls' });
   for (const t of ['What does flaps five do?', "Don't turn the landing lights off", 'Why is the gear down', 'Are we cleared for takeoff', 'prepare the plane and fly us into Reykjavik', 'Heading two seven zero after the next waypoint', 'landing lights', 'What is our speed', '3000', 'I think the cockpit lights are too bright']) is(t, null);
   assert.throws(() => hearOrder('Heading 400'), /between 0 and 360/);
@@ -577,6 +578,8 @@ test('the same crew flies in Flight Simulator, through the program that flies th
   assert.equal(said.at(-1), 'Right heading 0 1 0. Turning. 1500 feet. Turning.');
   await crew.ask('Gear up'); assert.match(said.at(-1), /can't do that in the Cessna 172 yet/); assert.equal(got.length, 2);
   await crew.ask('Climb to 13000 feet'); assert.match(said.at(-1), /did not work: no power/);
+  await wait(() => crew.watch.state().paused === true);                                 // the simulator's clock stands still
+  await crew.ask('You have the controls'); assert.match(said.at(-1), /can't do that/);        // only what this program can do
   clearInterval(beat); line.state(true, 'cruise'); await wait(() => crew.flyer.flying);
   await wait(() => crew.watch.state().altFt === undefined, 5000);                       // old readings are not shown as now
   line.close(); await wait(() => said.some(x => /lost touch/.test(x))); await wait(() => !crew.watch);

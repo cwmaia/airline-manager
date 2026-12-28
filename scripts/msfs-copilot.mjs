@@ -23,10 +23,13 @@ if (i > 0) {
   let line = null, c = null;
   c = createCopilot({ sim, joystick: process.argv.includes('--joystick'), log, say: (t, urgent) => { log(t); line?.say(t, Boolean(urgent)); } });
   line = await openLine({ hello: { aircraft: 'Cessna 172', can: CAN, limits: { ...LIMITS, flaps: [0, 10, 20, 30] } }, onOrder: async o => { const r = await c.order(o); log(`${JSON.stringify(o)} -> ${r.ok ? 'ok' : 'refused'}: ${r.say}`); return r; } });
-  c.onPhase = p => { log(`phase ${p}`); line.state(c.flying(), p); };
+  // also after letting go or parking, which are no phase of a flight
+  let told = 'false idle';
+  const tell = () => { const phase = c.mode === 'fly' ? c.pilot.phase : 'idle', now = `${c.flying()} ${phase}`; if (now !== told) { told = now; line.state(c.flying(), phase); } };
+  c.onPhase = p => { log(`phase ${p}`); tell(); };
   const dir = join(homedir(), '.afk-crew'); mkdirSync(dir, { recursive: true });
   const csv = createWriteStream(join(dir, `msfs-flight-${Date.now()}.csv`)); csv.write('t,phase,lat,lon,alt,agl,ias,vs,pitch,bank,hdg,gs,xtk,thr,ap\n');
-  setInterval(() => { line.readings(c.readings()); }, 250);
+  setInterval(() => { line.readings(c.readings()); tell(); }, 250);
   let n = 0;
   sim.on(s => { if (c.mode === 'fly' && n++ % 5 === 0) csv.write(`${[s.t.toFixed(2), c.pilot.phase, s.lat.toFixed(6), s.lon.toFixed(6), s.alt.toFixed(1), s.agl.toFixed(1), s.ias.toFixed(1), s.vs.toFixed(0), (-s.pit).toFixed(2), (-s.bnk).toFixed(2), s.hdg.toFixed(1), s.gs.toFixed(1), c.pilot.xtk.toFixed(1), s.thr.toFixed(0), s.ap].join()}\n`); });
   const end = why => { c.fail(why); log(`ending: ${why}`); setTimeout(() => process.exit(1), 600); };

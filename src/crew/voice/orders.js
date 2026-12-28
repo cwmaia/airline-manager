@@ -69,6 +69,7 @@ const TO = '(?:to |at |on |of )?';
 const PHRASES = [
   [/^go(?:ing)? around$/, () => ({ do: 'go_around' })],
   [/^(?:my controls?|i have (?:the )?controls?|i have control)$/, () => ({ do: 'my_controls' })],
+  [/^(?:your controls?|you have (?:the )?controls?|you have control|take (?:over|the controls)|you fly(?: it)?)$/, () => ({ do: 'resume' })],
   [/^(?:we are |you are |i'm |you're |we're )?clear(?:ed)? (?:for |to )?(?:take ?-?off)(?: runway [\w ]+)?$/, () => ({ do: 'takeoff' })],
   [new RegExp(`^(?:(?:turn|fly|set|steer|come|go)\\s+)?(?:(left|right)\\s+)?${TO}(?:the )?heading ${TO}(\\d{1,3})(?: degrees)?$`), m => ({ do: 'heading', to: m[2], turn: m[1] })],
   [new RegExp(`^turn (left|right) ${TO}(\\d{2,3})(?: degrees)?$`), m => ({ do: 'heading', to: m[2], turn: m[1] })],

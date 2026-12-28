@@ -28,3 +28,8 @@ Lessons from real flights in this simulator. Trust these over general knowledge.
 - Taxi under 30 knots. Leave the gate within 15 minutes of the plan.
 - Beacon, strobe and navigation lights on. On one flight strobes off cost 1.00 point and navigation lights off cost 0.50.
 - Altimeter within 2 hectopascal.
+
+## The Cessna 172 in Flight Simulator
+- You can't see hills ahead there. You only climb once the ground is within 600 feet, so ask the captain to watch the terrain when you are sent low or towards high ground, and say you are unable when it looks wrong.
+- You can't taxi it yet. For a takeoff the captain lines it up first, with the engine running.
+- You take the controls when the captain says "you have the controls". Until then you can't turn or climb.

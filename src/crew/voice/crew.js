@@ -297,7 +297,8 @@ export class Crew {
       else r = await this.flyer.order(o);
     } catch (e) { console.error(e.message); r = { ok: false, say: "That didn't work, the simulator refused it" }; }
     this.#happened(`${o.do} ${Object.entries(o).filter(([k]) => k !== 'do').map(([, v]) => v).join(' ')}: ${r.ok ? 'done' : 'NOT done'}, ${r.say}`);
-    const back = readBack(o);
+    // a program that reads the order back itself doesn't need me to say it too
+    const back = this.watch?.can && (o.do === 'resume' || (o.to !== undefined && String(r.say).replace(/\D/g, '').includes(String(o.to)))) ? null : readBack(o);
     this.lastAnswer = r.say; setTimeout(() => { this.lastAnswer = null; }, 3000).unref();   // the program may say it once more
     return { ok: Boolean(r.ok), say: r.ok && back ? `${back}. ${r.say ?? ''}`.trim() : r.say ?? (r.ok ? 'Done' : "That didn't work") };
   }
