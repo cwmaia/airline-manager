@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, appendFileSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, appendFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
@@ -13,6 +14,7 @@ const { Initiative } = await import('../src/crew/voice/initiative.js');
 const { sentences, speakable } = await import('../src/crew/voice/words.js');
 const { Brain, TOOLS } = await import('../src/crew/voice/brain.js');
 const { describe } = await import('../src/crew/voice/describe.js');
+const { run, sessionId } = await import('../src/crew/voice/notebook.js');
 const { Memory } = await import('../src/crew/voice/memory.js');
 const { Crew } = await import('../src/crew/voice/crew.js');
 const { createTalkServer } = await import('../src/crew/voice/server.js');
@@ -191,7 +193,7 @@ function fakeClient(answers) {
 const use = (name, input = {}) => ({ content: [{ type: 'tool_use', id: 't1', name, input }], stop: 'tool_use' });
 
 test('Claude has only looking tools and its own logbook, and bad tool input is refused', async () => {
-  assert.deepEqual(TOOLS.map(t => t.name), ['run_check', 'read_flight_computer', 'read_flight_plan', 'remember']);
+  assert.deepEqual(TOOLS.map(t => t.name), ['run_check', 'read_flight_computer', 'read_flight_plan', 'remember', 'ask_project']);
   const client = fakeClient([use('run_check', { check: 'push' }), { text: 'Not yet. The door is open.' }, use('run_check', { check: 'gear up' }), { text: 'Sorry.' }]);
   const ran = [], b = new Brain({ client, tools: { run_check: i => { ran.push(i.check); return 'NOT OK doors'; } } }), heard = [];
   await b.ask('ready?', 'S', s => heard.push(s));
@@ -242,6 +244,34 @@ test('what it is told to remember, and each flight, is there after a restart', a
   const two = start();
   await two.ask('What did we score?');
   assert.match(client.asked.at(-1).system, /touchdown 210[\s\S]*FLE651 scored 9\.1/);
+});
+
+test('a question goes to the project and its answer is spoken when it arrives', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'talk-')), book = join(dir, 'notebook'), far = join(dir, 'far.git'), other = join(dir, 'other');
+  const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, stdio: 'pipe' });
+  git(dir, 'init', '-q', '--bare', '-b', 'main', far); git(dir, 'clone', '-q', far, other);
+  writeFileSync(join(other, 'handbook.md'), 'Carry on teaching pressurization.');
+  git(other, 'add', '.'); git(other, 'commit', '-qm', 'a'); git(other, 'push', '-q', 'origin', 'HEAD:main'); git(dir, 'clone', '-q', far, book);
+  const sim = await fakeXPlane(), sent = [], lines = [];
+  writeFileSync(process.env.CREW_SETTINGS, JSON.stringify({ xplane: { host: '127.0.0.1', port: sim.port, folder: dir } }));
+  const client = fakeClient([use('ask_project', { question: 'Why did the cabin not pressurize?' }), { text: 'Let me ask, one moment.' }, { text: 'About the cabin: both cargo doors were open.' }]);
+  const exec = async (cmd, args, o) => { if (cmd !== 'claude') return run(cmd, args, o); sent.push({ args, input: o.input }); return '{"ok":true}'; };
+  const crew = new Crew({ home: dir, exec, makeBrain: o => new Brain({ ...o, client }), send: (type, d) => type === 'line' && lines.push(d.text) });
+  t.after(() => { crew.close(); sim.close(); });
+  crew.tick = 20; crew.initiative.level = 'quiet'; crew.saveKey(`sk-ant-test-${'x'.repeat(30)}`);
+  assert.equal(sessionId('session_0123456789; rm'), null);
+  crew.saveOptions({ project: 'https://claude.ai/code/session_0123456789abcdef' });
+  crew.run(); await wait(() => crew.watch);
+  crew.memory.add('note', 'Asked about pressurization');
+  await crew.ask('Ask the project why the cabin did not pressurize');
+  assert.deepEqual(sent[0].args, ['-p', '--cloud', 'session_0123456789abcdef', '--output-format', 'json']);
+  const id = sent[0].input.match(/question (\w+)\]/)[1];
+  assert.match(client.asked[0].system, /Carry on teaching pressurization/);
+  await wait(() => { git(other, 'pull', '-q', 'origin', 'main'); return existsSync(join(other, 'logbook.jsonl')); }, 6000);
+  mkdirSync(join(other, 'answers')); writeFileSync(join(other, 'answers', `${id}.md`), 'Both cargo doors were open.');
+  git(other, 'add', '.'); git(other, 'commit', '-qm', 'b'); git(other, 'push', '-q', 'origin', 'HEAD:main');
+  await wait(() => lines.includes('About the cabin: both cargo doors were open.'), 12000);
+  assert.match(client.asked.at(-1).messages.at(-1).content, /\[MOMENT\] The project answered.*Both cargo doors were open/);
 });
 
 test('without a key the crew still speaks up, from fixed words', async t => {

@@ -33,7 +33,7 @@ What you can do
 - Correct switches don't prove the cabin pressurizes. Judge it by cabin altitude and pressure difference.
 - Your handbook and logbook follow below. Use their lessons without being asked, and bring up what the captain found hard or got right before.
 - Use remember when the captain asks you to, or tells you a score, a lasting decision or preference, or shows they have mastered something or keep struggling with it. One short sentence. Don't write down readings or small talk.
-- You know nothing of other conversations the captain has had about this project, beyond the handbook and logbook. If something isn't there, say you don't have it.
+- You don't see the project's longer conversation, only the handbook and logbook. When the captain wants something from there, or asks for work you can't do (fixes, planning, new features, history), say "Let me ask, one moment" and use ask_project. Never use it for anything urgent, and never guess the answer. If it isn't available, say so.
 - Below ten thousand feet keep to the flight. Above it you can chat about the aircraft, the route and what is below.
 - Never invent a reading, a clearance, a score or a career fact. This is a simulator, not real flying advice.`;
 
@@ -43,7 +43,9 @@ export const TOOLS = [
   { name: 'read_flight_computer', description: 'Reads the page now shown on the flight computer screen (CDU). Presses nothing.', eager_input_streaming: true, input_schema: NONE },
   { name: 'read_flight_plan', description: "Today's SimBrief plan: airports, runways, route, cruise altitude, fuel.", eager_input_streaming: true, input_schema: NONE },
   { name: 'remember', description: 'Writes one short note in your own logbook, which you read again before the next flight. Changes nothing in the simulator.', eager_input_streaming: true, input_schema: { type: 'object', properties: { note: { type: 'string', description: 'One sentence that makes sense on its own in a month' } }, required: ['note'], additionalProperties: false } },
+  { name: 'ask_project', description: 'Passes a question or request on to the project: the longer conversation where the captain and Claude built this app and the copilot, with all its notes, code and tools. The answer comes back later, not now.', eager_input_streaming: true, input_schema: { type: 'object', properties: { question: { type: 'string', description: 'The full question or request, understandable without this conversation' } }, required: ['question'], additionalProperties: false } },
 ];
+const TEXT = { remember: 'note', ask_project: 'question' };                   // tools that need a text
 
 export class Brain {
   // tools: { name: async input => string }
@@ -111,7 +113,7 @@ export class Brain {
   async #run(call) {
     const reply = (content, is_error = false) => ({ type: 'tool_result', tool_use_id: call.id, content, ...(is_error ? { is_error } : {}) });
     const def = TOOLS.find(t => t.name === call.name), allowed = def?.input_schema.properties.check?.enum;
-    if (!def || (def.name === 'remember' && typeof call.input?.note !== 'string') || (allowed && !allowed.includes(call.input?.check))) return reply('Unknown tool or input.', true);
+    if (!def || (TEXT[def.name] && typeof call.input?.[TEXT[def.name]] !== 'string') || (allowed && !allowed.includes(call.input?.check))) return reply('Unknown tool or input.', true);
     try { return reply(await this.tools[call.name](call.input)); } catch (e) { return reply(e.message, true); }
   }
 

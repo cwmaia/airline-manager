@@ -14,20 +14,23 @@ import { pushCheck, takeoffCheck, cabinCheck, stableCheck, summary } from './che
 import { Brain, MODELS, DEFAULT_MODEL, plainError } from './brain.js';
 import { describe } from './describe.js';
 import { VOICES } from './speech.js';
+import { Notebook, sessionId } from './notebook.js';
 import { Memory } from './memory.js';
 import { Initiative, LEVELS } from './initiative.js';
 
 export const HOME = process.env.CREW_HOME || join(homedir(), '.afk-crew');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-export const TALK_DEFAULTS = { model: DEFAULT_MODEL, voice: 'michael', takeoffCallouts: true, sayCopilot: true, talkative: 'normal', talkCommand: 'afk/crew/talk' };
+export const TALK_DEFAULTS = { model: DEFAULT_MODEL, voice: 'michael', takeoffCallouts: true, sayCopilot: true, talkative: 'normal', project: '', talkCommand: 'afk/crew/talk' };
 const FIXED = ['Eighty knots', 'V 1', 'Rotate', 'Positive rate', 'Ten thousand feet, climbing', 'One thousand. Stable', 'Five hundred'];
 
 export class Crew {
-  constructor({ home = HOME, speech = null, send = () => {}, fetchImpl = fetch, makeBrain = o => new Brain(o) } = {}) {
+  constructor({ home = HOME, speech = null, send = () => {}, fetchImpl = fetch, makeBrain = o => new Brain(o), exec } = {}) {
     Object.assign(this, { home, speech, send, fetchImpl, makeBrain });
     this.options = this.#load();
     this.callouts = new Callouts({ takeoff: this.options.takeoffCallouts });
-    this.memory = new Memory(home); this.caught = new Set();
+    this.notebook = new Notebook(join(home, 'notebook'), { exec });
+    // with a shared notebook, the handbook and logbook live there
+    this.memory = new Memory(this.notebook.linked ? this.notebook.dir : home); this.news = []; this.caught = new Set();
     this.initiative = new Initiative({ level: this.options.talkative });
     this.thinking = 0; this.quietAt = 0; this.holding = false;
     this.queue = []; this.copilot = []; this.plan = null; this.watch = null; this.turn = 0; this.closed = false; this.spent = 0;
@@ -41,6 +44,7 @@ export class Crew {
     const next = { ...this.options };
     if (MODELS[o.model]) next.model = o.model;
     if (o.voice in VOICES) next.voice = o.voice;
+    if (o.project === '' || sessionId(o.project)) next.project = o.project && sessionId(o.project);
     if (o.talkative in LEVELS) next.talkative = o.talkative;
     for (const k of ['takeoffCallouts', 'sayCopilot']) if (typeof o[k] === 'boolean') next[k] = o[k];
     if (/^[\w/.-]{3,100}$/.test(o.talkCommand ?? '')) next.talkCommand = o.talkCommand;
@@ -69,7 +73,7 @@ export class Crew {
   status() {
     return {
       xplane: Boolean(this.watch), aircraft: this.watch?.aircraft ?? null, known: this.watch?.profile?.id === 'zibo738',
-      unread: this.watch?.missing.length ?? 0, talkButton: Boolean(this.watch?.talkReady), speech: Boolean(this.speech), key: this.hasKey(),
+      unread: this.watch?.missing.length ?? 0, talkButton: Boolean(this.watch?.talkReady), speech: Boolean(this.speech), notebook: this.notebook.linked, key: this.hasKey(),
       plan: this.plan ? briefing(this.plan) : null, cost: this.spent + (this.brain?.cost ?? 0), options: this.options,
     };
   }
@@ -77,6 +81,7 @@ export class Crew {
   // ---- X-Plane
   async run() {
     this.prepareCallouts();
+    this.#share();
     this.loadPlan().catch(() => {});
     while (!this.closed) {
       try { await this.#fly(); } catch (e) { this.why = e.message; }
@@ -152,6 +157,17 @@ export class Crew {
     return { text, ms: Date.now() - t };
   }
 
+  // Keeps the shared notebook up to date: often while a question is out, otherwise once a minute.
+  async #share() {
+    if (!this.notebook.linked) return;
+    while (!this.closed) {
+      try { await this.notebook.sync(); this.shareError = null; } catch (e) { if (this.shareError !== e.message) console.error(this.shareError = e.message); }
+      for (const a of this.notebook.answers()) this.news.push({ brief: `The project answered the question "${a.question}". Tell the captain, starting with what it is about. The answer: ${a.text}`, fallback: `The project answered: ${a.text}` });
+      for (const q of this.notebook.overdue(10 * 60_000)) this.news.push({ brief: `The project has not answered "${q.question}" yet after ten minutes. Tell the captain in one sentence; the answer will come when it is ready.`, fallback: 'No answer from the project yet.' });
+      for (let i = 0; i < (this.notebook.waiting.size ? 5 : 60) && !this.closed; i++) await sleep(this.tick ?? 1000);
+    }
+  }
+
   // One logbook line per flight, written as soon as the aircraft has slowed down.
   #log(s) {
     const p = this.seen;
@@ -176,7 +192,8 @@ export class Crew {
   // The crew starts talking itself, once nobody else is and a pause has passed.
   #speakUp(s) {
     const free = !this.holding && !this.thinking && !this.speakingNow && Date.now() > this.quietAt + 6000;
-    const m = this.initiative.feed(s, this.plan, { free });
+    const calm = s.onGround ? !(s.gsKt > 35) : !(s.aglFt < 3000);
+    const m = this.initiative.feed(s, this.plan, { free }) ?? (free && calm ? this.news.shift() : null);
     if (!m) return;
     if (m.items) { this.#note(m.items); this.send('check', { check: m.check, items: m.items }); }
     if (m.say) return this.say(m.say);
@@ -227,6 +244,10 @@ export class Crew {
         return (await new Fmc(this.watch.x, style).screen()).join('\n');
       },
       remember: ({ note }) => { this.#write('note', note); return 'Written down.'; },
+      ask_project: async ({ question }) => {
+        await this.notebook.ask(this.options.project, question, describe(this.watch?.state(), { copilot: this.copilot }));
+        return 'Sent. The answer comes later and you will be told when it is there.';
+      },
       read_flight_plan: () => (this.plan ? `${briefing(this.plan)}\nRoute: ${this.plan.route}\nElevations: ${this.plan.from} ${this.plan.waypoints[0].elev} ft, ${this.plan.to} ${this.plan.waypoints.at(-1).elev} ft` : 'No SimBrief plan is loaded.'),
     };
   }
