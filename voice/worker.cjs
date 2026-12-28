@@ -4,6 +4,7 @@ const { parentPort, workerData } = require('node:worker_threads');
 const { join } = require('node:path');
 const { existsSync } = require('node:fs');
 const sherpa = require('sherpa-onnx-node');
+const { trim, sane } = require('./sound.cjs');
 const { role, dir, threads } = workerData;
 
 let engine;
@@ -13,7 +14,7 @@ if (role === 'hear') {
     featConfig: { sampleRate: 16000, featureDim: 80 },
     modelConfig: { transducer: { encoder: join(dir, 'encoder.int8.onnx'), decoder: join(dir, 'decoder.int8.onnx'), joiner: join(dir, 'joiner.int8.onnx') }, tokens: join(dir, 'tokens.txt'), numThreads: threads, provider: 'cpu', modelType: 'nemo_transducer', ...(guided ? { modelingUnit: 'bpe', bpeVocab } : {}) },
   };
-  const search = { decodingMethod: 'modified_beam_search', maxActivePaths: 4, hotwordsScore: 2 };
+  const search = { decodingMethod: 'modified_beam_search', maxActivePaths: 4, hotwordsScore: 1.5 };
   engine = new sherpa.OfflineRecognizer({ ...config, ...(guided ? search : {}) });
   // the plain way hears short words like "yes" better, the guided way hears names
   let now = guided;
@@ -27,12 +28,17 @@ if (role === 'hear') {
 
 const jobs = {
   hear({ samples, words }) {
-    const help = guided && Boolean(words?.length);
-    engine.expect(help);
-    const s = help ? engine.createStream(words.join('/')) : engine.createStream();
-    s.acceptWaveform({ sampleRate: 16000, samples });
-    engine.decode(s);
-    return { text: engine.getResult(s).text.trim() };
+    const sound = trim(samples), listen = names => {
+      engine.expect(Boolean(names));
+      const s = names ? engine.createStream(names) : engine.createStream();
+      s.acceptWaveform({ sampleRate: 16000, samples: sound });
+      engine.decode(s);
+      return engine.getResult(s).text.trim();
+    };
+    const plain = listen();
+    if (!guided || !words?.length || !plain) return { text: plain };
+    const named = listen(words.join('/'));   // hears names, but may invent them in a pause: the plain result is the judge
+    return { text: sane(named, plain, words) ? named : plain };
   },
   speak({ text, voice, speed }) {
     const a = engine.generate({ text, sid: voice, speed });

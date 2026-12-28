@@ -22,7 +22,7 @@ const { run, sessionId } = await import('../src/crew/voice/notebook.js');
 const { Memory } = await import('../src/crew/voice/memory.js');
 const { Crew, isStop } = await import('../src/crew/voice/crew.js');
 const { hearOrder, hearOrders, makeOrder, yesOrNo } = await import('../src/crew/voice/orders.js');
-const { vocabulary } = await import('../src/crew/voice/vocabulary.js');
+const { pageWords, repair, vocabulary } = await import('../src/crew/voice/vocabulary.js');
 const { Copilot } = await import('../src/crew/voice/copilot.js');
 const { Hands } = await import('../src/bridge/xplane/hands.js');
 const { serve } = await import('../src/bridge/xplane/desk.js');
@@ -629,4 +629,28 @@ test('one voice: told lines are spoken as they are, and silent means only when a
   assert.match(crew.brain.messages[0].content, /you told the captain: Set the flaps/);
   // the engine-start greeting that started a second conversation stays away
   const ini = new Initiative({ level: 'silent' }); assert.equal(talkative(ini, [{ secs: 30 }, { secs: 60, engines: [true] }], { known: false, engines: [false] }, null).length, 0);
+});
+
+test('radio phrases heard almost right are put right, and other talk is left alone', () => {
+  assert.equal(repair('Continue to T Bart, heading 010. Resume on Navigation.'), 'Continue to T Bart, heading 010. resume own navigation.');
+  assert.equal(repair('Climber maintains sixteen thousand.'), 'climb and maintain sixteen thousand.');
+  assert.equal(repair('Old short of runway one night.'), 'hold short of runway one niner.');
+  assert.equal(repair('Squat 4621.'), 'squawk 4621.');
+  for (const t of ['I had the runway lights last night.', 'We walk for 20 minutes.', 'What a climb.', 'Turn on navigation lights.']) assert.equal(repair(t), t);
+  assert.deepEqual(pageWords('# Now\nWords to expect: Teems, T Bart, Vaughn\nMore'), ['Teems', 'T Bart', 'Vaughn']);
+  assert.deepEqual(pageWords(''), []);
+});
+
+test('a pause before speaking goes out, and invented names are not believed', async () => {
+  const { trim, sane } = (await import('../voice/sound.cjs')).default;
+  const tone = Float32Array.from({ length: 16000 }, (_, i) => Math.sin(i / 5) * 0.3), clip = new Float32Array(16000 * 8);
+  for (let i = 0; i < clip.length; i++) clip[i] = Math.sin(i * 1.7) * 0.003;
+  clip.set(tone, 16000 * 5);
+  const out = trim(clip);
+  assert.ok(out.length >= 16000 && out.length < 16000 * 1.8, `${out.length / 16000} s left`);
+  assert.equal(trim(tone).length, tone.length);   // nothing but speech stays whole
+  const words = ['Quantico', 'T Bart', 'Keflavik'];
+  assert.equal(sane('Quantico Quantico Quantico what altitude do you want', 'What altitude do you want?', words), false);
+  assert.equal(sane('Take us back to Keflavik.', 'Take us back to Kepler.', words), true);
+  assert.equal(sane('Continue to T Bart, heading one zero zero.', 'Continue to the bar, heading 100.', words), true);
 });

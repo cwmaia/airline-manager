@@ -17,7 +17,7 @@ import { Copilot } from './copilot.js';
 import { TalkKey, KEYS } from './key.js';
 import { Brain, MODELS, DEFAULT_MODEL, plainError } from './brain.js';
 import { describe } from './describe.js';
-import { vocabulary } from './vocabulary.js';
+import { pageWords, repair, vocabulary } from './vocabulary.js';
 import { VOICES } from './speech.js';
 import { Notebook, sessionId } from './notebook.js';
 import { Memory } from './memory.js';
@@ -196,7 +196,7 @@ export class Crew {
   async heard(pcm) {
     if (!this.speech) throw Object.assign(new Error('Speech is not installed yet: run npm run talk:setup'), { status: 409 });
     if (pcm.length < 16000 * 2 * 0.3) return { text: '' };
-    const t = Date.now(), text = await this.speech.hear(pcm, pcm.length > 16000 * 2 * 1.6 ? this.#expected() : []);   // in a bare "yes" it would find words that aren't there
+    const t = Date.now(), text = repair(await this.speech.hear(pcm, pcm.length > 16000 * 2 * 1.6 ? [...new Set([...pageWords(this.notebook.now()), ...this.#expected()])] : []));   // in a bare "yes" it would find words that aren't there
     if (this.options.keepSound) this.#keep(pcm, text, t);
     if (!/[a-z0-9]/i.test(text)) { this.say('Say again, captain?'); return { text: '' }; }
     this.ask(text, t).catch(e => console.error(e.message));
