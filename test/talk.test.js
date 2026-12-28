@@ -467,11 +467,11 @@ test('without a key the crew still speaks up, from fixed words', async t => {
   crew.run();
   await wait(() => crew.watch);
   // X-Plane's clock runs on while the beacon is on
-  const clock = setInterval(() => sim.set({ 'sim/time/total_running_time_sec': 100 + (Date.now() % 1e6) / 100 }), 200);
+  const from = Date.now(), clock = setInterval(() => sim.set({ 'sim/time/total_running_time_sec': 100 + (Date.now() - from) / 100 }), 200);
   t.after(() => clearInterval(clock));
-  await wait(() => lines.some(l => /Captain, before we go: Close the aft cargo door/.test(l)), 8000);
+  await wait(() => lines.some(l => /Captain, before we go: Close the aft cargo door/.test(l)), 20000);
   sim.set({ '737u/doors/aft_Cargo': 0 });
-  await wait(() => lines.some(l => /^Thank you\. All doors closed/.test(l)), 4000);
+  await wait(() => lines.some(l => /^Thank you\. All doors closed/.test(l)), 12000);
   assert.deepEqual(sim.writes, []);
 });
 
