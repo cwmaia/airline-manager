@@ -668,17 +668,18 @@ test('cabin trouble in the cruise brings it down to 10,000 feet', () => {
 
 test('a 1,560 m runway: down early, hard on the brakes, stopped with room left', () => {
   for (const wind of [null, { n: 0, e: 0 }, { n: -4, e: 3 }]) {
-    const r = fly({ id: 'zibo738', arrNm: 1560 / 1852, massKg: 51000, ils: false, wind, legsNm: 120, cruiseFt: 9000 });
+    const r = fly({ id: 'zibo738', arrNm: 1560 / 1852, massKg: 51000, ils: false, wind, legsNm: 120, cruiseFt: 9000, setup: jet => { jet.cushion = 0.2; } });
     const { along, len } = onLeg(r.arr, r.arr.far, r.jet);
     assert.match(r.text, /Short runway/);
     assert.ok(along > 0 && along < len - 0.08, `stopped ${Math.round((len - along) * 1852)} m before the end`);
     assert.ok(Math.abs(r.jet.tdVs) < 420);
+    assert.equal(r.flight.goArounds, 0);
   }
 });
 
 test('floating too far over a short runway ends in another try', () => {
   const r = fly({ id: 'zibo738', arrNm: 1560 / 1852, massKg: 51000, ils: false, legsNm: 120, cruiseFt: 9000,
-    each: (jet, flight) => { jet.cushion = flight.goArounds ? 0 : 0.9; } });
+    each: (jet, flight) => { jet.cushion = flight.goArounds ? 0.2 : 2.5; } });
   assert.match(r.text, /still flying/); assert.equal(r.flight.goArounds, 1);
   assert.equal(r.flight.phase, 'done');
 });
@@ -689,6 +690,7 @@ test('a hop to the next airport, 20 miles away: low, slow and on the runway', ()
     const dep = runway('10', 63.985, -22.655, dc, 1.65), arr = runway('01', ac > 180 ? 64.122 : 64.136, ac > 180 ? -21.9362 : -21.9389, ac, 1566 / 1852);
     const plan = { from: 'BIKF', to: 'BIRK', cruiseFt: 3000, hop: true, waypoints: [{ ident: 'BIKF', ...dep }, { ident: 'BIRK', ...arr }] };
     const jet = new FakeJet({ p, dep, arr, elevFt: 48, massKg: 50000 });
+    jet.cushion = 0.2;
     jet.fmsLegs = plan.waypoints;
     const flight = new JetFlight({ profile: p, plan, dep, arr, arrElevFt: 48, crew: jet.crew(), massKg: 50000, ils: null });
     let n = 0, top = 0, east = -99;
@@ -702,7 +704,17 @@ test('a hop to the next airport, 20 miles away: low, slow and on the runway', ()
 });
 
 test('a steep 3.5 degree glideslope onto a short runway', () => {
-  const r = fly({ id: 'zibo738', arrNm: 1561 / 1852, massKg: 50000, legsNm: 120, cruiseFt: 9000, setup: jet => { jet.slope = 3.5; }, glideDeg: 3.5 });
+  const r = fly({ id: 'zibo738', arrNm: 1561 / 1852, massKg: 50000, legsNm: 120, cruiseFt: 9000, setup: jet => { jet.slope = 3.5; jet.cushion = 0.2; }, glideDeg: 3.5 });
   assert.match(r.text, /Glideslope captured/); assert.match(r.text, /500, stable/); assert.equal(r.flight.goArounds, 0);
   goodLanding(r);
+});
+
+test('a short runway: down within 600 m, also when the air cushion holds it up', () => {
+  // Seen live at Reykjavik: hovering at 3 ft for 300 m until the go-around.
+  for (const cushion of [0.15, 0.3, 0.5]) {
+    let m;
+    fly({ id: 'zibo738', arrNm: 1561 / 1852, massKg: 47000, legsNm: 120, cruiseFt: 9000, glideDeg: 3.5, setup: jet => { jet.slope = 3.5; jet.cushion = cushion; },
+      each: (jet, f) => { if (f.phase === 'rollout') m ??= onLeg(f.arr, f.arr.far, jet).along * 1852; } });
+    assert.ok(m < 600, `cushion ${cushion}: ${Math.round(m)} m`);
+  }
 });
