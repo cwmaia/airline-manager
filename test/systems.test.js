@@ -167,3 +167,13 @@ test('brakes and tiller use the aircraft own axes where it has them', () => {
   own.brakes(0);
   assert.equal(x.values.get('laminar/B738/axis/right_toe_brake'), 0);
 });
+
+test('cockpit lights: a dark cockpit is lit, lights the captain dimmed stay dimmed', async () => {
+  const panel = 'laminar/B738/electric/panel_brightness', generic = 'laminar/B738/electric/generic_brightness';
+  const x = new FakeClient({ [panel]: [0, 0.2, 0, 0], [generic]: [0, 0, 0, 0, 0, 0, 0.1, 0, 0] });
+  const sys = new Systems(x, PROFILES.find(p => p.id === 'zibo738'), quiet);
+  assert.equal(await sys.cockpitLights(), true);
+  assert.deepEqual(x.values.get(panel), [0.75, 0.2, 0.75, 0.75]);
+  assert.equal(x.values.get(generic)[6], 0.1);
+  assert.equal(await sys.cockpitLights(), false);
+});

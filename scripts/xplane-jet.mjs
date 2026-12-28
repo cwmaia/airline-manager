@@ -435,7 +435,7 @@ async function main() {
   if (!taxiOnly) set({ hsi: 0 });
   // A switched-off autothrottle ignores the speed button.
   if (lateWrites.length) xp.set(lateWrites);
-  if (await sys.cockpitLights()) say('Cockpit lights on.');
+  if (!airborne && await sys.cockpitLights()) say('Cockpit lights on.');
   if (!taxiOnly && profile.autopilot.at.arm && sys.apStatus('at') < 0) { await xp.command(profile.autopilot.at.arm); say('Autothrottle armed.'); }
   if (airborne) {
     if (args.practice && v('paused')) {

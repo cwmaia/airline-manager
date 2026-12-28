@@ -181,10 +181,15 @@ export class Systems {
   dialShows(dial) { return this.raw(this.p.dialShows?.[dial] ?? this.dials[dial]); }
 
   // Panel lights on, so the captain can read the instruments at night.
+  // Lights somebody has already set, however dim, stay as they are.
   async cockpitLights() {
     if (!this.p.cockpitLights) return false;
-    await this.x.lookup([...new Set(this.p.cockpitLights.map(w => w[0]))]);
-    this.x.set(this.p.cockpitLights);
+    const names = [...new Set(this.p.cockpitLights.map(w => w[0]))];
+    await this.x.lookup(names);
+    const now = Object.fromEntries(await Promise.all(names.map(async n => [n, await this.x.get(n)])));
+    const off = this.p.cockpitLights.filter(([n, , i]) => !((Array.isArray(now[n]) ? now[n][i ?? 0] : now[n]) > 0.01));
+    if (!off.length) return false;
+    this.x.set(off);
     return true;
   }
 
