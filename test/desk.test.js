@@ -66,14 +66,14 @@ test("the crew's own words: go_around, heading with to, taxi to a gate, land on 
   await desk.take({ id: 2, do: 'heading', to: 270 }); await desk.take({ id: 3, do: 'go_around' });
   assert.deepEqual(started[0].got.map(m => [m.do, m.value]), [['heading', 270], ['goaround', undefined]]);
   await desk.take({ id: 4, do: 'land' });
-  assert.match(sent.at(-1).say, /Which runway at BIRK/);
+  assert.match(sent.at(-1).say, /Which runway at BIRK/); assert.equal(sent.at(-1).id, 4);
   await desk.take({ id: 5, do: 'land', runway: '01' });
   assert.deepEqual(started[1].args.slice(0, 5), ['--here', '--at', 'BIRK', '--arr', '01']);
   started[1].emit('exit', 0);
   await desk.take({ id: 6, do: 'taxi', to: 'Gate A2' });
   assert.ok(started[2].args.includes('--taxi-in') && started[2].args.includes('Gate A2'));
   await desk.take({ id: 7, do: 'gear', to: 'up' });
-  assert.equal(sent.at(-1).ok, false);
+  assert.equal(sent.at(-1).ok, false); assert.equal(sent.at(-1).id, 7);
 });
 
 test('over the pipe: a restarted crew app finds the running flight; a second desk ends', async () => {

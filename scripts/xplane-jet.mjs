@@ -76,12 +76,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Started by the order desk (desk.js) it answers over the process channel. If that
 // channel is lost, it flies on.
 const tell = m => { if (process.connected) process.send(m, () => {}); };
-// The talking crew reads this file, to say aloud what the copilot does.
+// The talking crew reads this file aloud when no order desk is listening.
 const FEED = join(dirname(SETTINGS_PATH), 'copilot-feed.jsonl');
 const log = m => console.log(`[${new Date().toLocaleTimeString()}] ${m}`);   // for the screen only
 const say = m => {
   log(m);
-  tell({ event: 'say', say: m });
+  if (process.connected) return tell({ event: 'say', say: m });   // the desk passes it on; twice would be spoken twice
   try { mkdirSync(dirname(FEED), { recursive: true }); appendFileSync(FEED, JSON.stringify({ t: Date.now(), text: m }) + '\n'); } catch { /* flying matters more */ }
 };
 
@@ -240,13 +240,14 @@ async function main() {
   const runCheck = async list => {
     await sleep(1500);   // first readings
     const bad = list(watch.state(), checkPlan).filter(i => { const pass = i.ok === true || looked.has(i.id); console.log(`  ${pass ? 'ok   ' : i.ok === false ? 'WRONG' : '?    '} ${i.id}: ${i.say}${i.fix && !pass ? `. ${i.fix}` : ''}`); return !pass; });
-    say(bad.length ? `Check not passed: ${bad.map(i => i.fix ?? i.say).join('; ')}.` : 'Check passed.');
+    if (bad.length) say(`Check not passed: ${bad.map(i => i.fix ?? i.say).join('; ')}.`);
+    else (process.connected ? log : say)('Check passed.');   // the desk's "done" already says so
     return !bad.length;
   };
   if (args['gate-check'] || args['takeoff-check']) {
     if (!watch) throw new Error(`I have no such check for the ${profile.name}.`);
     const passed = await runCheck(args['gate-check'] ? pushCheck : takeoffCheck);
-    xp.close(); process.exit(passed ? 0 : 1);
+    xp.close(); setTimeout(() => process.exit(passed ? 0 : 1), 200); return;   // lets the last words out
   }
 
   // ---- Parked: put the plan into the aircraft.
@@ -389,7 +390,7 @@ async function main() {
   process.on('message', m => {
     if (!m?.do) return;
     const answer = r => tell({ id: m.id, ...r });
-    if (m.do === 'mine') { answer({ ok: true, say: airborne || v('ias') > 60 ? 'Your controls. The autopilot stays as it is.' : 'Your controls.' }); say('Your controls.'); finish(0); return; }
+    if (m.do === 'mine') { answer({ ok: true, say: airborne || v('ias') > 60 ? 'Your controls. The autopilot stays as it is.' : 'Your controls.' }); log('Your controls.'); finish(0); return; }
     if (!flying) {
       if (m.do === 'stop') { answer({ ok: true, say: 'Stopped, we stay here.' }); sys.brakes(0.3); sys.parkingBrake(true).catch(() => {}).finally(() => finish(0)); return; }
       answer({ ok: false, say: 'I am still getting ready.' }); return;

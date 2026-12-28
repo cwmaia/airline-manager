@@ -43,7 +43,7 @@ export class Desk {
 
   async take(m) {
     if (!m || typeof m.do !== 'string') return;
-    const say = (ok, text) => this.send({ id: m.id, ok, say: text });
+    const { id } = m, say = (ok, text) => this.send({ id, ok, say: text });
     try {
       m = this.#translate(m);
       if (typeof m === 'string') return say(false, m);
