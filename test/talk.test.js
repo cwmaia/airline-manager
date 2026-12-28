@@ -345,6 +345,9 @@ test('the crew watches a simulated Zibo, answers, and never writes to it', async
   assert.match(client.asked[0].messages[0].content, /OPEN: aft cargo door/);
   assert.match(client.asked[1].messages[2].content[0].content, /NOT OK doors: aft cargo door open/);
 
+  const time = JSON.parse(readFileSync(join(home, 'talk-times.jsonl'), 'utf8').split('\n')[0]);
+  assert.ok(time.heardMs <= time.thoughtMs && time.thoughtMs <= time.spokenMs && !JSON.stringify(time).includes('push'));
+
   // the copilot program's lines are spoken, half-written ones wait
   writeFileSync(join(home, 'copilot-feed.jsonl'), '{"t":1,"text":"Taxi to runway zero five"}\n{"t":2,"te');
   await wait(() => said.includes('Taxi to runway zero five'));

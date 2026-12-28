@@ -38,7 +38,8 @@ class Engine {
 export const speechInstalled = () => existsSync(join(VOICE_DIR, 'node_modules', 'sherpa-onnx-node')) && Object.values(MODELS).every(m => existsSync(join(MODELS_DIR, m, 'tokens.txt')));
 
 export class Speech {
-  constructor({ threads = 4 } = {}) { this.hearing = new Engine('hear', threads); this.speaking = new Engine('speak', threads); this.cache = new Map(); }
+  // measured on the PC it runs on: 8 threads speak 30% sooner than 4, 12 add nothing
+  constructor({ threads = 8 } = {}) { this.hearing = new Engine('hear', Math.min(threads, 4)); this.speaking = new Engine('speak', threads); this.cache = new Map(); }
   ready() { return Promise.all([this.hearing.ready, this.speaking.ready]); }
 
   // pcm: 16 kHz mono, 16 bit

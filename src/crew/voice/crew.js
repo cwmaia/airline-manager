@@ -1,6 +1,6 @@
 // The talking crew: joins X-Plane, the fixed callouts, hearing, Claude and the
 // voice. It watches and talks; it has no way to move a control.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, openSync, readSync, closeSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, statSync, openSync, readSync, closeSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { XPlaneClient } from '../../bridge/xplane/webapi.js';
@@ -168,6 +168,9 @@ export class Crew {
     }
   }
 
+  // How long answers take, without what was said: to compare the models.
+  #time(entry) { try { appendFileSync(join(this.home, 'talk-times.jsonl'), `${JSON.stringify({ t: Date.now(), ...entry })}\n`); } catch (e) { console.error(e.message); } }
+
   // One logbook line per flight, written as soon as the aircraft has slowed down.
   #log(s) {
     const p = this.seen;
@@ -211,10 +214,10 @@ export class Crew {
     const key = this.#key();
     if (!key && !this.brain) return moment ? fallback && this.say(fallback) : this.say('I need an A P I key before I can talk. Please add it in the crew window.');
     this.brain ??= this.makeBrain({ apiKey: key, model: this.options.model, tools: this.#tools(), knowledge: this.memory.text() });
-    if (!moment) this.first = { turn, startedAt };
+    if (!moment) this.first = { turn, startedAt, heardMs: Date.now() - startedAt };
     this.thinking++;
     try {
-      await this.brain.ask(text, describe(this.watch?.state(), { copilot: this.copilot }), s => { if (turn === this.turn) this.say(s, { turn }); }, abort.signal, { moment });
+      await this.brain.ask(text, describe(this.watch?.state(), { copilot: this.copilot }), s => { if (this.first?.turn === turn) this.first.thoughtMs ??= Date.now() - this.first.startedAt; if (turn === this.turn) this.say(s, { turn }); }, abort.signal, { moment });
     } catch (e) {
       console.error(e.message);
       const words = moment ? fallback : plainError(e);
@@ -270,7 +273,7 @@ export class Crew {
     const sound = this.speech && await this.speech.speak(job.text, { voice: this.options.voice, keep: FIXED.includes(job.text) }).catch(e => (console.error(e.message), null));
     if (job.turn !== undefined && job.turn !== this.turn) return;                // cut off meanwhile
     const ms = this.first && job.turn === this.first.turn ? Date.now() - this.first.startedAt : undefined;
-    if (ms !== undefined) this.first = null;
+    if (ms !== undefined) { this.#time({ model: this.options.model, heardMs: this.first.heardMs, thoughtMs: this.first.thoughtMs, spokenMs: ms }); this.first = null; }
     // the window plays one after another, so count how long it will be talking
     const secs = sound ? Buffer.byteLength(sound.pcm, 'base64') / 2 / sound.rate : job.text.length / 14;
     this.quietAt = Math.max(this.quietAt, Date.now()) + secs * 1000;
