@@ -13,6 +13,7 @@ const { Initiative } = await import('../src/crew/voice/initiative.js');
 const { sentences, speakable } = await import('../src/crew/voice/words.js');
 const { Brain, TOOLS } = await import('../src/crew/voice/brain.js');
 const { describe } = await import('../src/crew/voice/describe.js');
+const { Memory } = await import('../src/crew/voice/memory.js');
 const { Crew } = await import('../src/crew/voice/crew.js');
 const { createTalkServer } = await import('../src/crew/voice/server.js');
 const { fakeXPlane } = await import('./helpers/fake-xplane.js');
@@ -189,8 +190,8 @@ function fakeClient(answers) {
 }
 const use = (name, input = {}) => ({ content: [{ type: 'tool_use', id: 't1', name, input }], stop: 'tool_use' });
 
-test('Claude has only looking tools, and bad tool input is refused', async () => {
-  assert.deepEqual(TOOLS.map(t => t.name), ['run_check', 'read_flight_computer', 'read_flight_plan']);
+test('Claude has only looking tools and its own logbook, and bad tool input is refused', async () => {
+  assert.deepEqual(TOOLS.map(t => t.name), ['run_check', 'read_flight_computer', 'read_flight_plan', 'remember']);
   const client = fakeClient([use('run_check', { check: 'push' }), { text: 'Not yet. The door is open.' }, use('run_check', { check: 'gear up' }), { text: 'Sorry.' }]);
   const ran = [], b = new Brain({ client, tools: { run_check: i => { ran.push(i.check); return 'NOT OK doors'; } } }), heard = [];
   await b.ask('ready?', 'S', s => heard.push(s));
@@ -207,6 +208,40 @@ test('a moment is marked, so Claude does not take it for the captain', async () 
   await new Brain({ client, tools: {} }).ask('The beacon is on.', 'S', t => heard.push(t), undefined, { moment: true });
   assert.match(client.asked[0].messages[0].content, /^\[MOMENT\] The beacon is on/);
   assert.deepEqual(heard, ['Captain, could you close the aft cargo door?']);
+});
+
+test('the crew reads its handbooks and logbook at every start', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'talk-')), m = new Memory(dir);
+  assert.match(m.text(), /Cargo doors: both were open[\s\S]*Notes\n- nothing yet/);
+  writeFileSync(join(dir, 'handbook.md'), 'Coach in small steps.');
+  const a = m.add('note', 'Prefers flaps 30\nlandings'); m.add('flight', 'CYHZ to CYYZ');
+  appendFileSync(m.path, 'broken line\n');
+  const text = new Memory(dir).text();
+  assert.match(text, /Coach in small steps/);
+  assert.match(text, /## Flights\n- [\d-]+: CYHZ to CYYZ[\s\S]*## Notes\n- [\d-]+: Prefers flaps 30 landings/);
+  m.remove(a.t);
+  assert.deepEqual(m.entries().map(e => e.text), ['CYHZ to CYYZ']);
+});
+
+test('what it is told to remember, and each flight, is there after a restart', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'talk-')), sim = await fakeXPlane();
+  writeFileSync(process.env.CREW_SETTINGS, JSON.stringify({ xplane: { host: '127.0.0.1', port: sim.port, folder: dir } }));
+  const client = fakeClient([use('remember', { note: 'FLE651 scored 9.1' }), { text: 'Noted.' }, { text: 'Nine point one.' }]);
+  const start = () => { const c = new Crew({ home: dir, makeBrain: o => new Brain({ ...o, client }) }); c.options.talkative = c.initiative.level = 'quiet'; c.saveKey(`sk-ant-test-${'x'.repeat(30)}`); return c; };
+  const one = start();
+  t.after(() => { one.close(); sim.close(); });
+  one.run(); one.plan = PLAN;
+  await wait(() => one.seen);
+  const T = 'sim/time/total_running_time_sec', G = 'sim/flightmodel/failures/onground_any', V = 'sim/flightmodel/position/vh_ind_fpm', S = 'sim/flightmodel/position/groundspeed', A = 'sim/cockpit2/gauges/indicators/altitude_ft_pilot';
+  sim.set({ [G]: 0, [T]: 200, [S]: 80, [V]: 1500 }); await wait(() => one.seen.simTime === 200);
+  sim.set({ [T]: 1000, [A]: 2400, [V]: -210 }); await wait(() => one.seen.simTime === 1000);
+  sim.set({ [T]: 1001, [G]: 1, [V]: 0 }); await wait(() => one.seen.simTime === 1001);
+  sim.set({ [T]: 1030, [S]: 8 }); await wait(() => one.memory.entries().length === 1);
+  assert.match(one.memory.entries()[0].text, /^CYHZ to CYYZ, .*14 minutes, up to 2400 ft, touchdown 210 feet per minute/);
+  await one.ask('We scored 9.1, remember that');
+  const two = start();
+  await two.ask('What did we score?');
+  assert.match(client.asked.at(-1).system, /touchdown 210[\s\S]*FLE651 scored 9\.1/);
 });
 
 test('without a key the crew still speaks up, from fixed words', async t => {

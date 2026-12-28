@@ -1,5 +1,6 @@
 // The first officer's thinking. Claude sees the aircraft and may look things
-// up; it has no tool that moves anything in the simulator.
+// up; it has no tool that moves anything in the simulator. The one thing it can write is
+// its own logbook.
 import Anthropic from '@anthropic-ai/sdk';
 import { sentences } from './words.js';
 
@@ -30,6 +31,9 @@ What you can do
 - In this version you cannot move switches, fly or use the radio. When something needs setting, say which switch, where it is and why it matters. A separate copilot program may be flying; its messages appear as "copilot program".
 - If the captain asks whether you are ready to push or to take off, use run_check. Don't judge it from memory.
 - Correct switches don't prove the cabin pressurizes. Judge it by cabin altitude and pressure difference.
+- Your handbook and logbook follow below. Use their lessons without being asked, and bring up what the captain found hard or got right before.
+- Use remember when the captain asks you to, or tells you a score, a lasting decision or preference, or shows they have mastered something or keep struggling with it. One short sentence. Don't write down readings or small talk.
+- You know nothing of other conversations the captain has had about this project, beyond the handbook and logbook. If something isn't there, say you don't have it.
 - Below ten thousand feet keep to the flight. Above it you can chat about the aircraft, the route and what is below.
 - Never invent a reading, a clearance, a score or a career fact. This is a simulator, not real flying advice.`;
 
@@ -38,11 +42,13 @@ export const TOOLS = [
   { name: 'run_check', description: 'Runs the fixed checklist against the live aircraft. "push": before pushback. "takeoff": before takeoff. "cabin": is the cabin pressurizing. "approach": is the approach stable.', eager_input_streaming: true, input_schema: { type: 'object', properties: { check: { type: 'string', enum: ['push', 'takeoff', 'cabin', 'approach'] } }, required: ['check'], additionalProperties: false } },
   { name: 'read_flight_computer', description: 'Reads the page now shown on the flight computer screen (CDU). Presses nothing.', eager_input_streaming: true, input_schema: NONE },
   { name: 'read_flight_plan', description: "Today's SimBrief plan: airports, runways, route, cruise altitude, fuel.", eager_input_streaming: true, input_schema: NONE },
+  { name: 'remember', description: 'Writes one short note in your own logbook, which you read again before the next flight. Changes nothing in the simulator.', eager_input_streaming: true, input_schema: { type: 'object', properties: { note: { type: 'string', description: 'One sentence that makes sense on its own in a month' } }, required: ['note'], additionalProperties: false } },
 ];
 
 export class Brain {
   // tools: { name: async input => string }
-  constructor({ apiKey, model = DEFAULT_MODEL, tools, client }) {
+  constructor({ apiKey, model = DEFAULT_MODEL, tools, client, knowledge = '' }) {
+    this.system = knowledge ? `${SYSTEM}\n\n${knowledge}` : SYSTEM;
     this.client = client ?? new Anthropic({ apiKey, timeout: 30_000, maxRetries: 1 });
     this.model = model; this.tools = tools; this.messages = []; this.cost = 0; this.cut = null;
   }
@@ -65,7 +71,7 @@ export class Brain {
     try {
       for (let step = 0; step < 5; step++) {
         const stream = this.client.beta.messages.stream({
-          model: this.model, max_tokens: 4000, system: SYSTEM, tools: TOOLS, messages: this.messages,
+          model: this.model, max_tokens: 4000, system: this.system, tools: TOOLS, messages: this.messages,
           cache_control: { type: 'ephemeral' }, output_config: { effort: 'low' },
           ...(this.model === 'claude-haiku-5-5' ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' }),
         }, { signal });
@@ -105,7 +111,7 @@ export class Brain {
   async #run(call) {
     const reply = (content, is_error = false) => ({ type: 'tool_result', tool_use_id: call.id, content, ...(is_error ? { is_error } : {}) });
     const def = TOOLS.find(t => t.name === call.name), allowed = def?.input_schema.properties.check?.enum;
-    if (!def || (allowed && !allowed.includes(call.input?.check))) return reply('Unknown tool or input.', true);
+    if (!def || (def.name === 'remember' && typeof call.input?.note !== 'string') || (allowed && !allowed.includes(call.input?.check))) return reply('Unknown tool or input.', true);
     try { return reply(await this.tools[call.name](call.input)); } catch (e) { return reply(e.message, true); }
   }
 

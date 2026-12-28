@@ -59,7 +59,7 @@ export class Initiative {
     // true once something has held for so many seconds of flight time
     const held = (id, yes, secs) => { if (!yes) { delete this.since[id]; return false; } this.since[id] ??= s.simTime; return s.simTime - this.since[id] >= secs; };
     const running = s.engines.every(Boolean), stopped = s.engines.every(e => !e);
-    if (s.onGround && !p.onGround) { this.flown = true; this.touchdown = p.vsFpm; this.open = null; this.pending = []; }
+    if (s.onGround && !p.onGround) { this.flown = true; this.touchdown = s.touchdownFpm ?? p.vsFpm; this.open = null; this.pending = []; }
     if (!s.onGround && p.onGround) { this.said.clear(); this.open = null; this.pending = []; }
 
     // parked with the beacon off, and now on again: the next flight

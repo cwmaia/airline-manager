@@ -14,6 +14,7 @@ import { pushCheck, takeoffCheck, cabinCheck, stableCheck, summary } from './che
 import { Brain, MODELS, DEFAULT_MODEL, plainError } from './brain.js';
 import { describe } from './describe.js';
 import { VOICES } from './speech.js';
+import { Memory } from './memory.js';
 import { Initiative, LEVELS } from './initiative.js';
 
 export const HOME = process.env.CREW_HOME || join(homedir(), '.afk-crew');
@@ -26,6 +27,7 @@ export class Crew {
     Object.assign(this, { home, speech, send, fetchImpl, makeBrain });
     this.options = this.#load();
     this.callouts = new Callouts({ takeoff: this.options.takeoffCallouts });
+    this.memory = new Memory(home); this.caught = new Set();
     this.initiative = new Initiative({ level: this.options.talkative });
     this.thinking = 0; this.quietAt = 0; this.holding = false;
     this.queue = []; this.copilot = []; this.plan = null; this.watch = null; this.turn = 0; this.closed = false; this.spent = 0;
@@ -94,8 +96,10 @@ export class Crew {
     this.send('status', this.status());
     try {
       for (let i = 0; !this.closed && client.ws; i++) {
-        for (const c of this.callouts.feed(watch.state(), this.plan)) this.say(c.text, { urgent: c.priority > 1, who: 'callout' });
-        if (i % 10 === 0) { this.#readFeed(); this.#speakUp(watch.state()); }
+        const s = watch.state();
+        this.#log(s);
+        for (const c of this.callouts.feed(s, this.plan)) this.say(c.text, { urgent: c.priority > 1, who: 'callout' });
+        if (i % 10 === 0) { this.#readFeed(); this.#speakUp({ ...s, touchdownFpm: this.touchdownFpm }); }
         // another aircraft was loaded, or its plugins were still starting: look again
         if (i % 50 === 49) {
           const path = decodeBytes(await client.get('sim/aircraft/view/acf_relative_path'));
@@ -148,12 +152,33 @@ export class Crew {
     return { text, ms: Date.now() - t };
   }
 
+  // One logbook line per flight, written as soon as the aircraft has slowed down.
+  #log(s) {
+    const p = this.seen;
+    if (s.paused || s.onGround === undefined || s.simTime === undefined) return;
+    this.seen = s;
+    if (!p) return;
+    if (s.simTime < p.simTime || Math.abs(s.altFt - p.altFt) > 3000) { this.air = null; return; }
+    if (p.onGround && !s.onGround) { this.air ??= { from: s.simTime, top: 0 }; this.touchdownFpm = undefined; }
+    if (!this.air) return;
+    if (!s.onGround) { this.air.top = Math.max(this.air.top, s.altFt); return; }
+    if (!p.onGround) this.touchdownFpm = p.vsFpm;                               // the last reading before the wheels touched
+    if (s.gsKt < 30) {
+      const mins = Math.round((s.simTime - this.air.from) / 60), trip = this.plan ? `${this.plan.from} to ${this.plan.to}` : 'Flight without a plan';
+      if (mins >= 3) this.#write('flight', `${trip}, ${s.aircraft}, ${mins} minutes, up to ${Math.round(this.air.top / 100) * 100} ft${this.touchdownFpm === undefined ? '' : `, touchdown ${Math.round(-this.touchdownFpm)} feet per minute`}. ${this.caught.size ? `Put right or pointed out on the way: ${[...this.caught].join('; ')}` : 'The checks found nothing wrong'}.`);
+      this.air = null; this.caught.clear();
+    }
+  }
+  #write(kind, text) { const e = this.memory.add(kind, text); this.send('logbook', this.memory.entries()); return e; }
+  forget(t) { this.memory.remove(t); this.#dropBrain(); return this.memory.entries(); }
+  #note(items) { for (const i of items) if (i.ok === false) this.caught.add(i.say); }
+
   // The crew starts talking itself, once nobody else is and a pause has passed.
   #speakUp(s) {
     const free = !this.holding && !this.thinking && !this.speakingNow && Date.now() > this.quietAt + 6000;
     const m = this.initiative.feed(s, this.plan, { free });
     if (!m) return;
-    if (m.items) this.send('check', { check: m.check, items: m.items });
+    if (m.items) { this.#note(m.items); this.send('check', { check: m.check, items: m.items }); }
     if (m.say) return this.say(m.say);
     this.#think(m.brief, { moment: true, fallback: m.fallback }).catch(e => console.error(e.message));
   }
@@ -168,7 +193,7 @@ export class Crew {
     const turn = this.turn, abort = this.abort = new AbortController();
     const key = this.#key();
     if (!key && !this.brain) return moment ? fallback && this.say(fallback) : this.say('I need an A P I key before I can talk. Please add it in the crew window.');
-    this.brain ??= this.makeBrain({ apiKey: key, model: this.options.model, tools: this.#tools() });
+    this.brain ??= this.makeBrain({ apiKey: key, model: this.options.model, tools: this.#tools(), knowledge: this.memory.text() });
     if (!moment) this.first = { turn, startedAt };
     this.thinking++;
     try {
@@ -192,6 +217,7 @@ export class Crew {
         const items = (check === 'push' ? pushCheck : takeoffCheck)(s, this.plan);
         this.send('check', { check, items });
         this.initiative.track(check, items);
+        this.#note(items);
         return `${this.plan ? '' : 'No flight plan loaded, so the altitudes could not be compared.\n'}${summary(items, 'Everything passes.')}\n${items.map(i => `${i.ok === null ? 'UNKNOWN' : i.ok ? 'OK' : 'NOT OK'} ${i.id}: ${i.say}${i.fix ? ` -> ${i.fix}` : ''}`).join('\n')}`;
       },
       read_flight_computer: async () => {
@@ -200,6 +226,7 @@ export class Crew {
         if (!style) return 'This aircraft has no flight computer I can read.';
         return (await new Fmc(this.watch.x, style).screen()).join('\n');
       },
+      remember: ({ note }) => { this.#write('note', note); return 'Written down.'; },
       read_flight_plan: () => (this.plan ? `${briefing(this.plan)}\nRoute: ${this.plan.route}\nElevations: ${this.plan.from} ${this.plan.waypoints[0].elev} ft, ${this.plan.to} ${this.plan.waypoints.at(-1).elev} ft` : 'No SimBrief plan is loaded.'),
     };
   }

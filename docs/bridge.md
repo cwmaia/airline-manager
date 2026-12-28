@@ -100,7 +100,7 @@ Speed follows the game clock, so at `TIME_SCALE=2` the C172 flies at twice its s
 
 ### Talking crew
 
-`npm run talk` (or double-click `talk.cmd`) starts a first officer for the Zibo 737 who listens, answers and calls out, in a window on http://localhost:8091 (127.0.0.1 only). It reads X-Plane's web API and has no write path: Claude's tools can run a checklist, read the flight computer screen and read the SimBrief plan, nothing else.
+`npm run talk` (or double-click `talk.cmd`) starts a first officer for the Zibo 737 who listens, answers and calls out, in a window on http://localhost:8091 (127.0.0.1 only). It reads X-Plane's web API and has no write path: Claude's tools can run a checklist, read the flight computer screen, read the SimBrief plan and write a note in its own logbook, nothing else.
 
 Once: `npm run talk:setup` installs the speech engine in `voice/` and two models (about 800 MB, checksums pinned) in `~/.afk-crew/models`. For a talk button in X-Plane, copy `voice/afk-crew.lua` into FlyWithLua's `Scripts` folder and bind "Talk to the crew (hold)". The Anthropic API key is entered in the window and kept in `~/.afk-crew/claude-key`; the page never gets it back.
 
@@ -108,6 +108,7 @@ Once: `npm run talk:setup` installs the speech engine in `voice/` and two models
 - `src/crew/voice/checks.js` holds the checks as plain functions: `pushCheck(state, plan)`, `takeoffCheck`, `cabinCheck(state, fieldFt)`, `stableCheck`. Items are `{ id, ok, say, fix }` where `ok` is `true`, `false` or `null` for "couldn't be checked"; never treat `null` as a pass.
 - `src/crew/voice/callouts.js` makes the spoken callouts from fixed rules, so they work without Claude or the internet.
 - `src/crew/voice/initiative.js` decides when the crew speaks up unasked. Fixed rules pick the moment and the tasks, and watch until each task is done; Claude finds the words. Nothing during takeoff, landing or below 3,000 ft above the ground.
+- `src/crew/voice/memory.js` gives Claude its knowledge at every start: `src/crew/voice/handbook.md` (lessons for everyone), `~/.afk-crew/handbook.md` (about the captain and career, never in the repository) and the logbook `~/.afk-crew/logbook.jsonl`, which the crew writes. New lessons go in a handbook; anything safety-critical also becomes a check in `checks.js`.
 - Another program can have lines spoken by appending `{"t": <ms>, "text": "..."}` lines to `~/.afk-crew/copilot-feed.jsonl`.
 
 ### Airliners: Boeing 737-800 and Airbus A330-300

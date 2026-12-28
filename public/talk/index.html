@@ -18,6 +18,7 @@
   #log{max-height:320px}
   #log .you b{color:var(--acc)}
   form.say{display:flex;gap:10px;margin-top:12px}form.say input{flex:1}
+  #logbook li{display:flex;gap:10px;justify-content:space-between;align-items:start}
   .checks li{padding:4px 0}
   .msg{min-height:1.5em;font-weight:600}
 </style>
@@ -34,6 +35,7 @@
   </section>
   <section aria-labelledby="lh"><div class="head"><h2 id="lh">Intercom</h2><span class="note" id="speed"></span></div><ul class="log" id="log" aria-live="polite"></ul></section>
   <section id="checkbox" hidden aria-labelledby="ch"><div class="head"><h2 id="ch">Last check</h2></div><ul class="log checks" id="checks"></ul></section>
+  <section aria-labelledby="mh"><div class="head"><h2 id="mh">Logbook</h2><span class="note">What I remember between flights</span></div><ul class="log" id="logbook"></ul></section>
   <section aria-labelledby="sh">
     <div class="head"><h2 id="sh">Settings</h2><button class="g s" id="reload" type="button">Load SimBrief plan</button></div>
     <form id="keyform">

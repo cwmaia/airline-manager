@@ -120,5 +120,17 @@ on('check', c => {
   $('checkbox').hidden = false;
   $('checks').replaceChildren(...c.items.map(i => { const li = document.createElement('li'), m = document.createElement('span'); m.className = i.ok ? 'ok' : i.ok === false ? 'bad' : 'warn'; m.textContent = i.ok ? 'OK ' : i.ok === false ? 'FIX ' : 'LOOK '; li.append(m, i.say); return li; }));
 });
+function logbook(all) {
+  if (!all.length) { const li = document.createElement('li'); li.textContent = 'Empty so far. Ask me to remember something.'; return $('logbook').replaceChildren(li); }
+  $('logbook').replaceChildren(...all.slice().reverse().map(e => {
+    const li = document.createElement('li'), text = document.createElement('span'), b = document.createElement('button');
+    text.textContent = `${new Date(e.t).toLocaleDateString()}: ${e.text}`;
+    b.className = 'g s'; b.textContent = 'Forget'; b.onclick = tell(async () => logbook(await post('forget', { t: e.t })), 'Forgotten');
+    li.append(text, b);
+    return li;
+  }));
+}
+on('logbook', logbook);
+logbook(await (await fetch('/api/talk/logbook')).json());
 events.onerror = () => show({ xplane: false });
 openMic();
