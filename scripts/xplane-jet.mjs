@@ -22,6 +22,8 @@
 //   --ofp plan.xml       use this downloaded SimBrief XML instead of the latest plan online
 //   --vspeeds 138/140/149  V1, VR and V2 from the flight computer's takeoff page
 //   --no-lnav            steer the route with the heading knob, not the flight computer
+//   --your-brake         with --taxi-out or --taxi-in: get ready, and go when the captain
+//                        releases the parking brake
 //   --taxi-kt 15         taxi no faster than this
 //   --stand "Gate 9"     park here; otherwise it picks the handiest stand
 //   --practice 12        landing practice: starts a NEW flight 12 nm out on final
@@ -326,7 +328,13 @@ async function main() {
     if (flight.reason) throw new Error(`I cannot taxi: ${flight.reason}.`);
     if (Math.min(...v('n1').slice(0, profile.engines)) < 15) throw new Error('Start both engines first, then run me again.');
     say(flight.brief());
-    if (!await sys.parkingBrake(false)) throw new Error('The parking brake lever did not release.');
+    if (args['your-brake']) {
+      const b = profile.parkBrake, set = () => sys.raw(b.read ?? b.valve) > 0.5;
+      if (!b?.read && !b?.valve) throw new Error('I cannot read the parking brake of this aircraft.');
+      if (!set()) throw new Error('Set the parking brake first; I go when you release it.');
+      say('Ready. I start to taxi when you release the parking brake.');
+      while (set() || v('paused')) await sleep(100);
+    } else if (!await sys.parkingBrake(false)) throw new Error('The parking brake lever did not release.');
     say('Parking brake released. Ctrl+C gives you the controls.');
   }
 
