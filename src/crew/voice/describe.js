@@ -17,6 +17,7 @@ export function describe(s, { copilot = [] } = {}) {
     `Doors: ${open.length ? `OPEN: ${open.join(', ')}` : unread.length ? '' : 'all closed'}${unread.length ? ` unknown: ${unread.join(', ')}` : ''}`,
     `Cabin altitude ${n(s.cabinAltFt, ' ft', 50)}, rate ${n(s.cabinRateFpm, ' fpm', 50)}, difference ${s.cabinDiffPsi?.toFixed(1) ?? 'unknown'} psi, warning light ${yn(s.cabinWarning)}, selector ${s.pressMode ?? 'unknown'}, FLT ALT ${n(s.fltAltFt)}, LAND ALT ${n(s.landAltFt)}`,
     `Bleeds ${yn(s.bleed1)}/${yn(s.bleed2)}, APU bleed ${yn(s.bleedApu)}, packs ${s.packL ?? 'unknown'}/${s.packR ?? 'unknown'}, isolation valve ${s.isolation ?? 'unknown'}`,
+    `Centre tank ${n(s.centreFuelKg === undefined ? undefined : s.centreFuelKg * LB, ' lb', 100)}, centre pump switches ${yn(s.centrePumps?.[1])}/${yn(s.centrePumps?.[2])}, their LOW PRESSURE lights ${yn(s.centreLowPressure?.[1], 'LIT', 'out')}/${yn(s.centreLowPressure?.[2], 'LIT', 'out')}`,
     `Flaps ${s.flaps ?? 'unknown'}, gear ${s.gear ? (s.gear.every(g => g > 0.98) ? 'down' : s.gear.every(g => g < 0.02) ? 'up' : 'moving') : 'unknown'}, parking brake ${yn(s.parkingBrake, 'set', 'released')}, beacon ${yn(s.beacon)}, position lights ${s.positionLight ?? 'unknown'}, autopilot A ${yn(s.autopilot)}`,
     `Selected altitude ${n(s.selAltFt)}, speed ${n(s.selSpeed)}, heading ${n(s.selHeading)}; takeoff flaps ${s.takeoffFlaps ?? 'not entered'}, V1 ${s.v1 ?? 'not entered'}, VR ${s.vr ?? 'not entered'}`,
   );

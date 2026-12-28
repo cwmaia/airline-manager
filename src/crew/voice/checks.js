@@ -34,6 +34,19 @@ function pressurization(s, plan) {
 }
 const simple = (id, ok, good, bad) => item(id, ok, ok ? good : ok === false ? bad : `I can't read the ${id}`);
 
+// Seen live: both centre pump switches on, but no pump running and the tank
+// still full an hour later. So the LOW PRESSURE lights count, not the switches.
+export const CENTRE_FUEL_KG = 450;                           // about 1,000 lb: below this the tank doesn't matter
+function centreFuel(s) {
+  const id = 'centre fuel pumps', { centreFuelKg: kg } = s;
+  if (kg === undefined) return item(id, null, "I can't read the centre tank");
+  if (kg < CENTRE_FUEL_KG) return item(id, true, 'No centre tank fuel to use');
+  const pumps = every(s.centrePumps, [1, 2], x => x), pressure = every(s.centreLowPressure, [1, 2], x => !x);
+  if (pumps === false) return item(id, false, 'There is fuel in the centre tank, but its pumps are not both on', 'Switch both centre pumps on');
+  if (pressure === false) return item(id, false, 'A centre pump is switched on but shows low pressure', 'Switch the centre pumps off and on again');
+  return item(id, pumps && pressure, pumps && pressure ? 'Centre pumps on, with pressure' : "I can't read the centre pumps");
+}
+
 export function pushCheck(s, plan) {
   return [
     ...doors(s), ...pressurization(s, plan),
@@ -47,6 +60,7 @@ export function takeoffCheck(s, plan) {
   const flaps = s.takeoffFlaps === undefined ? null : on(s.flaps, v => v === s.takeoffFlaps);
   return [
     ...doors(s), ...pressurization(s, plan),
+    centreFuel(s),
     simple('engine bleeds', every(s, ['bleed1', 'bleed2'], x => x), 'Engine bleeds on', 'An engine bleed is off'),
     simple('packs', every(s, ['packL', 'packR'], v => v !== 'OFF'), 'Packs on', 'A pack is off'),
     simple('isolation valve', on(s.isolation, v => v === 'AUTO'), 'Isolation valve auto', `Isolation valve is on ${s.isolation}`),

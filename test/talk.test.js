@@ -19,6 +19,7 @@ const PLAN = { from: 'CYHZ', to: 'CYYZ', cruiseFt: 36000, route: 'DCT', fuelKg: 
 const shut = { Fwd_Cargo: 0, aft_Cargo: 0, L1: 0, R1: 0, L2: 0, R2: 0 };
 const GOOD = {
   known: true, aircraft: 'Zibo', doors: shut, windows: { capt: 0, fo: 0 }, fltAltFt: 36000, landAltFt: 550, pressMode: 'AUTO', beacon: true, windowHeat: { l_side: true, l_fwd: true, r_side: true, r_fwd: true },
+  centreFuelKg: 3000, centrePumps: { 1: true, 2: true }, centreLowPressure: { 1: false, 2: false },
   fuelPumps: { lft1: true, lft2: true, rgt1: true, rgt2: true }, bleed1: true, bleed2: true, bleedApu: false, packL: 'AUTO', packR: 'AUTO', isolation: 'AUTO', probeHeat: { capt: true, fo: true }, positionLight: 'STROBE', flaps: 5, takeoffFlaps: 5, v1: 138, vr: 140,
 };
 const wait = async (f, ms = 4000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error(`timed out: ${f}`); await new Promise(r => setTimeout(r, 15)); } };
@@ -82,6 +83,18 @@ test('a cabin that does not pressurize is called early and again', () => {
   const cabin = said.filter(t => /not pressurizing|too high/.test(t));
   assert.ok(cabin.length >= 2 && cabin.length <= 4, String(cabin.length));
   assert.match(cabin[0], /not pressurizing.*Stop the climb/);
+});
+
+test('centre pumps that are on but not pumping are caught, on the ground and in the climb', () => {
+  const look = x => takeoffCheck({ ...GOOD, ...x }, PLAN).find(i => i.id === 'centre fuel pumps');
+  assert.equal(look({ centreLowPressure: { 1: true, 2: true } }).ok, false);
+  assert.equal(look({ centrePumps: { 1: true, 2: false } }).ok, false);
+  assert.equal(look({ centreLowPressure: { 1: false } }).ok, null);
+  assert.equal(look({ centreFuelKg: undefined }).ok, null);
+  assert.equal(look({ centreFuelKg: 0, centrePumps: {} }).ok, true);
+  const climb = kg => fly(new Callouts(), [{ secs: 1, onGround: false, vsFpm: 2000 }, { secs: 320, altFt: 15000, aglFt: 14500, cabinAltFt: 4000, cabinDiffPsi: 5, centreFuelKg: kg }], { ...GROUND, centreFuelKg: 5000 }).filter(t => /centre tank/.test(t)).length;
+  assert.equal(climb(5000), 1);
+  assert.equal(climb(4500), 0);
 });
 
 test('an unstable approach says why, and a freeze or restored flight stays quiet', () => {
@@ -162,6 +175,12 @@ test('the crew watches a simulated Zibo, answers, and never writes to it', async
   assert.equal(crew.status().talkButton, true);
   assert.equal(crew.watch.state().cabinRateFpm, undefined);
   assert.deepEqual(crew.watch.missing, ['cabinRateFpm']);
+
+  // on DIM a lit warning light reads only 0.05
+  assert.equal(crew.watch.state().cabinWarning, false);
+  sim.set({ 'laminar/B738/annunciator/cabin_alt': 0.05, 'laminar/B738/annunciator/low_fuel_press_c1': 0.05 });
+  await wait(() => crew.watch.state().cabinWarning === true && crew.watch.state().centreLowPressure[1] === true);
+  assert.equal(crew.watch.state().centreFuelKg, 1200);
 
   // the key is stored, checked for shape, and never sent back
   assert.equal((await post('key', JSON.stringify({ key: 'hello' }))).status, 400);

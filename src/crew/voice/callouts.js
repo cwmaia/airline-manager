@@ -1,12 +1,12 @@
 // Callouts by fixed rules. They never wait for Claude or the internet.
 // feed(state) is called several times a second and returns what to say now.
-import { cabinCheck, stableCheck } from './checks.js';
+import { cabinCheck, stableCheck, CENTRE_FUEL_KG } from './checks.js';
 
 const URGENT = 2, NORMAL = 1;
 
 export class Callouts {
   constructor({ takeoff = true } = {}) { this.takeoff = takeoff; this.reset(); }
-  reset() { this.prev = null; this.said = new Set(); this.phase = null; this.badCabin = 0; this.nextCabin = 0; }
+  reset() { this.prev = null; this.said = new Set(); this.phase = null; this.badCabin = 0; this.nextCabin = 0; this.centre = null; }
 
   feed(s, plan) {
     const p = this.prev, out = [];
@@ -20,6 +20,7 @@ export class Callouts {
     const field = plan?.waypoints?.[0]?.elev ?? 0;
 
     if (s.onGround) {
+      this.centre = null;
       if (!p.onGround) { this.said.clear(); this.airborne = false; }          // landed: ready for the next takeoff
       const rolling = s.n1?.every(n => n > 70);
       if (rolling && this.takeoff) {
@@ -37,7 +38,7 @@ export class Callouts {
 
     if (up('altFt', 10000)) say('ten up', 'Ten thousand feet, climbing');
     if (down('altFt', 10000)) say('ten down', 'Ten thousand feet, descending. Landing lights and speed two fifty');
-    if (s.known) this.#cabin(s, field, plan, out);
+    if (s.known) { this.#cabin(s, field, plan, out); this.#centreTank(s, out); }
 
     // the last thousand feet, only on the way down with the ground close below
     if (s.vsFpm < -200 && down('aglFt', 1000)) { const c = stableCheck(s); say('thousand', `One thousand. ${c.say}`, c.ok === false ? URGENT : NORMAL); }
@@ -59,6 +60,15 @@ export class Callouts {
       this.nextCabin = 0;
       if (c.ok && this.airborne && s.vsFpm > 300 && this.#crossed(s, [6000, 15000, 25000])) out.push({ id: 'cabin ok', text: c.say, priority: NORMAL });
     }
+  }
+  // In flight the centre tank empties first. Not falling for five minutes means its pumps aren't working.
+  #centreTank(s, out) {
+    const kg = s.centreFuelKg;
+    if (kg === undefined || kg < CENTRE_FUEL_KG) { this.centre = null; return; }
+    this.centre ??= { kg, at: s.simTime };
+    if (s.simTime - this.centre.at < 300) return;
+    if (this.centre.kg - kg < 30) out.push({ id: 'centre tank', text: 'The centre tank is not being used. Switch both centre pumps off and on again, and check the low pressure lights', priority: NORMAL });
+    this.centre = { kg, at: s.simTime };
   }
   #crossed(s, levels) { const n = levels.filter(l => s.altFt >= l).length, was = this.levels ?? n; this.levels = n; return n > was; }
 }
