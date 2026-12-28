@@ -106,16 +106,14 @@ $('testMic').onclick = async () => {
   if (!mic) return say(micError || 'No microphone', true);
   wake(); mic.wake(); stop();
   $('testMic').disabled = true;
-  const { stream, meter } = mic, parts = [], rec = new MediaRecorder(stream), data = new Float32Array(meter.fftSize);
-  let peak = 0;
+  const parts = [], rec = new MediaRecorder(mic.stream), peak = watchLevel($('level'));
   rec.ondataavailable = e => parts.push(e.data);
-  const timer = setInterval(() => { meter.getFloatTimeDomainData(data); const now = data.reduce((a, v) => Math.max(a, Math.abs(v)), 0); peak = Math.max(peak, now); $('level').value = Math.sqrt(now); }, 50);
   say('Say something. I listen for three seconds and play it back.');
   try {
     const ended = new Promise(r => { rec.onstop = r; });
     rec.start(); setTimeout(() => rec.state !== 'inactive' && rec.stop(), 3000);
     await ended;
-    if (peak < 0.01) say('I heard nothing from this microphone', true);
+    if (peak() < SILENT) say('I heard nothing from this microphone', true);
     else {
       const node = out.createBufferSource();
       node.buffer = await out.decodeAudioData(await new Blob(parts).arrayBuffer());
@@ -123,8 +121,15 @@ $('testMic').onclick = async () => {
       say('I heard you. This is how it sounded.');
     }
   } catch { say('The microphone test failed', true); }
-  clearInterval(timer); $('level').value = 0; $('testMic').disabled = false;
+  peak(); $('testMic').disabled = false;
 };
+// Shows the sound level in a bar until it is asked for the loudest moment.
+const SILENT = 0.01;
+function watchLevel(bar) {
+  const { meter } = mic, data = new Float32Array(meter.fftSize);
+  let top = 0, timer = setInterval(() => { meter.getFloatTimeDomainData(data); const now = data.reduce((a, v) => Math.max(a, Math.abs(v)), 0); top = Math.max(top, now); bar.value = Math.sqrt(now); }, 50);
+  return () => { clearInterval(timer); bar.value = 0; return top; };
+}
 
 // ---- microphone
 let opening = 0;
@@ -150,12 +155,15 @@ async function openMic() {
   } catch (e) { if (turn !== opening) return; micError = e.name === 'NotAllowedError' ? 'Microphone blocked' : 'No microphone'; }
   show({});
 }
+const heard = (t, bad) => { $('heard').textContent = t; $('heard').className = `msg ${bad ? 'bad' : 'ok'}`; };
+let level = null, loudest = 0;
 function hold(down) {
   if (down === holding) return;
   holding = down;
   $('talk').classList.toggle('on', down);
   $('talk').textContent = down ? 'Listening...' : 'Hold to talk';
-  if (down) { stop(); sound = []; mic?.wake(); }
+  if (down) { stop(); sound = []; mic?.wake(); level = mic && watchLevel($('live')); heard(mic ? '' : `${micError || 'No microphone'}. Choose one under Sound.`, true); }
+  else { loudest = level?.() ?? 0; level = null; }
   mic?.port.postMessage(down);
   if (!down) next();
 }
@@ -164,14 +172,19 @@ async function sendSound() {
   let i = 0;
   for (const b of sound) for (const v of b) pcm[i++] = Math.max(-1, Math.min(1, v)) * 32767;
   sound = [];
+  if (n < 16000 * 0.8) return heard('Hold the button while you speak, and let go when you are done', true);  // half a second of it is from before the press
+  if (loudest < SILENT) return heard('No sound came from your microphone. Choose another one under Sound, or check its mute switch.', true);
   const r = await fetch('/api/talk/heard', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: pcm });
   const j = await r.json();
-  if (!r.ok) note(j.error, true); else if (!j.text) note("I didn't catch that", true); else note('');
+  if (!r.ok) heard(j.error, true); else if (!j.text) heard("I heard sound but no words. Try again a little closer to the microphone.", true); else heard(`I heard: ${j.text}`);
 }
 const press = down => { if (down) { wake(); post('hush').catch(() => {}); } hold(down); };
 $('talk').onpointerdown = e => { $('talk').setPointerCapture(e.pointerId); press(true); };
 $('talk').onpointerup = $('talk').onpointercancel = () => press(false);
 const typing = e => /INPUT|SELECT|BUTTON/.test(e.target.tagName) && e.target.id !== 'talk';
+// a button or list keeps the focus after a click, and would then take the space bar
+addEventListener('click', e => { if (e.detail && e.target.tagName === 'BUTTON') e.target.blur(); });
+addEventListener('change', e => { if (e.target.tagName === 'SELECT') e.target.blur(); });
 addEventListener('keydown', e => { if (e.code === 'Space' && !typing(e)) { e.preventDefault(); if (!e.repeat) press(true); } });
 addEventListener('keyup', e => { if (e.code === 'Space' && !typing(e)) { e.preventDefault(); press(false); } });
 
