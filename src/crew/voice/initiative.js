@@ -49,7 +49,7 @@ export class Initiative {
         const tasks = wrong.map(i => i.fix ?? i.say);
         return {
           check: m.check, items,
-          brief: `${m.brief} The fixed check says ${wrong.length ? `these are not right: ${wrong.map(i => `${i.say}${i.fix ? ` (${i.fix})` : ''}`).join('; ')}. ${copilot ? 'The copilot program is setting up the aircraft, so tell the captain, but do not ask them to move anything' : 'Ask the captain to do them'}` : 'nothing is wrong'}.${unread.length ? ` You could not read: ${unread.map(i => i.id).join(', ')}. Ask the captain to look at those.` : ''}`,
+          brief: `${m.brief} The fixed check says ${wrong.length ? `these are not right: ${wrong.map(i => `${i.say}${i.fix ? ` (${i.fix})` : ''}`).join('; ')}. ${copilot ? 'You are setting up the aircraft yourself, so tell the captain, but do not ask them to move anything' : 'Ask the captain to do them'}` : 'nothing is wrong'}.${unread.length ? ` You could not read: ${unread.map(i => i.id).join(', ')}. Ask the captain to look at those.` : ''}`,
           fallback: wrong.length ? `Captain, before we go: ${tasks.join('. ')}.` : m.fallback,
         };
       }

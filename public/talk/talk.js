@@ -190,7 +190,7 @@ addEventListener('keydown', e => { if (e.code === 'Space' && !typing(e)) { e.pre
 addEventListener('keyup', e => { if (e.code === 'Space' && !typing(e)) { e.preventDefault(); press(false); } });
 
 // ---- live events
-const LABEL = { you: 'You', crew: 'First officer', callout: 'Callout', 'copilot program': 'Copilot' };
+const LABEL = { you: 'You', crew: 'Claude', callout: 'Callout' };
 const events = new EventSource('/api/talk/events');
 const on = (t, fn) => events.addEventListener(t, e => fn(JSON.parse(e.data)));
 on('status', show);

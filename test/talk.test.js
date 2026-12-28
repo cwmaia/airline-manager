@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:net';
 import { mkdtempSync, writeFileSync, appendFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
 
 const home = mkdtempSync(join(tmpdir(), 'talk-'));
+process.env.COPILOT_PIPE = join(tmpdir(), 'no-such-pipe');
 process.env.CREW_SETTINGS = join(home, 'settings.json');
 const { pushCheck, takeoffCheck, cabinCheck, stableCheck, summary } = await import('../src/crew/voice/checks.js');
 const { Callouts } = await import('../src/crew/voice/callouts.js');
@@ -17,6 +19,10 @@ const { describe } = await import('../src/crew/voice/describe.js');
 const { run, sessionId } = await import('../src/crew/voice/notebook.js');
 const { Memory } = await import('../src/crew/voice/memory.js');
 const { Crew, isStop } = await import('../src/crew/voice/crew.js');
+const { hearOrder, makeOrder, yesOrNo } = await import('../src/crew/voice/orders.js');
+const { Copilot } = await import('../src/crew/voice/copilot.js');
+const { Hands } = await import('../src/bridge/xplane/hands.js');
+const { profileFor } = await import('../src/bridge/xplane/aircraft.js');
 const { createTalkServer } = await import('../src/crew/voice/server.js');
 const { fakeXPlane } = await import('./helpers/fake-xplane.js');
 
@@ -206,7 +212,7 @@ function fakeClient(answers) {
 const use = (name, input = {}) => ({ content: [{ type: 'tool_use', id: 't1', name, input }], stop: 'tool_use' });
 
 test('Claude has only looking tools and its own logbook, and bad tool input is refused', async () => {
-  assert.deepEqual(TOOLS.map(t => t.name), ['run_check', 'read_flight_computer', 'read_flight_plan', 'remember', 'tell_copilot', 'ask_project']);
+  assert.deepEqual(TOOLS.map(t => t.name), ['run_check', 'read_flight_computer', 'read_flight_plan', 'remember', 'order', 'ask_project']);
   const client = fakeClient([use('run_check', { check: 'push' }), { text: 'Not yet. The door is open.' }, use('run_check', { check: 'gear up' }), { text: 'Sorry.' }]);
   const ran = [], b = new Brain({ client, tools: { run_check: i => { ran.push(i.check); return 'NOT OK doors'; } } }), heard = [];
   await b.ask('ready?', 'S', s => heard.push(s));
@@ -287,59 +293,109 @@ test('a question goes to the project and its answer is spoken when it arrives', 
   assert.match(client.asked.at(-1).messages.at(-1).content, /\[MOMENT\] The project answered.*Both cargo doors were open/);
 });
 
-test("the captain's request reaches the copilot program in the captain's own words", async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'talk-')), file = join(dir, 'captain-requests.jsonl'), said = [];
-  const client = fakeClient([use('tell_copilot', { request: 'Prepare and fly to Reykjavik' }), { text: "I'm passing it on." }, use('tell_copilot', { request: 'Take off' }), { text: 'Captain, are you ready?' }]);
-  const crew = new Crew({ home: dir, makeBrain: o => new Brain({ ...o, client }), send: (type, d) => type === 'line' && said.push(d.text) });
+// A stand-in for the flying program at the other end of the pipe.
+function fakeFlyer(answer = o => ({ ok: true, say: `did ${o.do}` })) {
+  const path = process.platform === 'win32' ? `\\\\.\\pipe\\afk-test-${Math.random()}` : join(mkdtempSync(join(tmpdir(), 'pipe-')), 's'), got = [];
+  let socket;
+  const server = createServer(s => { socket = s; s.on('error', () => {}); s.on('data', d => { for (const l of String(d).trim().split('\n')) { const o = JSON.parse(l), r = answer(o); got.push(o); if (r) s.write(`${JSON.stringify({ id: o.id, ...r })}\n`); } }); });
+  return new Promise(ok => server.listen(path, () => ok({ path, got, news: m => socket.write(`${JSON.stringify(m)}\n`), drop: () => socket.destroy(), close: () => { socket?.destroy(); server.close(); } })));
+}
+async function crewWith({ client, flyer, hands } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'talk-')), said = [];
+  const crew = new Crew({ home: dir, flyer, makeBrain: o => new Brain({ ...o, client }), send: (type, d) => type === 'line' && d.who !== 'you' && said.push(d.text) });
   crew.saveKey(`sk-ant-test-${'x'.repeat(30)}`);
-  const lines = () => readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  await crew.ask('prepare the plane and fly us into rake ya vick');
-  assert.equal(lines().length, 1);
-  assert.equal(lines()[0].heard, 'prepare the plane and fly us into rake ya vick');
-  assert.match(client.asked[1].messages.at(-1).content[0].content, /Delivered, not done/);
-  // the crew can't ask for anything the captain didn't say
+  crew.watch = { state: () => ({ onGround: false, aglFt: 5000, altFt: 5200, iasKt: 200, vsFpm: 0 }), profile: { id: 'zibo738' }, missing: [] };
+  crew.hands = hands ?? null;
+  return { crew, said };
+}
+
+test('plain orders are understood without Claude, doubtful ones are not', () => {
+  const is = (text, o) => assert.deepEqual(hearOrder(text), o, text);
+  is('Please lower the cockpit lights.', { do: 'lights', light: 'cockpit', to: 'dim' });
+  is('Can you turn off the landing lights?', { do: 'lights', light: 'landing', to: 'off' });
+  is('Landing lights on.', { do: 'lights', light: 'landing', to: 'on' });
+  is('Flaps five.', { do: 'flaps', to: '5' }); is('Flaps up, please', { do: 'flaps', to: '0' });
+  is('Gear up', { do: 'gear', to: 'up' });
+  is('Turn left heading two seven zero.', { do: 'heading', to: 270 }); is('Fly heading 090', { do: 'heading', to: 90 }); is('heading zero niner zero', { do: 'heading', to: 90 });
+  is('Climb to five thousand five hundred feet', { do: 'altitude', to: 5500 }); is('Descend and maintain 3,000 feet.', { do: 'altitude', to: 3000 }); is('Climb to flight level three five zero', { do: 'altitude', to: 35000 });
+  is('Reduce speed to two hundred ten knots', { do: 'speed', to: 210 }); is('Speed one eight zero', { do: 'speed', to: 180 }); is('slow to 160 knots', { do: 'speed', to: 160 });
+  is('Clear for takeoff.', { do: 'takeoff' }); is('Go around!', { do: 'go_around' }); is('I have control', { do: 'my_controls' });
+  for (const t of ['What does flaps five do?', "Don't turn the landing lights off", 'Why is the gear down', 'Are we cleared for takeoff', 'prepare the plane and fly us into Reykjavik', 'Heading two seven zero after the next waypoint', 'landing lights', 'What is our speed', '3000', 'I think the cockpit lights are too bright']) is(t, null);
+  assert.throws(() => hearOrder('Heading 400'), /between 0 and 360/);
+  assert.throws(() => hearOrder('Climb to 90000 feet'), /between 1000 and 41000/);
+  assert.throws(() => makeOrder({ do: 'position' }), /no such order/); assert.throws(() => makeOrder({ do: 'constructor' }), /no such order/);
+  assert.deepEqual(makeOrder({ do: 'land', airport: 'bikf', runway: '1', name: 'Keflavik' }), { do: 'land', airport: 'BIKF', runway: '01', name: 'Keflavik' });
+  assert.equal(yesOrNo('Yes, please.'), true); assert.equal(yesOrNo('No, wait'), false); assert.equal(yesOrNo('Yes but to Keflavik'), null);
+});
+
+test('small orders are done at once, big ones wait for a yes', async t => {
+  const sim = await fakeFlyer(), flyer = new Copilot({ path: sim.path, start: () => {} });
+  const { crew, said } = await crewWith({ flyer }); t.after(() => { crew.close(); sim.close(); });
+  await flyer.join(); sim.news({ event: 'state', flying: true, phase: 'cruise' }); await wait(() => flyer.flying);
+  await crew.ask('Heading two seven zero');
+  assert.deepEqual({ ...sim.got.at(-1), id: 0 }, { do: 'heading', to: 270, id: 0 }); assert.equal(said.at(-1), 'Heading 2 7 0. did heading');
+  await crew.ask('Cleared for takeoff'); assert.equal(said.at(-1), 'Take off now?'); assert.equal(sim.got.length, 1);
+  await crew.ask('No'); await crew.ask('Yes'.replace('Yes', 'go around')); assert.equal(sim.got.at(-1).do, 'go_around'); assert.equal(sim.got.length, 2);
+  await crew.ask('Cleared for takeoff'); await crew.ask('Affirmative'); assert.equal(sim.got.at(-1).do, 'takeoff');
+  // when I have just reported ready, the words themselves are the yes
+  sim.news({ event: 'state', flying: false, phase: 'ready', say: 'Ready for takeoff' }); await wait(() => flyer.phase === 'ready');
+  await crew.ask('Cleared for takeoff'); assert.equal(sim.got.length, 4); assert.ok(said.includes('Ready for takeoff'));
+  await crew.ask('Stop!'); assert.equal(sim.got.at(-1).do, 'stop');
+  // the program may refuse, and the reason is spoken
+  sim.news({ event: 'state', flying: true }); await wait(() => flyer.flying);
+  sim.drop(); await wait(() => said.some(x => /lost touch/.test(x)));
+});
+
+test('Claude can order only what the captain asked, and never says yes itself', async t => {
+  const sim = await fakeFlyer(() => ({ ok: false, say: 'The fuel is too low for that' })), flyer = new Copilot({ path: sim.path, start: () => {} });
+  const land = { do: 'land', airport: 'BIKF', runway: '19', name: 'Keflavik' };
+  const client = fakeClient([use('order', land), { text: 'Land at Keflavik, runway 1 9?' }, use('order', { do: 'takeoff' }), { text: 'Shall we go?' }]);
+  const { crew, said } = await crewWith({ flyer, client }); t.after(() => { crew.close(); sim.close(); });
+  await flyer.join();
+  await crew.ask('take us to Gaplovic instead');
+  assert.match(client.asked[1].messages.at(-1).content[0].content, /needs the captain's yes.*Land at Keflavik, runway 1 9\?/); assert.equal(sim.got.length, 0);
+  await crew.ask('Yes'); assert.deepEqual({ ...sim.got[0], id: 0 }, { ...land, id: 0 }); assert.equal(said.at(-1), 'The fuel is too low for that');
   crew.captainSaid = null;
   await crew.brain.ask('You are lined up', '', () => {}, undefined, { moment: true });
-  assert.equal(lines().length, 1);
-  assert.match(client.asked.at(-1).messages.at(-1).content[0].content, /has not asked for this/);
-  crew.close();
+  assert.match(client.asked.at(-1).messages.at(-1).content[0].content, /has not asked for this/); assert.equal(sim.got.length, 1);
 });
 
-test('a request never goes silent', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'talk-')), said = [];
-  const client = fakeClient([use('tell_copilot', { request: 'Dim the cockpit lights' }), { text: '' }, { text: '' }]);
-  const crew = new Crew({ home: dir, makeBrain: o => new Brain({ ...o, client }), send: (type, d) => type === 'line' && said.push(d.text) });
-  crew.saveKey(`sk-ant-test-${'x'.repeat(30)}`);
-  await crew.ask('lower the cockpit lights');
-  assert.equal(said.at(-1), "I've passed that on.");
-  await crew.ask('hm');
-  assert.match(said.at(-1), /Say it another way/);
-  assert.equal(crew.open.size, 1);
-  crew.close();
+test('nothing goes silent: no program, no answer, an old program', async t => {
+  const none = new Copilot({ path: join(tmpdir(), 'nobody-here'), start: () => {} }); none.ready = async () => false;
+  const { crew, said } = await crewWith({ flyer: none, client: fakeClient([{ text: '' }]) }); t.after(() => crew.close());
+  await crew.ask('My controls'); assert.match(said.at(-1), /have the controls already/);
+  await crew.ask('Go around'); assert.match(said.at(-1), /not flying/);
+  await crew.ask('Cleared for takeoff'); await crew.ask('Yes'); assert.match(said.at(-1), /didn't start/);
+  await crew.ask('hm'); assert.match(said.at(-1), /Say it another way/);
+  crew.copilotAt = Date.now(); await crew.ask('Heading 270'); assert.match(said.at(-1), /doesn't take orders from me/);
+  const sim = await fakeFlyer(() => null), mute = new Copilot({ path: sim.path, start: () => {}, patience: 50 }); t.after(() => { mute.close(); sim.close(); });
+  assert.match((await mute.order({ do: 'status' })).say, /isn't answering/);
 });
 
-test('the crew says when the copilot program does not answer', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'talk-')), sim = await fakeXPlane(), said = [], feed = o => appendFileSync(join(dir, 'copilot-feed.jsonl'), `${JSON.stringify(o)}\n`);
-  writeFileSync(process.env.CREW_SETTINGS, JSON.stringify({ xplane: { host: '127.0.0.1', port: sim.port, folder: dir } }));
-  const crew = new Crew({ home: dir, send: (type, d) => type === 'line' && said.push(d.text) });
-  t.after(() => { crew.close(); sim.close(); });
-  crew.initiative.level = 'quiet'; crew.run(); await wait(() => crew.watch);
-  crew.open.set('a', { t: Date.now() - 60_000, request: 'Dim the lights' });
-  await wait(() => said.includes('No answer from the copilot yet about this: Dim the lights'), 12000);
-  crew.open.set('b', { t: Date.now(), request: 'Dim the lights' }); crew.open.set('c', { t: Date.now(), request: 'Climb' });
-  feed({ id: 'b', text: 'The lights are down' });
-  await wait(() => said.includes('The lights are down'));
-  assert.deepEqual([...crew.open.keys()], ['c']);
+test('hands move only what is safe, and read it back', async () => {
+  const wrote = [], pressed = [], Z = n => `laminar/B738/${n}`;
+  const x = {
+    ws: true, values: new Map([[Z('flt_ctrls/flap_lever'), 0], [Z('autopilot/cmd_a_status'), 1], [Z('autopilot/mcp_hdg_dial'), 10], [Z('autopilot/mcp_alt_dial'), 5000], [Z('autopilot/mcp_speed_dial_kts2'), 210]]),
+    lookup: async () => {}, subscribe: async () => {}, command: async n => { pressed.push(n); }, get: async n => x.values.get(n),
+    set(ws) { for (const [n, v, i] of ws) { wrote.push(n); if (i === undefined) x.values.set(n, v); else { const a = x.values.get(n) ?? []; a[i] = v; x.values.set(n, a); } if (n === Z('autopilot/mcp_speed_dial_kts_mach')) x.values.set(Z('autopilot/mcp_speed_dial_kts2'), v); } },
+  };
+  const hands = await new Hands(x, profileFor('Aircraft/B737-800X/b738.acf'), { pauseMs: 0 }).start();
+  const s = { onGround: false, aglFt: 5000, altFt: 5200, iasKt: 200, vsFpm: 0 }, go = (o, state = s) => hands.do(makeOrder(o), state);
+  assert.deepEqual(await go({ do: 'lights', light: 'cockpit', to: 'dim' }), { ok: true, say: 'Cockpit lights down' });
+  await go({ do: 'lights', light: 'landing', to: 'off' }); assert.ok(pressed.includes(Z('switch/land_lights_left_off')));
+  x.values.set('sim/cockpit2/gauges/indicators/airspeed_kts_pilot', 220);
+  assert.match((await go({ do: 'flaps', to: '30' })).say, /Too fast for flaps 30, we need 175/);
+  assert.equal((await go({ do: 'flaps', to: '5' })).ok, true);
+  assert.match((await go({ do: 'flaps', to: '0' }, { ...s, aglFt: 400 })).say, /too low/i);
+  assert.match((await go({ do: 'gear', to: 'up' }, { ...s, onGround: true })).say, /on the ground/); assert.equal((await go({ do: 'gear', to: 'up' }, { ...s, onGround: undefined })).ok, false);
+  assert.equal((await go({ do: 'heading', to: 270 })).ok, true); assert.ok(pressed.includes(Z('autopilot/hdg_sel_press')));
+  assert.match((await go({ do: 'altitude', to: 1000 })).say, /above the ground/); assert.equal((await go({ do: 'altitude', to: 8000 })).say, 'Climbing');
+  assert.equal((await go({ do: 'speed', to: 300 })).ok, false); assert.equal((await go({ do: 'speed', to: 200 })).ok, true);
+  assert.match((await go({ do: 'lights', light: 'taxi', to: 'on' }, { ...s, paused: true })).say, /paused/);
 });
 
-test('stop goes straight to the copilot program, without Claude', async () => {
+test('"stop" is an order, a question about stopping is not', () => {
   for (const [text, yes] of [['Stop!', true], ['Abort the takeoff.', true], ['Reject, reject', true], ['Can we stop in time?', false], ["Don't stop", false], ['Stop talking please', false], ['Tell me how long we need to stop on that runway', false]]) assert.equal(isStop(text), yes, text);
-  const dir = mkdtempSync(join(tmpdir(), 'talk-')), crew = new Crew({ home: dir });
-  crew.copilotAt = Date.now();
-  await crew.ask('Stop!');
-  const l = JSON.parse(readFileSync(join(dir, 'captain-requests.jsonl'), 'utf8'));
-  assert.equal(l.heard, 'Stop!'); assert.ok(l.id && l.t);
-  crew.close();
 });
 
 test('a plan for another airport is put aside', async t => {

@@ -4,7 +4,7 @@ const LB = 2.20462;
 const n = (v, unit = '', round = 1) => (v === undefined ? 'unknown' : `${Math.round(v / round) * round}${unit}`);
 const yn = (v, a = 'on', b = 'off') => (v === undefined ? 'unknown' : v ? a : b);
 
-export function describe(s, { copilot = [] } = {}) {
+export function describe(s, { copilot = [], flying = null } = {}) {
   if (!s) return 'X-Plane is not connected: no readings at all.';
   const shut = Object.keys(DOOR_NAMES).map(k => [DOOR_NAMES[k], s.doors?.[k]]);
   const open = shut.filter(([, v]) => v >= 0.02).map(([k]) => k), unread = shut.filter(([, v]) => v === undefined).map(([k]) => k);
@@ -22,6 +22,7 @@ export function describe(s, { copilot = [] } = {}) {
     `Selected altitude ${n(s.selAltFt)}, speed ${n(s.selSpeed)}, heading ${n(s.selHeading)}; takeoff flaps ${s.takeoffFlaps ?? 'not entered'}, V1 ${s.v1 ?? 'not entered'}, VR ${s.vr ?? 'not entered'}`,
   );
   else lines.push('This is not the Zibo 737, so I have no readings for its doors, cabin and switches.');
-  if (copilot.length) lines.push(`Copilot program: ${copilot.join(' | ')}`);
+  if (flying !== null) lines.push(flying ? `YOU are flying the aircraft now${flying === true ? '' : ` (${flying})`}.` : 'You are not flying: the captain or the autopilot is.');
+  if (copilot.length) lines.push(`What you did and reported lately, oldest first: ${copilot.join(' | ')}`);
   return lines.join('\n');
 }

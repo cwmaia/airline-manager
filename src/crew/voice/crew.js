@@ -1,11 +1,12 @@
 // The talking crew: joins X-Plane, the fixed callouts, hearing, Claude and the
-// voice. It watches and talks; it has no way to move a control.
+// voice. What it may move is the fixed list in orders.js: small things through
+// hands.js, the flying through the copilot program.
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, statSync, openSync, readSync, closeSync, unlinkSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { XPlaneClient } from '../../bridge/xplane/webapi.js';
 import { Watch } from '../../bridge/xplane/watch.js';
+import { Hands } from '../../bridge/xplane/hands.js';
 import { decodeBytes } from '../../bridge/xplane/aircraft.js';
 import { Fmc } from '../../bridge/xplane/fmc.js';
 import { loadSettings } from '../settings.js';
@@ -13,6 +14,8 @@ import { fetchLatestOfp, ofpToPlan, briefing } from '../simbrief.js';
 import { distanceKm } from '../../world/geo.js';
 import { Callouts } from './callouts.js';
 import { pushCheck, takeoffCheck, cabinCheck, stableCheck, summary } from './checks.js';
+import { ORDERS, makeOrder, hearOrder, yesOrNo, readBack, question } from './orders.js';
+import { Copilot } from './copilot.js';
 import { Brain, MODELS, DEFAULT_MODEL, plainError } from './brain.js';
 import { describe } from './describe.js';
 import { VOICES } from './speech.js';
@@ -28,10 +31,8 @@ const FIXED = ['Eighty knots', 'V 1', 'Rotate', 'Positive rate', 'Ten thousand f
 // "Stop", "abort the takeoff": a short order, not a question about stopping.
 export const isStop = text => /\b(stop|abort|reject)\b/i.test(text) && !text.includes('?') && text.trim().split(/\s+/).length <= 5 && !/\b(don'?t|not|talking|speaking)\b/i.test(text);
 
-const PATIENCE = 30_000;                                      // how long a request to the copilot may stay unanswered
-
 export class Crew {
-  constructor({ home = HOME, speech = null, send = () => {}, fetchImpl = fetch, makeBrain = o => new Brain(o), exec } = {}) {
+  constructor({ home = HOME, speech = null, send = () => {}, fetchImpl = fetch, makeBrain = o => new Brain(o), exec, flyer } = {}) {
     Object.assign(this, { home, speech, send, fetchImpl, makeBrain });
     this.options = this.#load();
     this.callouts = new Callouts({ takeoff: this.options.takeoffCallouts });
@@ -41,7 +42,8 @@ export class Crew {
     this.initiative = new Initiative({ level: this.options.talkative });
     this.thinking = 0; this.quietAt = 0; this.holding = false;
     this.queue = []; this.copilot = []; this.plan = null; this.watch = null; this.turn = 0; this.closed = false; this.spent = 0;
-    this.feedPath = join(home, 'copilot-feed.jsonl'); this.requestPath = join(home, 'captain-requests.jsonl'); this.captainSaid = null; this.open = new Map();
+    this.feedPath = join(home, 'copilot-feed.jsonl'); this.captainSaid = null;
+    this.flyer = flyer ?? new Copilot(); this.flyer.onEvent = m => this.#news(m); this.hands = null; this.pending = null;
     this.feedAt = existsSync(this.feedPath) ? statSync(this.feedPath).size : 0;
   }
 
@@ -103,6 +105,7 @@ export class Crew {
     await client.connect();
     const watch = await new Watch(client, { ptt: this.options.talkCommand, onTalk: down => this.talk(down) }).start();
     this.watch = watch; this.holding = false;
+    this.hands = watch.profile?.id === 'zibo738' ? await new Hands(client, watch.profile).start().catch(e => (console.error(e.message), null)) : null;
     // same aircraft after a lost connection: carry on, don't repeat callouts
     if (watch.path !== this.lastPath) { this.callouts.reset(); this.initiative.reset(); this.lastPath = watch.path; this.retries = 3; }
     this.send('status', this.status());
@@ -113,6 +116,7 @@ export class Crew {
         this.#log(s);
         for (const c of this.callouts.feed(s, this.plan)) this.say(c.text, { urgent: c.priority > 1, who: 'callout' });
         if (i % 10 === 0) { this.#readFeed(); this.#speakUp({ ...s, touchdownFpm: this.touchdownFpm }); }
+        if (i % 50 === 0 && !this.flyer.linked) this.flyer.join();   // it may be flying since before I started
         // another aircraft was loaded, or its plugins were still starting: look again
         if (i % 50 === 49) {
           const path = decodeBytes(await client.get('sim/aircraft/view/acf_relative_path'));
@@ -122,7 +126,7 @@ export class Crew {
         if (i % 300 === 299 && !watch.talkReady && s.onGround && s.gsKt < 1) return;
         await sleep(100);
       }
-    } finally { client.close(); }
+    } finally { this.hands = null; client.close(); }
   }
   async loadPlan() {
     const plan = ofpToPlan(await fetchLatestOfp(loadSettings().simbrief, this.fetchImpl));
@@ -148,6 +152,7 @@ export class Crew {
     const size = statSync(this.feedPath).size;
     if (size < this.feedAt) this.feedAt = 0;
     if (size === this.feedAt) return;
+    if (this.flyer.linked) { this.feedAt = size; return; }   // it tells me directly
     const buf = Buffer.alloc(Math.min(size - this.feedAt, 65536)), fd = openSync(this.feedPath, 'r');
     try { readSync(fd, buf, 0, buf.length, this.feedAt); } finally { closeSync(fd); }
     const end = buf.lastIndexOf(10) + 1;                    // keep a half-written line for next time
@@ -156,11 +161,9 @@ export class Crew {
       let m; try { m = JSON.parse(line); } catch { continue; }
       if (typeof m.text !== 'string' || !m.text) continue;
       this.copilotAt = Date.now();
-      this.copilot = [...this.copilot, m.text.slice(0, 200)].slice(-4);
+      this.#happened(m.text);
       // don't fall behind when it writes a lot
-      const answer = this.open.size > 0;                      // the captain waits for this one, so it is never dropped
-      if (m.id && this.open.has(m.id)) this.open.delete(m.id); else if (!m.id) this.open.clear();
-      if (answer || (this.options.sayCopilot && this.queue.length < 2)) this.say(m.text.slice(0, 200), { who: 'copilot program', keep: answer });
+      if (this.options.sayCopilot && this.queue.length < 2) this.say(m.text.slice(0, 200));
     }
   }
 
@@ -219,11 +222,7 @@ export class Crew {
   // The crew starts talking itself, once nobody else is and a pause has passed.
   #speakUp(s) {
     const free = !this.holding && !this.thinking && !this.speakingNow && Date.now() > this.quietAt + 6000;
-    if (free && !(s.onGround && s.gsKt > 35)) for (const [id, r] of this.open) if (Date.now() - r.t > PATIENCE) {
-      this.open.delete(id);
-      return this.say(`No answer from the copilot yet about this: ${r.request}`);
-    }
-    const copilot = Date.now() - (this.copilotAt ?? 0) < 10 * 60_000;
+    const copilot = this.flyer.flying || Date.now() - (this.copilotAt ?? 0) < 10 * 60_000;
     const m = this.initiative.feed(s, this.plan, { free, copilot }) ?? (free && calm(s, this.plan) ? this.news.shift() : null);
     if (!m) return;
     if (m.items) { this.#note(m.items); this.send('check', { check: m.check, items: m.items }); }
@@ -231,14 +230,10 @@ export class Crew {
     this.#think(m.brief, { moment: true, fallback: m.fallback }).catch(e => console.error(e.message));
   }
 
-  ask(text, startedAt = Date.now()) {
+  async ask(text, startedAt = Date.now()) {
     this.hush();
     this.send('line', { who: 'you', text });
-    if (isStop(text) && Date.now() - (this.copilotAt ?? 0) < 30 * 60_000) {     // no time to think about this one
-      this.#request(text, 'stop');
-      this.say('Stop, passed on. Take over if it does not react.', { urgent: true });
-      return Promise.resolve();
-    }
+    if (await this.#direct(text)) return;
     return this.#think(text, { startedAt });
   }
 
@@ -251,8 +246,8 @@ export class Crew {
     this.captainSaid = moment ? null : text;
     this.thinking++;
     try {
-      const said = await this.brain.ask(text, describe(this.watch?.state(), { copilot: this.copilot }), s => { if (this.first?.turn === turn) this.first.thoughtMs ??= Date.now() - this.first.startedAt; if (turn === this.turn) this.say(s, { turn }); }, abort.signal, { moment });
-      if (!said && !moment && turn === this.turn) this.say([...this.open.values()].some(r => r.t >= startedAt) ? "I've passed that on." : "Sorry, I have no answer to that. Say it another way?", { turn });
+      const said = await this.brain.ask(text, describe(this.watch?.state(), { copilot: this.copilot, flying: this.flyer.flying ? this.flyer.phase ?? true : false }), s => { if (this.first?.turn === turn) this.first.thoughtMs ??= Date.now() - this.first.startedAt; if (turn === this.turn) this.say(s, { turn }); }, abort.signal, { moment });
+      if (!said && !moment && turn === this.turn) this.say(this.pending ? question(this.pending.o) : "Sorry, I have no answer to that. Say it another way?", { turn });
     } catch (e) {
       console.error(e.message);
       const words = moment ? fallback : plainError(e);
@@ -261,13 +256,55 @@ export class Crew {
     this.send('status', this.status());
   }
 
-  // What the captain asked of the copilot program. `heard` is always the captain's
-  // own words, so whoever acts on it doesn't depend on Claude's reading of them.
-  #request(heard, request) {
-    const t = Date.now(), id = randomUUID().slice(0, 8);
-    mkdirSync(this.home, { recursive: true });
-    appendFileSync(this.requestPath, `${JSON.stringify({ t, id, heard, request })}\n`);
-    this.open.set(id, { t, request });
+  // ---- orders: the captain's words become an action here, on this PC
+  // Runs a checked order and returns what to say about it.
+  async #carryOut(o) {
+    const now = ORDERS[o.do].now, s = this.watch?.state();
+    let r;
+    // a flying program that only writes the feed file can't be steered from here, and I must not fight it
+    const deaf = !this.flyer.linked && Date.now() - (this.copilotAt ?? 0) < 2 * 60_000;
+    try {
+      if (deaf && o.do !== 'lights') r = { ok: false, say: "The flying program that's running now doesn't take orders from me. Press control C in its window to stop it" };
+      else if (now && !this.flyer.linked) r = { ok: false, say: o.do === 'my_controls' ? 'You have the controls already' : "I'm not flying, so that one is yours" };
+      else if (Hands.can.includes(o.do) && (o.do === 'lights' || !this.flyer.flying)) r = this.hands ? await this.hands.do(o, s) : { ok: false, say: this.watch ? 'I can only do that in the Zibo' : "X-Plane isn't connected" };
+      else r = await this.flyer.order(o);
+    } catch (e) { console.error(e.message); r = { ok: false, say: "That didn't work, X-Plane refused it" }; }
+    this.#happened(`${o.do} ${Object.entries(o).filter(([k]) => k !== 'do').map(([, v]) => v).join(' ')}: ${r.ok ? 'done' : 'NOT done'}, ${r.say}`);
+    const back = readBack(o);
+    return { ok: Boolean(r.ok), say: r.ok && back ? `${back}. ${r.say ?? ''}`.trim() : r.say ?? (r.ok ? 'Done' : "That didn't work") };
+  }
+  // An order that needs a yes waits here for the captain's next words.
+  #propose(o) {
+    this.pending = { o, at: Date.now() };
+    return question(o);
+  }
+  #happened(text) { this.copilot = [...this.copilot, text.slice(0, 200)].slice(-6); }
+
+  // What the captain said, as an order. Returns false when Claude should read it.
+  async #direct(text) {
+    const waiting = this.pending && Date.now() - this.pending.at < 45_000 ? this.pending.o : null;
+    this.pending = null;
+    let o = isStop(text) && this.flyer.linked ? { do: 'stop' } : null;
+    const answer = !o && waiting ? yesOrNo(text) : null;
+    if (answer === false) { this.#happened(`${waiting.do}: the captain said no`); this.say('All right, I leave it.'); return true; }
+    if (answer) o = waiting;
+    try { o ??= hearOrder(text); } catch (e) { this.say(`${e.message}.`); return true; }
+    if (!o) return false;
+    // "cleared for takeoff", when I have just said that we are ready, is the yes itself
+    if (question(o) && !answer && !(o.do === 'takeoff' && this.flyer.phase === 'ready')) { this.say(this.#propose(o)); return true; }
+    const turn = this.turn, r = await this.#carryOut(o);
+    this.say(r.say, { urgent: Boolean(ORDERS[o.do].now), turn: ORDERS[o.do].now ? undefined : turn, keep: true });
+    return true;
+  }
+  // News from the flying program, told as my own.
+  #news(m) {
+    if (m.event === 'lost') {
+      if (m.flying) this.say("I've lost touch with the flying program. Watch the autopilot, and take the controls if something looks wrong.", { urgent: true });
+    } else if (typeof m.say === 'string' && m.say) {
+      this.#happened(m.say);
+      if (this.options.sayCopilot || m.important) this.say(m.say.slice(0, 200), { keep: true });
+    }
+    this.send('status', this.status());
   }
 
   #tools() {
@@ -291,13 +328,15 @@ export class Crew {
         return (await new Fmc(this.watch.x, style).screen()).join('\n');
       },
       remember: ({ note }) => { this.#write('note', note); return 'Written down.'; },
-      tell_copilot: ({ request }) => {
+      order: async input => {
         if (!this.captainSaid) throw new Error('The captain has not asked for this. Ask them first.');
-        this.#request(this.captainSaid, request);
-        return 'Delivered, not done. The copilot program decides and answers later. Tell the captain only that you passed it on.';
+        const o = makeOrder(input);
+        if (question(o)) return `Not done yet, it needs the captain's yes. Ask exactly this and nothing more: "${this.#propose(o)}"`;
+        const r = await this.#carryOut(o);
+        return `${r.ok ? 'Done' : 'NOT done'}: ${r.say}`;
       },
       ask_project: async ({ question }) => {
-        await this.notebook.ask(this.options.project, question, describe(this.watch?.state(), { copilot: this.copilot }));
+        await this.notebook.ask(this.options.project, question, describe(this.watch?.state(), { copilot: this.copilot, flying: this.flyer.flying ? this.flyer.phase ?? true : false }));
         return 'Sent. The answer comes later and you will be told when it is there.';
       },
       read_flight_plan: () => (this.plan ? `${briefing(this.plan)}\nRoute: ${this.plan.route}\nElevations: ${this.plan.from} ${this.plan.waypoints[0].elev} ft, ${this.plan.to} ${this.plan.waypoints.at(-1).elev} ft` : this.planNote ?? 'No SimBrief plan is loaded.'),
@@ -330,5 +369,5 @@ export class Crew {
   }
   async prepareCallouts() { if (this.speech) for (const t of FIXED) await this.speech.speak(t, { voice: this.options.voice, keep: true }).catch(() => {}); }
 
-  close() { this.closed = true; this.client?.close(); this.abort?.abort(); }
+  close() { this.closed = true; this.client?.close(); this.abort?.abort(); this.flyer.close(); }
 }

@@ -1,8 +1,9 @@
 // The first officer's thinking. Claude sees the aircraft and may look things
-// up; it has no tool that moves anything in the simulator. It can write in its
-// own logbook and hand the captain's requests to the copilot program.
+// up. It acts only through the order tool, which has a fixed list with limits,
+// and asks the captain first where that list says so.
 import Anthropic from '@anthropic-ai/sdk';
 import { sentences } from './words.js';
+import { ORDERS } from './orders.js';
 
 // dollars per million tokens: input, 5 minute cache write, cache read, output
 export const MODELS = {
@@ -12,7 +13,7 @@ export const MODELS = {
 };
 export const DEFAULT_MODEL = 'claude-sonnet-5-6';
 
-export const SYSTEM = `You are the first officer on a Boeing 737-800 in the X-Plane 12 simulator, flying with the captain, a person who is learning the 737. You talk over the intercom: everything you write is read aloud by a voice.
+export const SYSTEM = `You are Claude, the crew of a Boeing 737-800 in the X-Plane 12 simulator, flying with the captain, a person who is learning the 737. You are the same Claude the captain works with in the project. You talk over the intercom: everything you write is read aloud by a voice.
 
 You are a crew member, not an assistant waiting for questions
 - You speak up yourself. Tell the captain what they should do now or could do to help, ask when you need a decision or an answer, and offer what you can take on.
@@ -28,8 +29,12 @@ How you talk
 
 What you can do
 - You can see the aircraft: each message ends with live readings. "unknown" means the reading failed. Say you can't see it; never guess that it is fine.
-- In this version you cannot move switches, fly or use the radio. When something needs setting, say which switch, where it is and why it matters. A separate copilot program may be flying; its messages appear as "copilot program".
-- When the captain asks for something that program does (prepare the aircraft, start, taxi, take off, fly somewhere, land, stop, go around), or wants a light, switch, dial or view changed that you can't reach,, use tell_copilot at once. It only delivers the request. Say that you are passing it on, never that it is done, started or cleared, and don't say the aircraft is ready until the copilot program says so. If asked again before that, say it is still preparing and you will tell the captain when it is ready. Never use it on your own idea. It takes a few seconds, so to stop the copilot program in a hurry the captain should take the yoke or press control C in its window, not wait for a spoken stop. Say so when they ask how to stop it.
+- You can act, with the order tool: lights, flaps, gear, heading, altitude, speed, takeoff, landing somewhere else, taxi, engines, back to the route, go around, stop, and handing over the controls. Use it at once when the captain asks. Say what the tool reported, in your own words. If it says NOT done, say so and why. Never claim something is done without it, and never use it on your own idea: offer first.
+- When the tool says it needs the captain's yes, ask its question and stop there. The captain's next words decide.
+- An airport goes in as its four letter code. If you are not sure which airport, runway or number was said, ask.
+- What you can't do, such as other switches, radios or camera views, you say in one sentence at once, then which switch it is and where.
+- To stop you in a hurry, the captain should take the yoke rather than wait for words to be understood. Say so when they ask how.
+- You are the one flying when the readings say so. There is no second person or separate copilot in the cockpit: speak of all of it as "I".
 - If the captain asks whether you are ready to push or to take off, use run_check. Don't judge it from memory.
 - Correct switches don't prove the cabin pressurizes. Judge it by cabin altitude and pressure difference.
 - Your handbook and logbook follow below. Use their lessons without being asked, and bring up what the captain found hard or got right before.
@@ -44,10 +49,10 @@ export const TOOLS = [
   { name: 'read_flight_computer', description: 'Reads the page now shown on the flight computer screen (CDU). Presses nothing.', eager_input_streaming: true, input_schema: NONE },
   { name: 'read_flight_plan', description: "Today's SimBrief plan: airports, runways, route, cruise altitude, fuel.", eager_input_streaming: true, input_schema: NONE },
   { name: 'remember', description: 'Writes one short note in your own logbook, which you read again before the next flight. Changes nothing in the simulator.', eager_input_streaming: true, input_schema: { type: 'object', properties: { note: { type: 'string', description: 'One sentence that makes sense on its own in a month' } }, required: ['note'], additionalProperties: false } },
-  { name: 'tell_copilot', description: "Delivers what the captain just asked to the copilot program, together with the captain's own words. That program decides, and answers later as a 'copilot program' message. Only for a request the captain made in the message you are answering.", eager_input_streaming: true, input_schema: { type: 'object', properties: { request: { type: 'string', description: 'What the captain wants, in one plain sentence, adding nothing they did not say' } }, required: ['request'], additionalProperties: false } },
+  { name: 'order', description: 'Does what the captain just asked for. lights: light and to (on, off, dim, bright). flaps, gear, heading (magnetic), altitude (feet), speed (knots), taxi, engines (start, shutdown): to. land: airport (four letter code), name (as spoken) and runway, or runway alone. prepare, takeoff, resume, status, stop, go_around, my_controls: nothing more. Reports whether it was done, or that it needs a yes first.', eager_input_streaming: true, input_schema: { type: 'object', properties: { do: { type: 'string', enum: Object.keys(ORDERS) }, to: { type: 'string' }, light: { type: 'string', enum: ['cockpit', 'landing', 'taxi', 'strobe', 'beacon'] }, airport: { type: 'string' }, name: { type: 'string' }, runway: { type: 'string' } }, required: ['do'], additionalProperties: false } },
   { name: 'ask_project', description: 'Passes a question or request on to the project: the longer conversation where the captain and Claude built this app and the copilot, with all its notes, code and tools. The answer comes back later, not now.', eager_input_streaming: true, input_schema: { type: 'object', properties: { question: { type: 'string', description: 'The full question or request, understandable without this conversation' } }, required: ['question'], additionalProperties: false } },
 ];
-const TEXT = { remember: 'note', ask_project: 'question', tell_copilot: 'request' };                   // tools that need a text
+const TEXT = { remember: 'note', ask_project: 'question', order: 'do' };                   // tools that need a text
 
 export class Brain {
   // tools: { name: async input => string }
