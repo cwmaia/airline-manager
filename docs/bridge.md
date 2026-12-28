@@ -213,3 +213,11 @@ line.say('Turning final');
 - Orders are those under "Orders", plus `turn: "left"` or `"right"` with a heading: turn that way or refuse. Only what is in `can` is sent, and always `stop`, `go_around` and `my_controls`. Answer within three seconds with what was started, not when it is finished.
 - `limits` only keeps misheard numbers out. The program itself must refuse what is unsafe: ground, stall, too much bank or wind.
 - `my_controls`: the captain may have no yoke, so leave the aircraft's own autopilot holding it, or pause the simulator.
+
+#### The Cessna 172 copilot
+
+`scripts/msfs-copilot.mjs` flies the Cessna 172 G1000 in Microsoft Flight Simulator 2024 through `node-simconnect` (LGPL, no simulator SDK files). It touches nothing until an order comes. Add `--joystick` only when the captain really has one connected: without it, "my controls" in the air leaves the autopilot flying or pauses the simulator.
+
+- `sim.js` is the connection, `pilot.js` the flying (no simulator code), `copilot.js` the orders, the autopilot and the handover. `test/msfs.test.js` flies whole trips against a rough model.
+- `takeoff` works only when lined up, engine running, with a wind it can handle; `resume` in the air means "you have control". `--order '{"do":"nav"}'` asks the aircraft's autopilot to follow the G1000's flight plan (not tried in flight yet).
+- Limits: no map of the hills (it climbs when the ground is within 600 ft), no taxiing yet, runways without displaced thresholds, wind known only where the aircraft is.
