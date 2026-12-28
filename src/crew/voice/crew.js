@@ -266,7 +266,7 @@ export class Crew {
         // words may have followed since, but an answer about the aircraft is always spoken
         if (r.pass !== true) return void (r.say && this.say(String(r.say).slice(0, 400), { keep: true }));
       } else if (isStop(text) || isOrder(text)) return this.say('The flying program does not take spoken words yet.');
-    } else if (this.watch && await this.#direct(text)) return;
+    } else if (this.watch ? await this.#direct(text) : (isStop(text) || isOrder(text)) && (this.say('No flying program is running.'), true)) return;
     try {
       await this.notebook.ask(this.options.project, text, describe(this.watch?.state(), this.#now()));
       this.say('Sent to Claude.');

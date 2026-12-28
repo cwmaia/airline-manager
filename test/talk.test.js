@@ -669,6 +669,7 @@ test('voice only: a radio to the flying program and the project, with nothing of
   crew.notebook.ask = async (to, q) => { if (sent.length > 1) throw new Error('offline'); sent.push(q); };
   t.after(() => { clearInterval(beat); crew.close(); line.close(); });
   await crew.ask('Are you there?'); assert.equal(said.pop(), 'Sent to Claude.');         // no simulator: it still reaches the project
+  for (const w of ['Heading 270', 'My controls', 'Stop']) { await crew.ask(w); assert.equal(said.pop(), 'No flying program is running.'); }
   crew.run(); await wait(() => crew.watch);
   await crew.ask('Heading 270'); assert.equal(said.pop(), 'The flying program does not take spoken words yet.'); assert.equal(got.length, 0);
   line.hello({ aircraft: 'Vision Jet', can: ['heading', 'heard'] }); await wait(() => crew.watch.can.includes('heard'));
