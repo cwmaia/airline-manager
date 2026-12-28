@@ -13,6 +13,9 @@
 //                              (add --dry to print the route and move nothing)
 //   npm run jet -- --taxi-in   standing on a taxiway at the arrival airport: taxies on to the
 //                              stand and shuts down (--dry works too)
+//   npm run jet -- --gate-check       before the pushback: doors, pressurization, heat, pumps
+//   npm run jet -- --takeoff-check    before the takeoff; the flight runs it again by itself
+//                              and stays on the ground if something is wrong or unreadable
 //   npm run jet                lined up on the departure runway, engines running
 //                              (or already in the air: it takes over from there)
 //
@@ -25,11 +28,17 @@
 //   --your-brake         with --taxi-out or --taxi-in: get ready, and go when the captain
 //                        releases the parking brake
 //   --taxi-kt 15         taxi no faster than this
+//   --looked "packs,cabin"  items the captain has checked by eye, when the check cannot read
+//                        them or you know better (names as the check prints them)
+//   --cruise-x 2         run time at 2x in a calm cruise; normal time otherwise
 //   --stand "Gate 9"     park here; otherwise it picks the handiest stand
 //   --practice 12        landing practice: starts a NEW flight 12 nm out on final
 //   --at CYYZ            practise at this airport instead of the plan's (needs --arr)
 //   --circuit            with --at and --arr, lined up on that runway: take off, fly once
 //                        around at 3,000 ft and land on it again
+//   --from BIKF          with --at, --dep and --arr, lined up at this airport: a short hop
+//                        at 3,000 ft above the arrival airport, without a SimBrief plan
+//   --missed right       fly circuits and second tries to the right, away from hills
 //
 // After landing it taxies to a stand and shuts the aircraft down (--no-taxi: it
 // stops on the runway instead). It does not see other traffic: keep watch.
@@ -44,7 +53,10 @@ import { Fmc } from '../src/bridge/xplane/fmc.js';
 import { JetFlight, offsetNm, onLeg, wrap, ktsToMach } from '../src/bridge/xplane/jetflight.js';
 import { TaxiOut } from '../src/bridge/xplane/taxiout.js';
 import { selfTest, rollTest } from '../src/bridge/xplane/selftest.js';
-import { createWriteStream, mkdirSync, readFileSync } from 'node:fs';
+import { Watch } from '../src/bridge/xplane/watch.js';
+import { CabinGuard, CentreTankGuard, TimeKeeper, HOLD_FT } from '../src/bridge/xplane/guard.js';
+import { pushCheck, takeoffCheck } from '../src/crew/voice/checks.js';
+import { appendFileSync, createWriteStream, mkdirSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { loadSettings, SETTINGS_PATH } from '../src/crew/settings.js';
 import { fetchLatestOfp, parseOfpXml, ofpToPlan, replan, briefing } from '../src/crew/simbrief.js';
@@ -58,7 +70,13 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) =>
 const settings = loadSettings();
 const FT = 0.3048, KT = 0.514444;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const say = m => console.log(`[${new Date().toLocaleTimeString()}] ${m}`);
+// The talking crew reads this file, to say aloud what the copilot does.
+const FEED = join(dirname(SETTINGS_PATH), 'copilot-feed.jsonl');
+const log = m => console.log(`[${new Date().toLocaleTimeString()}] ${m}`);   // for the screen only
+const say = m => {
+  log(m);
+  try { mkdirSync(dirname(FEED), { recursive: true }); appendFileSync(FEED, JSON.stringify({ t: Date.now(), text: m }) + '\n'); } catch { /* flying matters more */ }
+};
 
 const P = 'sim/flightmodel/position/', C2 = 'sim/cockpit2/';
 const R = {
@@ -105,12 +123,19 @@ async function check(xp, profile) {
 
 // Practice at any airport, without a SimBrief plan: straight in from 40 nm out.
 const practicePlan = async () => {
-  if (!args.arr || !(args.practice || args.circuit)) throw new Error('--at needs --arr and --practice or --circuit, for example --practice 12 --at CYYZ --arr 23.');
+  if (!args.arr || !(args.practice || args.circuit || (args.from && args.dep))) throw new Error('--at needs --arr and --practice, --circuit, or --from and --dep, for example --practice 12 --at CYYZ --arr 23.');
   const icao = String(args.at ?? '').toUpperCase(), folder = settings.xplane.folder;
   const arr = await findRunway(folder, icao, String(args.arr)), elev = await findElevation(folder, icao);
   const out = offsetNm(arr, bearingDeg(arr.far, arr), 40);
+  if (args.from) {
+    const from = String(args.from).toUpperCase(), dep = await findRunway(folder, from, String(args.dep)), depElev = await findElevation(folder, from);
+    return {
+      from, to: icao, depRunway: { id: dep.id }, arrRunway: { id: arr.id }, cruiseFt: Math.round((elev + 3000) / 100) * 100, route: '', aircraft: null, callsign: null, hop: true, missedSide: args.missed,
+      waypoints: [{ kind: 'airport', ident: from, lat: dep.lat, lon: dep.lon, elev: depElev }, { kind: 'airport', ident: icao, lat: arr.lat, lon: arr.lon, elev }], fuelKg: {}, payloadKg: null,
+    };
+  }
   if (args.circuit) return {
-    from: icao, to: icao, depRunway: { id: arr.id }, arrRunway: { id: arr.id }, cruiseFt: Math.round((elev + 3000) / 100) * 100, route: '', aircraft: null, callsign: null, circuit: true,
+    from: icao, to: icao, depRunway: { id: arr.id }, arrRunway: { id: arr.id }, cruiseFt: Math.round((elev + 3000) / 100) * 100, route: '', aircraft: null, callsign: null, circuit: true, missedSide: args.missed,
     waypoints: [0, 1].map(() => ({ kind: 'airport', ident: icao, lat: arr.lat, lon: arr.lon, elev })), fuelKg: {}, payloadKg: null,
   };
   return {
@@ -187,6 +212,23 @@ async function main() {
   const ils = await findIls(folder, plan.to, plan.arrRunway.id);
   say(ils ? `Landing: ILS ${ils.ident} ${(ils.freq / 100).toFixed(2)}${ils.hasGlideslope ? '' : ', localizer only'}.` : `Runway ${arr.id} has no ILS. I will fly a 3 degree path by position.`);
 
+  // ---- Look at the panel. Only the Zibo's own values are known; elsewhere there is no check.
+  const looked = new Set(String(args.looked ?? '').split(',').map(x => x.trim()).filter(Boolean));
+  const watch = profile.id === 'zibo738' ? await new Watch(xp).start() : null;
+  const checkPlan = args.circuit || args.at ? null : { cruiseFt: plan.cruiseFt, to: plan.to, waypoints: plan.waypoints };
+  if (!checkPlan) for (const id of ['flight altitude', 'landing altitude']) looked.add(id);   // a circuit has no cruise level to set
+  const runCheck = async list => {
+    await sleep(1500);   // first readings
+    const bad = list(watch.state(), checkPlan).filter(i => { const pass = i.ok === true || looked.has(i.id); console.log(`  ${pass ? 'ok   ' : i.ok === false ? 'WRONG' : '?    '} ${i.id}: ${i.say}${i.fix && !pass ? `. ${i.fix}` : ''}`); return !pass; });
+    say(bad.length ? `Check not passed: ${bad.map(i => i.fix ?? i.say).join('; ')}.` : 'Check passed.');
+    return !bad.length;
+  };
+  if (args['gate-check'] || args['takeoff-check']) {
+    if (!watch) throw new Error(`I have no such check for the ${profile.name}.`);
+    const passed = await runCheck(args['gate-check'] ? pushCheck : takeoffCheck);
+    xp.close(); process.exit(passed ? 0 : 1);
+  }
+
   // ---- Parked: put the plan into the aircraft.
   if (args.load) {
     say(`Route file ${writeFms(plan, folder)}`);
@@ -203,7 +245,7 @@ async function main() {
   }
 
   // ---- Hands on the aircraft
-  const sys = new Systems(xp, profile, { say: m => say(`  ${m}`) });
+  const sys = new Systems(xp, profile, { say: m => log(`  ${m}`) });
   await sys.attach();
   await xp.lookup([...Object.values(W), QNH, ...(profile.courses ?? []), ...sys.groundDatarefs(), ...Object.values(profile.yokeAxes ?? {}), ...[profile.thrustLever, profile.reverseLever].filter(Boolean)]);
   await xp.subscribe([...Object.values(R), QNH]);
@@ -270,7 +312,7 @@ async function main() {
       mkdirSync(dirname(file), { recursive: true });
       box = createWriteStream(file);
       box.write('t,phase,ra,ias,gs,vs,vsSmooth,pitch,pitchCmd,q,yokePitch,roll,yokeRoll,yaw,hdg,trk,throttle,n1,onGround,brake,wheelDeg,taxiOffM,taxiLeftM,taxiLimitKt,centreM,locDots,g,windKt,windDirMag,trim\n');
-      say(`Recording the flight in ${file}`);
+      log(`Recording the flight in ${file}`);
     }
     const f = (x, d = 2) => (typeof x === 'number' ? x.toFixed(d) : '');
     box.write([f(s.t), flight.phase, f(s.ra, 1), f(s.ias, 1), f(s.gs, 1), f(s.vs, 0), f(flight.vs, 0), f(s.pitch), f(flight.pitchCmd), f(s.q), f(sent.pitch, 3), f(s.roll), f(sent.roll, 3), f(sent.yaw, 3), f(s.hdg), f(s.trk), f(s.throttle), f(s.n1[0], 1), s.onGround ? 1 : 0, f(sent.brake), f(s.steerDeg, 1), f(flight.pilot?.last?.off, 1), f(flight.pilot?.last?.left, 0), f(flight.pilot?.last?.limit, 1), f(onLeg(arr, arr.far, s).right * 1852, 1), f(s.locDots), f(v('g')), f(v('wind'), 1), f(v('windDir'), 0), f(v('trim'), 4)].join(',') + '\n');
@@ -308,11 +350,11 @@ async function main() {
     xp.close(); return;
   }
 
-  let done = false, tick;
+  let done = false, tick, resetTime = () => {};
   const finish = code => {
     if (done) return; done = true;
     clearInterval(tick);
-    crew.release(); sys.brakes(0); sys.tiller(0);
+    crew.release(); sys.brakes(0); sys.tiller(0); resetTime();
     setTimeout(() => { xp.close(); process.exit(code); }, 400);
   };
   process.on('SIGINT', () => { say('Your controls. Autopilot left as it is.'); finish(0); });
@@ -373,6 +415,7 @@ async function main() {
     say(`Trim set for takeoff (${(await xp.get('sim/cockpit2/controls/elevator_trim')).toFixed(2)}), flight director showing.`);
     crew.dial('altitude', plan.cruiseFt); crew.dial('speed', flight.v2); crew.dial('heading', Math.round(v('mpsi')) % 360);
     say(`Weight ${Math.round(massKg / 100) / 10} t: V1 ${flight.v1}, rotate ${flight.vr}, V2 ${flight.v2}, approach ${flight.vapp}. Flaps ${profile.takeoff.flaps}.`);
+    if (watch && !await runCheck(takeoffCheck)) throw new Error('I am not taking off like this. Put it right, or name what you have looked at with --looked, then run me again.');
     const wait = Number(args.wait ?? 20);
     say(`Takeoff in ${wait} seconds. Ctrl+C gives you the controls.`);
     await sleep(wait * 1000);
@@ -387,6 +430,24 @@ async function main() {
   // X-Plane can freeze for half a minute while it loads scenery. Its own running
   // clock changes in every reading, so silence means that it stands still: then
   // change nothing, or the controls would wind up on old readings.
+  const SPEED = 'sim/time/sim_speed', fast = Math.min(4, Number(args['cruise-x']) || 1);
+  if (fast > 1) await xp.subscribe([SPEED]);
+  const cabin = watch && !taxiOnly ? new CabinGuard({ say }) : null, tank = watch && !taxiOnly ? new CentreTankGuard({ say }) : null;
+  const time = new TimeKeeper({ say, fast: taxiOnly ? 1 : fast, set: x => xp.set([[SPEED, x]]) });
+  resetTime = () => { if (time.ours) xp.set([[SPEED, 1]]); };
+  let quietSince = 0;
+  const guard = s => {
+    const w = watch?.state();
+    if (cabin && ['climb', 'cruise', 'approach'].includes(flight.phase) && !s.onGround) {
+      const act = cabin.step(s.t, w, plan.waypoints[flight.phase === 'climb' ? 0 : plan.waypoints.length - 1].elev);
+      if (act) flight.hold(act === 'hold' ? HOLD_FT : null, s);
+      tank.step(s.t, w.centreFuelKg);
+    }
+    if (fast === 1 || !flight.distanceToGo) return;
+    const calm = flight.phase === 'cruise' && s.ap.servos > 0 && Math.abs(s.alt - flight.cruiseFt) < 200 && Math.abs(s.roll) < 28
+      && (!cabin || (cabin.ok === true && !cabin.holding)) && !tank?.failing && s.t - quietSince > 120;
+    time.step({ t: s.t, rate: xp.values.get(SPEED) ?? 1, calm, toDescentMin: flight.toDescent(s) / Math.max(s.gs, 100) * 60 });
+  };
   let last = Date.now(), lastLog = 0, fresh = true, heard = Date.now(), frozen = false;
   xp.listeners.add(e => { if (e.update) { fresh = true; heard = Date.now(); } });
   tick = setInterval(() => {
@@ -397,17 +458,18 @@ async function main() {
       if (!frozen && now - heard > 3000) { frozen = true; say('X-Plane stands still. I hold everything as it is.'); }
       last = now; return;
     }
-    if (frozen) { frozen = false; say('X-Plane runs again.'); }
+    if (frozen) { frozen = false; quietSince = clock; say('X-Plane runs again.'); }
     if (now - last < 30 || (!fresh && now - last < 250)) { if (holding) crew.hands(sent); return; }
-    const dt = Math.min(0.25, (now - last) / 1000);
+    // at 2x, twice as much flight goes by between two readings
+    const dt = Math.min(0.25, (now - last) / 1000) * (fast > 1 ? Math.max(1, xp.values.get(SPEED) ?? 1) : 1);
     last = now; fresh = false;
     const s = state(dt);
-    try { flight.step(s, dt); } catch (e) { console.error(e); say('Something went wrong on my side. Your controls.'); finish(1); return; }
+    try { flight.step(s, dt); if (!taxiOnly) guard(s); } catch (e) { console.error(e); say('Something went wrong on my side. Your controls.'); finish(1); return; }
     if (['takeoff', 'initial', 'climb', 'landing', 'rollout', 'taxi'].includes(flight.phase) && s.ra < 6000 || flight.phase === 'approach' && s.ra < 4000) record(s, flight);
     if (now - lastLog > 10000) {
       lastLog = now;
       const on = Object.entries(s.ap).filter(([, x]) => x > 0).map(([k, x]) => k.toUpperCase() + (x === 1 && k !== 'at' ? '*' : '')).join(' ');
-      say(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ${(profile.modeNumbers ?? []).map(n => [sys.raw(n)].flat()[0]).join(',')} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)}${profile.dialShows ? ` (window ${Math.round(sys.dialShows('speed'))})` : ''} vs ${Math.round(s.vs)}${s.ap.vs > 0 ? `/${Math.round(sys.dialShows('vs'))}` : ''} thr ${s.throttle.toFixed(2)} | ${flight.phase === 'taxi' ? `gs ${s.gs.toFixed(0)}, ${Math.round(flight.pilot.path.at(-1).s - flight.pilot.path[flight.pilot.i].s)} m to ${flight.route.stand.name}` : `${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`}`);
+      log(`${flight.phase.padEnd(8)} ${on || 'hands'} | alt ${Math.round(s.alt)} ${(profile.modeNumbers ?? []).map(n => [sys.raw(n)].flat()[0]).join(',')} ias ${Math.round(s.ias)}/${Math.round(flight.spd ?? 0)}${profile.dialShows ? ` (window ${Math.round(sys.dialShows('speed'))})` : ''} vs ${Math.round(s.vs)}${s.ap.vs > 0 ? `/${Math.round(sys.dialShows('vs'))}` : ''} thr ${s.throttle.toFixed(2)} | ${flight.phase === 'taxi' ? `gs ${s.gs.toFixed(0)}, ${Math.round(flight.pilot.path.at(-1).s - flight.pilot.path[flight.pilot.i].s)} m to ${flight.route.stand.name}` : `${flight.legs[flight.leg].ident} ${flight.distanceToGo(s).toFixed(1)} nm`}`);
     }
     if (flight.phase === 'done') { clearInterval(tick); setTimeout(() => flows.then(() => finish(0)), 6000); }
   }, 50);

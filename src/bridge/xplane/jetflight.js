@@ -10,7 +10,7 @@ import { distanceKm, bearingDeg } from '../../world/geo.js';
 import { planTaxi, buildPath, TaxiPilot, squeeze } from './taxi.js';
 
 const NM = 1.852, G = 9.81, KT = 0.514444, FT_M = 0.3048;
-const FT_PER_NM = Math.tan(3 * Math.PI / 180) * 6076.12;   // 3 degree path
+const ftPerNm = deg => Math.tan(deg * Math.PI / 180) * 6076.12;
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 export const wrap = d => ((d % 360) + 540) % 360 - 180;
 const norm = d => ((d % 360) + 360) % 360;
@@ -46,6 +46,7 @@ export function machToKts(mach, altFt) {
 }
 
 const FINAL_NM = 13;
+const SHORT_M = 1900;
 
 // Joins the route onto a 13 nm final. Drops route points too close to the
 // runway, and adds a base and a downwind point when we arrive from the far side.
@@ -83,20 +84,27 @@ export class JetFlight {
   // nosewheel is ahead of the point X-Plane reports as our position, crew: the hands (see scripts/xplane-jet.mjs)
   constructor({ profile, plan, dep, arr, arrElevFt, ils, crew, massKg, landingMassKg, airport = null, stand = null, taxiKt, noseM = profile.taxi.noseM }) {
     Object.assign(this, { p: profile, plan, dep, arr, ils, crew, elev: arrElevFt, airport, standName: stand, taxiKt, noseM });
+    this.ftPerNm = ftPerNm(ils?.glideDeg ?? 3);   // some glideslopes are steeper
     this.cruiseFt = plan.cruiseFt;
     this.depCourse = bearingDeg(dep, dep.far);
     this.arrCourse = bearingDeg(arr, arr.far);
     // where a 3 degree path crossing the threshold at 50 ft meets the runway
+    // A short runway leaves no room for a gentle stop: brake hard at once, and only
+    // then look for an exit. Too far in without touching means another try.
+    this.runwayM = nmBetween(arr, arr.far) * 1852 - (arr.displacedM || 0);
+    this.short = this.runwayM < SHORT_M;
     this.td = { ...offsetNm(arr, this.arrCourse, 0.16 + (arr.displacedM || 0) / 1852), ident: 'RUNWAY' };
     this.vr = profile.speeds.vr(massKg);
     this.v2 = profile.speeds.v2(massKg);
     this.v1 = this.vr - 5;
     // A light aircraft needs less than full thrust, like a real reduced-thrust takeoff.
     this.takeoffThrottle = profile.takeoff.throttle * clamp(massKg / (profile.takeoff.fullThrustKg ?? massKg), 0.8, 1);
-    this.vapp = profile.speeds.vref(landingMassKg ?? massKg) + 5;
+    this.vapp = profile.speeds.vref(landingMassKg ?? massKg) + (this.short ? 0 : 5);
     // plan.circuit: take off, fly once around the airport and land on the same runway
-    this.circuit = !!plan.circuit;
-    if (this.circuit) this.legs = this.circuitLegs(dep); else this.buildLegs(plan.waypoints.slice(1, -1));
+    // plan.hop: a few miles to the next airport, just as low and slow
+    this.circuit = !!(plan.circuit || plan.hop);
+    this.missedSide = plan.missedSide === 'right' ? 90 : -90;
+    if (plan.circuit) this.legs = this.circuitLegs(dep); else this.buildLegs(plan.waypoints.slice(1, -1));
     this.phase = 'takeoff';
     this.leg = 1;
     this.lnav = 'off';
@@ -117,10 +125,10 @@ export class JetFlight {
     this.legs = [this.dep, ...pts, ...arrivalPoints(last, this.td, this.arrCourse), this.td];
   }
 
-  // Straight ahead, then a left circuit back to final.
+  // Straight ahead, then a circuit back to final: left, unless hills say otherwise.
   circuitLegs(from) {
     const ahead = { ...offsetNm(this.td, this.arrCourse, 6), ident: 'CLIMB OUT', arrival: true };
-    const turn = { ...offsetNm(ahead, this.arrCourse - 90, 6), ident: 'CROSSWIND', arrival: true };
+    const turn = { ...offsetNm(ahead, this.arrCourse + this.missedSide, 6), ident: 'CROSSWIND', arrival: true };
     return [from, ahead, turn, ...arrivalPoints(turn, this.td, this.arrCourse), this.td];
   }
 
@@ -167,6 +175,20 @@ export class JetFlight {
     if (this.crew.flaps(label)) { this.flaps = label; this.say(`Flaps ${label === '0' ? 'up' : label.toLowerCase()}.`); }
   }
 
+  // Not above this altitude for now (cabin trouble); null: on to the cruise level.
+  hold(ft, s) {
+    if (ft !== null) ft = Math.min(ft, this.cruiseFt);
+    if (['takeoff', 'initial'].includes(this.phase)) { this.holdFt = ft; return; }
+    if (!['climb', 'cruise'].includes(this.phase)) return;
+    this.holdFt = ft;
+    this.phase = 'climb';
+    this.crew.dial('altitude', ft ?? this.cruiseFt);
+    if (ft !== null && s.alt > 17500 && this.said.delete('std')) this.qnhBelow = 17500;
+  }
+
+  // Miles to fly before the descent begins.
+  toDescent(s) { return this.distanceToGo(s) - 16 - (this.cruiseFt - this.elev - 3000) / 285; }
+
   distanceToGo(s) {
     let d = nmBetween(s, this.legs[this.leg]);
     for (let i = this.leg; i < this.legs.length - 1; i++) d += nmBetween(this.legs[i], this.legs[i + 1]);
@@ -177,7 +199,7 @@ export class JetFlight {
   // 16 nm until the glideslope is met, and a little shallower further out to slow down.
   pathFt(nm) {
     const level = this.elev + 3000;
-    return nm > 16 ? level + (nm - 16) * 285 : Math.min(level, this.elev + nm * FT_PER_NM);
+    return nm > 16 ? level + (nm - 16) * 285 : Math.min(level, this.elev + nm * this.ftPerNm);
   }
 
   // Our own idea of the track to fly. It sequences the legs with a lead for the
@@ -270,7 +292,7 @@ export class JetFlight {
     this.pitchCmd += step;
     this.attitude(this.pitchCmd, clamp(wrap(this.depCourse - s.trk) * 1.2, -15, 15), { pitch: this.flareYoke(s, dt, dt ? step / dt : 0) });
     if (s.ra < 500) return;
-    this.crew.dial('altitude', this.cruiseFt);
+    this.crew.dial('altitude', this.holdFt ?? this.cruiseFt);
     // Climb at the speed we have. Asking for less makes the autopilot pull the
     // nose far up to lose it.
     this.climbSpeed = Math.round(clamp(s.ias, this.v2 + 20, Math.min(230, (this.p.speeds.vfe[this.flaps] ?? 230) - 15)));
@@ -343,8 +365,9 @@ export class JetFlight {
       : (this.accelerated = true, this.circuit ? 210 : clean ? this.cruiseSpeed(s.alt, false) : this.v2 + this.p.retract.at(-1).overV2 + 5);
     this.speed(target);
     if (s.alt > 10200) this.once('10up', () => { this.say('10,000 feet.'); this.crew.checklist('ten thousand up'); });
+    if (this.holdFt && s.alt > this.holdFt - 1000) return this.levelHold(s);
     if (s.alt > 18000) this.once('std', () => { this.crew.baro('std'); this.say('Altimeters standard.'); });
-    const levelling = s.ap.alt === 2 || s.alt > this.cruiseFt - 150;
+    const levelling = (s.ap.alt === 2 && s.alt > this.cruiseFt - 2500) || s.alt > this.cruiseFt - 150;
     if (levelling) {
       this.phase = 'cruise';
       this.say(`Level ${this.cruiseFt.toLocaleString('en-US')} feet.`);
@@ -360,6 +383,23 @@ export class JetFlight {
     if (short || this.stuck('flc')) { if (this.want('vs', s)) { this.crew.dial('vs', clamp((s.ias - target) * 60 + 1800, 300, 2500)); this.want('at', s); } return; }
     if (this.want('flc', s) && s.ap.at === 1 && !this.p.autothrottleClimbs) this.crew.thrustManual();
     if (s.ap.at !== 2) this.climbThrust(s, dt);
+  }
+
+  // Level at the hold altitude, or on the way down to it.
+  levelHold(s) {
+    if (this.qnhBelow && s.alt < this.qnhBelow) { this.qnhBelow = null; this.crew.baro('qnh'); this.say('Altimeters on local pressure.'); }
+    this.speed(Math.min(this.spd, s.alt < this.holdFt + 2500 ? 250 : 280));
+    const off = this.holdFt - s.alt;
+    if (Math.abs(off) < 200) this.want('alt', s);
+    else if ((s.ap.alt !== 2 || Math.abs(off) > 1200) && this.want('vs', s)) this.crew.dial('vs', off > 0 ? clamp(off * 1.5, 300, 1500) : clamp(off * 0.8, -3000, -500));
+    this.thrustForSpeed(s);
+    // If the cabin never recovers, the way down starts from here.
+    const nm = this.distanceToGo(s);
+    if (this.pathFt(nm) < this.holdFt - 100 || nm < this.p.approach[0].nm + 2) {
+      this.holdFt = null; this.phase = 'approach';
+      this.crew.checklist('in flight');
+      this.say(`Top of descent, ${Math.round(nm)} miles to go.`);
+    }
   }
 
   cruise(s) {
@@ -404,7 +444,7 @@ export class JetFlight {
     this.targetFt = this.pathFt(nm);
     // Already on final above the platform: stay level until the glideslope comes
     // down to us, then follow it, instead of diving to the platform.
-    const glide = this.elev + nm * FT_PER_NM;
+    const glide = this.elev + nm * this.ftPerNm;
     const above = nav.final && s.alt > this.elev + 3150, onSlope = above && s.alt > glide - 100;
     if (above) this.targetFt = Math.min(s.alt, Math.max(glide, this.targetFt));
     if (s.ra < 100 && nav.final && this.flaps === this.p.approach.at(-1).flaps) return this.takeOver(s);
@@ -419,7 +459,7 @@ export class JetFlight {
     // Weigh the aircraft as it is now: some reload their own fuel and payload
     // after we set the plan's.
     if (nm < 10 && s.massKg) this.once(`weigh${this.goArounds}`, () => {
-      this.vapp = this.p.speeds.vref(s.massKg) + 5;
+      this.vapp = this.p.speeds.vref(s.massKg) + (this.short ? 0 : 5);
       this.say(`Landing weight ${(s.massKg / 1000).toFixed(1)} t, approach speed ${this.vapp}.`);
     });
 
@@ -457,13 +497,13 @@ export class JetFlight {
       // Too high for it, or no glideslope at all: fly the same path in vertical speed.
       if (this.ils && !this.ownPath && nav.final && (!this.ils.hasGlideslope || s.alt > this.targetFt + 250)) {
         this.ownPath = true;
-        this.say('No glideslope. I am flying the 3 degree path in vertical speed.');
+        this.say('No glideslope. I am flying the path in vertical speed.');
       }
       const levelOff = !!this.ils && !this.ownPath;
       const floor = levelOff ? Math.round((this.elev + 3000) / 100) * 100 : Math.floor(this.elev / 100) * 100;
       this.crew.dial('altitude', floor);
       const err = this.targetFt - s.alt;
-      const slope = onSlope ? FT_PER_NM : nm > 16 ? 285 : nm * FT_PER_NM < 3000 ? FT_PER_NM : 0;
+      const slope = onSlope ? this.ftPerNm : nm > 16 ? 285 : nm * this.ftPerNm < 3000 ? this.ftPerNm : 0;
       const vs = clamp(-slope * s.gs / 60 + err * (nm < 16 ? 3 : 1.5), nm < 12 ? -1100 : -2800, 0);
       if (s.ap.alt === 2 && levelOff && Math.abs(s.alt - floor) < 250) { /* level at the platform, waiting for the glideslope */ }
       else if (vs < -100 || s.ap.vs > 0 || !s.ap.alt) { if (this.want('vs', s)) this.crew.dial('vs', Math.round(vs / 100) * 100); }
@@ -560,14 +600,14 @@ export class JetFlight {
   }
 
   landing(s, dt) {
-    const L = this.p.landing;
+    const L = this.short ? { ...this.p.landing, ...this.p.landing.short } : this.p.landing;
     const g = onLeg(this.arr, this.arr.far, s);
     const track = this.arrCourse + clamp(-g.right * 1852 * 0.12, -5, 5);
     const v = Math.max(40, s.gs * KT), fps = this.vs / 60;
     // The flare lets the sink rate shrink with height: 190 ft/min at the wheels,
     // plus a share of the height left. Half a second of lead covers the lag of
     // the aircraft. It begins once that curve asks for less than we have.
-    const sink = 3.2 + L.flareRate * Math.max(0, s.ra + fps * 0.5);
+    const sink = (L.sink ?? 3.2) + L.flareRate * Math.max(0, s.ra + fps * 0.5);
     if (!this.flaring && s.ra < 90 && sink < -fps) { this.flaring = true; this.flareAlpha = s.pitch - Math.asin(clamp(fps * FT_M / v, -0.2, 0.2)) * 180 / Math.PI; this.say('Flare.'); }
     const before = this.pitchCmd;
     // where the sink rate will be in half a second
@@ -578,17 +618,18 @@ export class JetFlight {
       // nose for that sink rate, for bending the path, and for the speed bleeding off
       const path = -Math.asin(clamp(sink * FT_M / v, 0, 0.2)) * 180 / Math.PI;
       const bend = 15 * L.flareRate * sink * FT_M / G;
-      const want = this.flareAlpha + path + bend + clamp((-sink * 60 - ahead) * 0.007, -1.5, 3) + clamp((this.vapp - s.ias) * 0.17, 0, 3);
+      const want = this.flareAlpha + path + bend + clamp((-sink * 60 - ahead) * 0.007, -1.5, 3) + (L.settle && ahead > -sink * 60 * 0.85 ? 0 : clamp((this.vapp - s.ias) * 0.17, 0, 3));
       // Once raised, the nose stays up: lowering it near the ground only makes
       // the sink grow again. If the cushion of air holds us up, ease it down a
       // little and early, and in the last few feet only while we hardly sink.
       this.flarePeak = Math.max(this.flarePeak ?? -9, this.pitchCmd);
       const floating = ahead > -sink * 60 * 0.85;
-      const low = s.ra < 5 && this.vs < -110 ? this.pitchCmd : this.flarePeak - (floating ? 1.8 : 0.4);
+      // On a short runway it must not hover: the nose comes down until it settles.
+      const low = L.settle ? (floating ? Math.min(L.settle, this.flarePeak) : this.flarePeak - 1) : s.ra < 5 && this.vs < -110 ? this.pitchCmd : this.flarePeak - (floating ? 1.8 : 0.4);
       // Close to the runway and sinking gently is good enough: pulling more only
       // makes us hover along the runway.
       const close = s.ra < 6, top = close && this.vs > -180 ? Math.max(low, Math.min(this.pitchCmd, L.maxPitch)) : L.maxPitch;
-      this.pitchCmd += clamp(clamp(want, low, top) - this.pitchCmd, (close ? -0.8 : -0.5) * dt, 3 * dt);
+      this.pitchCmd += clamp(clamp(want, low, top) - this.pitchCmd, (L.settle ? -1.2 : close ? -0.8 : -0.5) * dt, 3 * dt);
     } else this.pitchCmd = clamp(this.pitchCmd + clamp((this.approachVs - this.vs) * 0.003, -1, 1) * dt, -4, 6);
     // In a crosswind the nose points into the wind until just before the wheels
     // touch. Pushing it straight makes the wind carry us sideways, so lower the
@@ -603,12 +644,21 @@ export class JetFlight {
     if (s.ra < L.retardFt) { this.once('idle', () => this.say('Idle.')); this.thr = Math.max(0, this.thr - 0.35 * dt); }
     else this.thr = clamp(this.thr + (this.vapp - s.ias) * 0.0006, 0.15, 0.8);
     this.crew.throttle(this.thr);
-    if (!s.onGround) { this.lastVs = s.vs; return; }
+    if (!s.onGround) {
+      this.lastVs = s.vs;
+      const pastM = g.along * 1852 - (this.arr.displacedM || 0);
+      if (this.short && pastM > this.runwayM * 0.5) {
+        this.say(`${Math.round(pastM)} metres down a short runway and still flying. Full thrust, going around.`);
+        this.crew.speedbrake(0);
+        this.escapeTrack = this.arrCourse; this.phase = 'escape';
+      }
+      return;
+    }
     this.touchdownFpm = Math.round(Math.abs(this.lastVs ?? s.vs));
     this.touchdownOffM = Math.round(g.right * 1852);
     this.say(`Touchdown, ${this.touchdownFpm} feet per minute.`);
     this.phase = 'rollout';
-    this.pickExit(s);
+    if (this.short) this.say(`Short runway, ${Math.round(this.runwayM)} metres. Braking hard.`); else this.pickExit(s);
   }
 
   // Chooses the exit and stand from where we are now. Without a route we stop
@@ -652,7 +702,12 @@ export class JetFlight {
     this.v0 = v;
     let brake = 0, turnoff = true;
     if (this.rejected) brake = 0.9;
-    else if (s.pitch < 2.5) {
+    else if (this.short && !this.route && s.gs > 25) {
+      // the pedals go down within a second and stay there until we are slow
+      if (s.pitch < 4) this.brk = squeeze(Math.max(this.brk ?? 0, 0.15), 3.8 - this.slowing, dt, 0.9);
+      brake = this.brk ?? 0; turnoff = false;
+    } else if (s.pitch < 2.5) {
+      if (this.short && !this.route) this.once('shortExit', () => this.pickExit(s));
       const toExit = this.route ? this.route.bendAlong - g.along * 1852 - 10 : (g.len - g.along) * 1852 - 150;
       const need = (v * v - (this.route?.exitV ?? 0) ** 2) / (2 * Math.max(5, toExit));
       if (this.route && need > 3 && s.gs > 25) { this.say('Too fast for that exit, taking a later one.'); this.pickExit(s); }

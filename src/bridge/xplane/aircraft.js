@@ -256,7 +256,8 @@ const B737_FLYING = {
     { nm: 5.2, speed: 'vapp', flaps: '30' },
   ],
   goAroundFlaps: '15',
-  landing: { flareRate: 0.23, retardFt: 36, maxPitch: 7 },
+  // sink: ft/s left at the wheels; short: a firmer, shorter flare for short runways, nose no lower than settle
+  landing: { flareRate: 0.23, retardFt: 36, maxPitch: 7, sink: 3.2, short: { flareRate: 0.28, retardFt: 36, sink: 5, settle: 2 } },
   // ICAO size letter, wheelbase, nosewheel ahead of the reference point, nosewheel angle at full pedal, corner radius
   taxi: { size: 'C', wheelbaseM: 15.4, noseM: 14.3, steerDeg: 78, radiusM: 30, maxThrottle: 0.3 },
 };

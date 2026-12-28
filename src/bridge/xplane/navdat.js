@@ -25,18 +25,26 @@ export function parseLocalizerRow(line) {
   };
 }
 
+// One glideslope row (code 6): its bearing field packs angle * 100,000 + true course.
+export function parseGlideslopeRow(line) {
+  const t = line.trim().split(/\s+/);
+  if (t[0] !== '6') return null;
+  return { glideDeg: Math.floor(Number(t[6]) / 1000) / 100, airport: t[8], runway: t[10] };
+}
+
 // The ILS (preferred) or localizer for a runway, or null when it has none.
 export async function findIls(folder, icao, runway) {
   const rl = createInterface({ input: createReadStream(NAV_DAT(folder), 'latin1'), crlfDelay: Infinity });
-  let best = null;
+  let best = null, glideDeg;
   try {
     for await (const line of rl) {
-      if (!/^\s*[45]\s/.test(line) || !line.includes(icao)) continue;
+      if (!/^\s*[456]\s/.test(line) || !line.includes(icao)) continue;
+      const g = parseGlideslopeRow(line);
+      if (g) { if (g.airport === icao && g.runway === runway) glideDeg = g.glideDeg; continue; }
       const r = parseLocalizerRow(line);
       if (r?.airport !== icao || r.runway !== runway) continue;
-      if (r.hasGlideslope) return r;
-      best = r;
+      if (!best?.hasGlideslope) best = r;
     }
   } finally { rl.close(); }
-  return best;
+  return best && { ...best, ...(glideDeg > 2 && glideDeg < 6 ? { glideDeg } : {}) };
 }
