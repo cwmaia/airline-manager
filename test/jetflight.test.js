@@ -159,11 +159,11 @@ class FakeJet {
 const runway = (id, lat, lon, course, nm = 1.6) => { const e = { id, lat, lon, displacedM: 0 }; return { ...e, far: offsetNm(e, course, nm) }; };
 
 // Flies a whole trip and returns what happened.
-function fly({ id = 'b738', depCourse = 119, arrCourse = 160, legsNm = 200, routeBrg = 180, massKg, cruiseFt = 33000, ils = true, wind, broken, setup, each, maxMin = 90 } = {}) {
+function fly({ arrNm = 1.6, id = 'b738', depCourse = 119, arrCourse = 160, legsNm = 200, routeBrg = 180, massKg, cruiseFt = 33000, ils = true, wind, broken, setup, each, maxMin = 90 } = {}) {
   const p = profile(id); massKg ??= id === 'a333' ? 190000 : 64000;
   const dep = runway('12', -5.76, -35.38, depCourse, 1.9);
   const far = offsetNm(dep, routeBrg, legsNm);
-  const arr = runway('16', far.lat, far.lon, arrCourse, 1.6);
+  const arr = runway('16', far.lat, far.lon, arrCourse, arrNm);
   const mid = f => ({ ...offsetNm(offsetNm(dep, routeBrg, legsNm * f), routeBrg + 90, f === 0.5 ? 8 : 0), ident: `FIX${Math.round(f * 100)}`, kind: 'fix' });
   const plan = { from: 'SBSG', to: 'SBXX', cruiseFt, waypoints: [{ ident: 'SBSG', ...dep }, mid(0.2), mid(0.5), mid(0.75), { ident: 'SBXX', ...arr }] };
   const jet = new FakeJet({ p, dep, arr, elevFt: 200, massKg, wind, broken });
@@ -662,4 +662,39 @@ test('cabin trouble in the cruise brings it down to 10,000 feet', () => {
   } });
   assert.ok(alt < 10500, `after 11 minutes at ${alt | 0}`);
   goodLanding(r);
+});
+
+test('a 1,560 m runway: down early, hard on the brakes, stopped with room left', () => {
+  for (const wind of [null, { n: 0, e: 0 }, { n: -4, e: 3 }]) {
+    const r = fly({ id: 'zibo738', arrNm: 1560 / 1852, massKg: 51000, ils: false, wind, legsNm: 120, cruiseFt: 9000 });
+    const { along, len } = onLeg(r.arr, r.arr.far, r.jet);
+    assert.match(r.text, /Short runway/);
+    assert.ok(along > 0 && along < len - 0.08, `stopped ${Math.round((len - along) * 1852)} m before the end`);
+    assert.ok(Math.abs(r.jet.tdVs) < 420);
+  }
+});
+
+test('floating too far over a short runway ends in another try', () => {
+  const r = fly({ id: 'zibo738', arrNm: 1560 / 1852, massKg: 51000, ils: false, legsNm: 120, cruiseFt: 9000,
+    each: (jet, flight) => { jet.cushion = flight.goArounds ? 0 : 0.9; } });
+  assert.match(r.text, /still flying/); assert.equal(r.flight.goArounds, 1);
+  assert.equal(r.flight.phase, 'done');
+});
+
+test('a hop to the next airport, 20 miles away: low, slow and on the runway', () => {
+  const p = profile('zibo738');
+  for (const [dc, ac] of [[90, 355], [360, 175], [180, 355], [270, 175]]) {
+    const dep = runway('10', 63.985, -22.655, dc, 1.65), arr = runway('01', ac > 180 ? 64.122 : 64.136, ac > 180 ? -21.9362 : -21.9389, ac, 1566 / 1852);
+    const plan = { from: 'BIKF', to: 'BIRK', cruiseFt: 3000, hop: true, waypoints: [{ ident: 'BIKF', ...dep }, { ident: 'BIRK', ...arr }] };
+    const jet = new FakeJet({ p, dep, arr, elevFt: 48, massKg: 50000 });
+    jet.fmsLegs = plan.waypoints;
+    const flight = new JetFlight({ profile: p, plan, dep, arr, arrElevFt: 48, crew: jet.crew(), massKg: 50000, ils: null });
+    let n = 0, top = 0, east = -99;
+    while (flight.phase !== 'done' && jet.t < 3000) { if (n++ % 2 === 0) flight.step(jet.state(), 0.1); jet.step(0.05, flight); top = Math.max(top, jet.alt); east = Math.max(east, jet.lon); }
+    const text = jet.log.join('\n');
+    assert.ok(top < 3500, `up to ${top | 0} ft`);
+    assert.ok(east < -21.7, `as far east as ${east}, the hills are there\n${text}`);
+    goodLanding({ jet, flight, arr, text });
+    if (process.env.HOP) console.log(dc, ac, (jet.t / 60).toFixed(1), 'min', flight.touchdownFpm, text);
+  }
 });

@@ -46,6 +46,7 @@ export function machToKts(mach, altFt) {
 }
 
 const FINAL_NM = 13;
+const SHORT_M = 1900;
 
 // Joins the route onto a 13 nm final. Drops route points too close to the
 // runway, and adds a base and a downwind point when we arrive from the far side.
@@ -87,6 +88,10 @@ export class JetFlight {
     this.depCourse = bearingDeg(dep, dep.far);
     this.arrCourse = bearingDeg(arr, arr.far);
     // where a 3 degree path crossing the threshold at 50 ft meets the runway
+    // A short runway leaves no room for a gentle stop: brake hard at once, and only
+    // then look for an exit. Too far in without touching means another try.
+    this.runwayM = nmBetween(arr, arr.far) * 1852 - (arr.displacedM || 0);
+    this.short = this.runwayM < SHORT_M;
     this.td = { ...offsetNm(arr, this.arrCourse, 0.16 + (arr.displacedM || 0) / 1852), ident: 'RUNWAY' };
     this.vr = profile.speeds.vr(massKg);
     this.v2 = profile.speeds.v2(massKg);
@@ -95,8 +100,10 @@ export class JetFlight {
     this.takeoffThrottle = profile.takeoff.throttle * clamp(massKg / (profile.takeoff.fullThrustKg ?? massKg), 0.8, 1);
     this.vapp = profile.speeds.vref(landingMassKg ?? massKg) + 5;
     // plan.circuit: take off, fly once around the airport and land on the same runway
-    this.circuit = !!plan.circuit;
-    if (this.circuit) this.legs = this.circuitLegs(dep); else this.buildLegs(plan.waypoints.slice(1, -1));
+    // plan.hop: a few miles to the next airport, just as low and slow
+    this.circuit = !!(plan.circuit || plan.hop);
+    this.missedSide = plan.missedSide === 'right' ? 90 : -90;
+    if (plan.circuit) this.legs = this.circuitLegs(dep); else this.buildLegs(plan.waypoints.slice(1, -1));
     this.phase = 'takeoff';
     this.leg = 1;
     this.lnav = 'off';
@@ -117,10 +124,10 @@ export class JetFlight {
     this.legs = [this.dep, ...pts, ...arrivalPoints(last, this.td, this.arrCourse), this.td];
   }
 
-  // Straight ahead, then a left circuit back to final.
+  // Straight ahead, then a circuit back to final: left, unless hills say otherwise.
   circuitLegs(from) {
     const ahead = { ...offsetNm(this.td, this.arrCourse, 6), ident: 'CLIMB OUT', arrival: true };
-    const turn = { ...offsetNm(ahead, this.arrCourse - 90, 6), ident: 'CROSSWIND', arrival: true };
+    const turn = { ...offsetNm(ahead, this.arrCourse + this.missedSide, 6), ident: 'CROSSWIND', arrival: true };
     return [from, ahead, turn, ...arrivalPoints(turn, this.td, this.arrCourse), this.td];
   }
 
@@ -635,12 +642,21 @@ export class JetFlight {
     if (s.ra < L.retardFt) { this.once('idle', () => this.say('Idle.')); this.thr = Math.max(0, this.thr - 0.35 * dt); }
     else this.thr = clamp(this.thr + (this.vapp - s.ias) * 0.0006, 0.15, 0.8);
     this.crew.throttle(this.thr);
-    if (!s.onGround) { this.lastVs = s.vs; return; }
+    if (!s.onGround) {
+      this.lastVs = s.vs;
+      const pastM = g.along * 1852 - (this.arr.displacedM || 0);
+      if (this.short && pastM > this.runwayM * 0.5) {
+        this.say(`${Math.round(pastM)} metres down a short runway and still flying. Full thrust, going around.`);
+        this.crew.speedbrake(0);
+        this.escapeTrack = this.arrCourse; this.phase = 'escape';
+      }
+      return;
+    }
     this.touchdownFpm = Math.round(Math.abs(this.lastVs ?? s.vs));
     this.touchdownOffM = Math.round(g.right * 1852);
     this.say(`Touchdown, ${this.touchdownFpm} feet per minute.`);
     this.phase = 'rollout';
-    this.pickExit(s);
+    if (this.short) this.say(`Short runway, ${Math.round(this.runwayM)} metres. Braking hard.`); else this.pickExit(s);
   }
 
   // Chooses the exit and stand from where we are now. Without a route we stop
@@ -684,7 +700,12 @@ export class JetFlight {
     this.v0 = v;
     let brake = 0, turnoff = true;
     if (this.rejected) brake = 0.9;
-    else if (s.pitch < 2.5) {
+    else if (this.short && !this.route && s.gs > 25) {
+      // the pedals go down within a second and stay there until we are slow
+      if (s.pitch < 4) this.brk = squeeze(Math.max(this.brk ?? 0, 0.15), 3.8 - this.slowing, dt, 0.9);
+      brake = this.brk ?? 0; turnoff = false;
+    } else if (s.pitch < 2.5) {
+      if (this.short && !this.route) this.once('shortExit', () => this.pickExit(s));
       const toExit = this.route ? this.route.bendAlong - g.along * 1852 - 10 : (g.len - g.along) * 1852 - 150;
       const need = (v * v - (this.route?.exitV ?? 0) ** 2) / (2 * Math.max(5, toExit));
       if (this.route && need > 3 && s.gs > 25) { this.say('Too fast for that exit, taking a later one.'); this.pickExit(s); }

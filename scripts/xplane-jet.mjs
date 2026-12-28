@@ -36,6 +36,9 @@
 //   --at CYYZ            practise at this airport instead of the plan's (needs --arr)
 //   --circuit            with --at and --arr, lined up on that runway: take off, fly once
 //                        around at 3,000 ft and land on it again
+//   --from BIKF          with --at, --dep and --arr, lined up at this airport: a short hop
+//                        at 3,000 ft above the arrival airport, without a SimBrief plan
+//   --missed right       fly circuits and second tries to the right, away from hills
 //
 // After landing it taxies to a stand and shuts the aircraft down (--no-taxi: it
 // stops on the runway instead). It does not see other traffic: keep watch.
@@ -120,12 +123,19 @@ async function check(xp, profile) {
 
 // Practice at any airport, without a SimBrief plan: straight in from 40 nm out.
 const practicePlan = async () => {
-  if (!args.arr || !(args.practice || args.circuit)) throw new Error('--at needs --arr and --practice or --circuit, for example --practice 12 --at CYYZ --arr 23.');
+  if (!args.arr || !(args.practice || args.circuit || (args.from && args.dep))) throw new Error('--at needs --arr and --practice, --circuit, or --from and --dep, for example --practice 12 --at CYYZ --arr 23.');
   const icao = String(args.at ?? '').toUpperCase(), folder = settings.xplane.folder;
   const arr = await findRunway(folder, icao, String(args.arr)), elev = await findElevation(folder, icao);
   const out = offsetNm(arr, bearingDeg(arr.far, arr), 40);
+  if (args.from) {
+    const from = String(args.from).toUpperCase(), dep = await findRunway(folder, from, String(args.dep)), depElev = await findElevation(folder, from);
+    return {
+      from, to: icao, depRunway: { id: dep.id }, arrRunway: { id: arr.id }, cruiseFt: Math.round((elev + 3000) / 100) * 100, route: '', aircraft: null, callsign: null, hop: true, missedSide: args.missed,
+      waypoints: [{ kind: 'airport', ident: from, lat: dep.lat, lon: dep.lon, elev: depElev }, { kind: 'airport', ident: icao, lat: arr.lat, lon: arr.lon, elev }], fuelKg: {}, payloadKg: null,
+    };
+  }
   if (args.circuit) return {
-    from: icao, to: icao, depRunway: { id: arr.id }, arrRunway: { id: arr.id }, cruiseFt: Math.round((elev + 3000) / 100) * 100, route: '', aircraft: null, callsign: null, circuit: true,
+    from: icao, to: icao, depRunway: { id: arr.id }, arrRunway: { id: arr.id }, cruiseFt: Math.round((elev + 3000) / 100) * 100, route: '', aircraft: null, callsign: null, circuit: true, missedSide: args.missed,
     waypoints: [0, 1].map(() => ({ kind: 'airport', ident: icao, lat: arr.lat, lon: arr.lon, elev })), fuelKg: {}, payloadKg: null,
   };
   return {
