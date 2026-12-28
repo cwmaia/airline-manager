@@ -4,7 +4,7 @@ export async function openSim(name, vars) {
   const { open, Protocol, SimConnectDataType: T, SimConnectConstants: C, SimConnectPeriod: P, EventFlag: F, RawBuffer } = await import('node-simconnect');
   const { handle: h } = await open(name, Protocol.SunRise);
   const s = {}, subs = [], defs = {}, events = {};
-  let next = 100, stopped = () => {};
+  let next = 100, titled = false, stopped = () => {};
   for (const [v, u] of Object.values(vars)) h.addToDataDefinition(1, v, u, T.FLOAT64);
   h.on('exception', e => console.error('SimConnect:', e.exceptionName ?? e.exception, 'send', e.sendId));
   h.on('error', e => console.error('SimConnect:', e.message));
@@ -25,16 +25,27 @@ export async function openSim(name, vars) {
       if (!(e in events)) h.mapClientEventToSimEvent(events[e] = next++, e);
       h.transmitClientEvent(C.OBJECT_ID_USER, events[e], x >>> 0, 1, F.EVENT_FLAG_GROUPID_IS_PRIORITY);
     },
-    // Runways and their positions as the simulator itself has them.
-    airport(icao) {
-      const id = next++, out = { icao, runways: [] };
-      for (const f of ['OPEN AIRPORT', 'LATITUDE', 'LONGITUDE', 'ALTITUDE', 'OPEN RUNWAY', 'LATITUDE', 'LONGITUDE', 'ALTITUDE', 'HEADING', 'LENGTH', 'WIDTH', 'PRIMARY_NUMBER', 'PRIMARY_DESIGNATOR', 'SECONDARY_NUMBER', 'SECONDARY_DESIGNATOR', 'CLOSE RUNWAY', 'CLOSE AIRPORT']) h.addToFacilityDefinition(id, f);
+    // the loaded aircraft's name, asked anew each time: it changes with every flight
+    title: () => new Promise((ok, no) => {
+      if (!titled) { titled = true; h.addToDataDefinition(2, 'TITLE', null, T.STRING256); }
+      const got = r => { if (r.requestID === 2) { clearTimeout(t); h.off('simObjectData', got); ok(r.data.readString256()); } }, t = setTimeout(() => { h.off('simObjectData', got); no(new Error('No aircraft name')); }, 5000);
+      h.on('simObjectData', got); h.requestDataOnSimObject(2, 2, C.OBJECT_ID_USER, P.ONCE);
+    }),
+    // Runways, and with `ground` the taxiways and stands, as the simulator itself has them.
+    airport(icao, ground = false) {
+      const id = next++, out = { icao, runways: [], points: [], paths: [], stands: [], names: [] };
+      for (const f of ['OPEN AIRPORT', 'LATITUDE', 'LONGITUDE', 'ALTITUDE', 'OPEN RUNWAY', 'LATITUDE', 'LONGITUDE', 'ALTITUDE', 'HEADING', 'LENGTH', 'WIDTH', 'PRIMARY_NUMBER', 'PRIMARY_DESIGNATOR', 'SECONDARY_NUMBER', 'SECONDARY_DESIGNATOR', 'CLOSE RUNWAY',
+        ...(ground ? ['OPEN TAXI_POINT', 'TYPE', 'BIAS_X', 'BIAS_Z', 'CLOSE TAXI_POINT', 'OPEN TAXI_PARKING', 'NAME', 'NUMBER', 'BIAS_X', 'BIAS_Z', 'HEADING', 'RADIUS', 'CLOSE TAXI_PARKING', 'OPEN TAXI_PATH', 'TYPE', 'START', 'END', 'NAME_INDEX', 'CLOSE TAXI_PATH', 'OPEN TAXI_NAME', 'NAME', 'CLOSE TAXI_NAME'] : []), 'CLOSE AIRPORT']) h.addToFacilityDefinition(id, f);
       return new Promise((ok, no) => {
         const t = setTimeout(() => { off(); no(new Error(`Flight Simulator knows no airport ${icao}`)); }, 5000);
         const data = r => {
           if (r.userRequestId !== id) return; const d = r.data;
           if (r.type === 0) Object.assign(out, { lat: d.readFloat64(), lon: d.readFloat64(), elevFt: d.readFloat64() * 3.28084 });
           if (r.type === 1) out.runways.push({ lat: d.readFloat64(), lon: d.readFloat64(), elevFt: d.readFloat64() * 3.28084, hdg: d.readFloat32(), len: d.readFloat32(), wid: d.readFloat32(), names: [[d.readInt32(), d.readInt32()], [d.readInt32(), d.readInt32()]] });
+          if (r.type === 14) out.points[r.itemIndex] = { type: d.readInt32(), x: d.readFloat32(), y: d.readFloat32() };
+          if (r.type === 15) out.stands[r.itemIndex] = { name: d.readInt32(), number: d.readInt32(), x: d.readFloat32(), y: d.readFloat32(), hdg: d.readFloat32(), radius: d.readFloat32() };
+          if (r.type === 16) out.paths.push({ type: d.readInt32(), a: d.readInt32(), b: d.readInt32(), name: d.readInt32() });
+          if (r.type === 17) out.names[r.itemIndex] = d.readString32();
         };
         const end = r => { if (r.userRequestId === id) { off(); ok(out); } };
         const off = () => { clearTimeout(t); h.off('facilityData', data); h.off('facilityDataEnd', end); };

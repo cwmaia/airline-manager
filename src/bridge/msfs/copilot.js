@@ -1,6 +1,7 @@
-// The Cessna copilot for Flight Simulator: takes orders, runs the pilot, and shares the
+// The copilot for Flight Simulator: takes orders, runs the pilot, and shares the
 // controls. `sim` is what sim.js returns (tests pass a stand-in).
-import { createPilot, runwayEnd, plane2d, approachLegs, wrap, clamp, leg, LIMITS } from './pilot.js';
+import { createPilot, runwayEnd, plane2d, approachLegs, wrap, clamp, leg } from './pilot.js';
+import { createTaxi, planTaxi } from './taxi.js';
 
 export const VARS = {
   t: ['SIMULATION TIME', 'seconds'], lat: ['PLANE LATITUDE', 'degrees'], lon: ['PLANE LONGITUDE', 'degrees'], alt: ['PLANE ALTITUDE', 'feet'], ialt: ['INDICATED ALTITUDE', 'feet'],
@@ -9,24 +10,28 @@ export const VARS = {
   ground: ['SIM ON GROUND', 'bool'], park: ['BRAKE PARKING POSITION', 'bool'], eng: ['GENERAL ENG COMBUSTION:1', 'bool'], thr: ['GENERAL ENG THROTTLE LEVER POSITION:1', 'percent'], ele: ['ELEVATOR POSITION', 'position'],
   flap: ['FLAPS HANDLE INDEX', 'number'], fuel: ['FUEL TOTAL QUANTITY WEIGHT', 'kilograms'], mass: ['TOTAL WEIGHT', 'kilograms'], bcn: ['LIGHT BEACON', 'bool'], wv: ['AMBIENT WIND VELOCITY', 'knots'], wd: ['AMBIENT WIND DIRECTION', 'degrees'],
   ap: ['AUTOPILOT MASTER', 'bool'], apH: ['AUTOPILOT HEADING LOCK', 'bool'], apN: ['AUTOPILOT NAV1 LOCK', 'bool'], apA: ['AUTOPILOT ALTITUDE LOCK', 'bool'], bug: ['AUTOPILOT HEADING LOCK DIR', 'degrees'], sel: ['AUTOPILOT ALTITUDE LOCK VAR', 'feet'],
+  g: ['G FORCE', 'gforce'], tdv: ['PLANE TOUCHDOWN NORMAL VELOCITY', 'feet per second'], land: ['LIGHT LANDING', 'bool'], strobe: ['LIGHT STROBE', 'bool'], nav: ['LIGHT NAV', 'bool'],
 };
-const WHEELS = 3.94, AIR = ['climb', 'cruise', 'descent'];
-export const CAN = ['heading', 'altitude', 'speed', 'takeoff', 'land', 'status', 'resume'];
+const AIR = ['climb', 'cruise', 'descent'];
+export const CAN = ['heading', 'altitude', 'speed', 'takeoff', 'land', 'taxi', 'status', 'resume'];
 const digits = n => String(n).split('').join(' ');
 const no = say => ({ ok: false, say }), yes = say => ({ ok: true, say });
 
-export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = false }) {
+export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = false, type }) {
+  const LIMITS = type.limits; let WHEELS = 3.94, taxi = null;                 // how high the reference point stands on its wheels, measured on the ground
   const s = sim.s, c = { mode: 'off', joystick, pilot: null, airport: null };
-  let last = s.t, ap = null, apAt = 0, apOff = 0, bugAt = 0, steady = 0, xy = null, brake = 0, lost = 0;
+  let last = s.t, ap = null, apAt = 0, apOff = 0, bugAt = 0, steady = 0, xy = null, brakeNow = '0,0', lost = 0;
   const view = () => ({ lat: s.lat, lon: s.lon, alt: s.alt - WHEELS, ialt: s.ialt, agl: Math.max(0, s.agl - WHEELS), ias: s.ias, vs: s.vs, pitch: -s.pit, bank: -s.bnk, hdg: s.hdg, gs: s.gs, trk: s.gs > 15 ? (Math.atan2(s.vx, s.vz) * 180 / Math.PI + 360) % 360 : s.hdg, ground: s.ground > 0.5 });
   const toTrue = mag => (mag + s.hdg - s.hm + 360) % 360, toMag = tru => ((Math.round(tru + s.hm - s.hdg) - 1 + 720) % 360) + 1;
   const flying = () => c.mode === 'fly' && !s.ground, m = () => c.pilot;
   const apDrop = () => { if (ap) { sim.event('AUTOPILOT_OFF'); ap = null; steady = 0; c.pilot?.takeOver(view(), s.ele, s.thr / 100); } };
+  // only on a change: writing the brakes in every frame keeps them from releasing
+  const brakes = (l, r) => { const k = `${l},${r}`; if (k === brakeNow) return; brakeNow = k; sim.set('BRAKE LEFT POSITION', 'position', l); sim.set('BRAKE RIGHT POSITION', 'position', r); };
   const pause = why => { sim.event('PAUSE_ON'); say(`I paused the simulator: ${why}.`, true); log(`pause: ${why}`); };
   const letGo = () => { c.mode = 'off'; ap = null; };
   const wind = hdg => { const d = wrap(s.wd - hdg) * Math.PI / 180; return { cross: Math.abs(Math.sin(d) * s.wv), head: Math.cos(d) * s.wv }; };
 
-  function newPilot(opts) { c.pilot = createPilot({ xy, say: t => say(t), ...opts }); last = s.t; ap = null; steady = 0; apOff = 0; c.phase = null; return c.pilot; }
+  function newPilot(opts) { c.pilot = createPilot({ xy, type, say: t => say(t), ...opts }); last = s.t; ap = null; steady = 0; apOff = 0; c.phase = null; return c.pilot; }
   async function airport(icao) { const a = await sim.airport(icao); if (!a.runways.length) throw new Error(`There is no runway at ${digits(icao)}`); return a; }
 
   const orders = {
@@ -34,28 +39,28 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
       if (!s.ground) return no('We are flying already.');
       if (!s.eng) return no('The engine is not running.');
       if (s.gs > 2) return no('Stop first, then ask me again.');
+      if (Math.round(s.flap) !== type.takeoffFlaps) return no(`Set the flaps to ${type.flaps[type.takeoffFlaps - 1].name} for takeoff first.`);
       const from = o.from ?? c.airport?.icao; if (!from || !o.dep) return no('Tell me the airport and the runway we are on.');
       const a = await airport(from), map = plane2d(a.lat, a.lon), dep = runwayEnd(a, o.dep, map); if (!dep) return no(`I find no runway ${digits(o.dep)} here.`);
       const g = leg(dep.thr, dep.far, map(s.lat, s.lon));
       if (Math.abs(g.xtk) > 10 || g.along < -60 || Math.abs(wrap(s.hdg - dep.hdg)) > 8) return no(`We are not lined up on runway ${digits(dep.name)}.`);
-      if (dep.len - g.along < 700) return no('There is not enough runway ahead of us.');
-      const w = wind(dep.hdg); if (w.cross > 15 || w.head < -5 || s.wv > 30) return no(`The wind is ${Math.round(s.wv)} knots from ${digits(Math.round(s.wd))}. That is too much for this runway.`);
+      if (dep.len - g.along < type.minRunway + 100) return no('There is not enough runway ahead of us.');
+      const w = wind(dep.hdg); if (w.cross > type.cross || w.head < -5 || s.wv > 30) return no(`The wind is ${Math.round(s.wv)} knots from ${digits(Math.round(s.wd))}. That is too much for this runway.`);
       let arr = null; if (o.arr) { const b = !o.to || o.to === from ? a : await airport(o.to); arr = runwayEnd(b, o.arr, map); if (!arr) return no(`I find no runway ${digits(o.arr)} there.`); c.airport = b; } else c.airport = a;
       xy = map; newPilot({ dep: { ...dep, len: dep.len }, arr, cruise: clamp(o.cruise ?? 2000, ...LIMITS.altitude) }).flaps = Math.round(s.flap);
-      if (s.ias > 50) return no('The speed reads wrong.');
-      sim.event('PARKING_BRAKE_SET', 0); c.pilot.takeoff(); c.mode = 'fly';
+            sim.event('PARKING_BRAKE_SET', 0); c.pilot.takeoff(); c.mode = 'fly';
       return yes(`Taking off, runway ${digits(dep.name)}.`);
     },
     async land(o) {
       if (s.ground) return no('We are on the ground.');
       const icao = o.airport ?? c.airport?.icao; if (!icao) return no('Tell me which airport.');
       const a = await airport(icao), map = xy ?? plane2d(a.lat, a.lon), rwy = runwayEnd(a, o.runway, map); if (!rwy) return no(`I find no runway ${digits(o.runway)} there.`);
-      if (rwy.len < 600) return no('That runway is too short for me.');
+      if (rwy.len < type.minRunway) return no('That runway is too short for me.');
       const p = map(s.lat, s.lon); if (Math.hypot(p.x - rwy.thr.x, p.y - rwy.thr.y) > 120000) return no('That is too far away.');
       if (m()?.phase === 'takeoff' || m()?.phase === 'flare' || s.agl < 500) return no('Not this low. Ask me again when we are higher.');
       take(map); c.airport = a; m().land(rwy, view());
       const w = wind(rwy.hdg);
-      return yes(`Going to runway ${digits(rwy.name)}.${w.cross > 15 ? ' The wind here is strong across it, so check the wind at the airport.' : ''}`);
+      return yes(`Going to runway ${digits(rwy.name)}.${w.cross > type.cross ? ' The wind here is strong across it, so check the wind at the airport.' : ''}`);
     },
     heading(o) {
       if (!flying() || !AIR.includes(m().phase)) return no('Only when I am flying, in climb or cruise.');
@@ -76,10 +81,11 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
       m().speed = o.to; return yes(`${o.to} knots.`);
     },
     resume() {
+      if (c.mode === 'taxi' && taxi.waiting) { taxi.go(); sim.event('PARKING_BRAKE_SET', 0); return yes('Taxiing on.'); }
       if (s.ground) return no('We are on the ground.');
       if (c.mode === 'fly' && ap !== 'nav') { if (!m().arr) return no('There is no route to go back to.'); apDrop(); m().hold = null; m().legs = approachLegs(xy(s.lat, s.lon), m().arr); m().leg = 1; return yes('Back to the route.'); }
       if (s.agl < 300) return no('We are too low for me to take over.');
-      if (Math.abs(s.bnk) > 35 || Math.abs(s.pit) > 20 || s.ias < 60) return no('Level the wings first, then ask me again.');
+      if (Math.abs(s.bnk) > 35 || Math.abs(s.pit) > 20 || s.ias < type.slow) return no('Level the wings first, then ask me again.');
       if (ap === 'nav') { apDrop(); return yes('I am flying by hand again.'); }
       take(xy ?? plane2d(s.lat, s.lon)); return yes('I have the controls. Holding heading and altitude.');
     },
@@ -93,7 +99,20 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
       if (!flying() || !['descent', 'flare'].includes(m().phase)) return no('We are not on final.');
       m().goAround('as you asked'); return yes('Going around.');
     },
+    // to a runway's hold line, or to a parking stand: stops at every hold line on the way
+    async taxi(o) {
+      if (!s.ground) return no('We are flying.');
+      if (!s.eng) return no('The engine is not running.');
+      if (c.mode === 'fly') return no('Not on the takeoff or landing roll.');
+      const icao = o.airport ?? c.airport?.icao; if (!icao) return no('Tell me which airport this is.');
+      const a = await sim.airport(icao, true), map = plane2d(a.lat, a.lon), at = map(s.lat, s.lon);
+      const way = planTaxi(a, map, { ...at, hdg: s.hdg }, String(o.to ?? ''), o.via); if (!way.ok) return no(way.say);
+      if (s.gs > 2) return no('Stop first, then ask me again.');
+      c.airport = a; taxi = createTaxi({ way, type }); xy = map; last = s.t; c.mode = 'taxi'; c.phase = 'taxi'; c.onPhase?.('taxi'); sim.event('PARKING_BRAKE_SET', 0);
+      return yes(`Taxiing to ${way.goal}${way.names.length ? `, via ${way.names.map(n => digits(n)).join(', ')}` : ''}.${way.holds > 1 ? ' I stop at each hold line and wait for your word.' : ''}`);
+    },
     stop() {
+      if (c.mode === 'taxi') { taxi.halt(); return yes('Stopping.'); }
       if (c.mode !== 'fly') return yes('I am not moving anything.');
       if (s.ground && m().phase === 'takeoff') { m().phase = 'abort'; return yes('Stopping.'); }
       if (s.ground) return yes('Stopping already.');
@@ -101,6 +120,7 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
       apDrop(); m().heading(s.hdg); m().cruise = clamp(Math.round(s.ialt / 100) * 100, ...LIMITS.altitude); return yes('Holding this heading and altitude.');
     },
     my_controls() {
+      if (c.mode === 'taxi') { taxi = null; letGo(); brakes(0, 0); return yes('You have the controls.'); }
       if (c.mode !== 'fly') return yes('You have the controls.');
       if (s.ground || c.joystick) { if (ap) sim.event('AUTOPILOT_OFF'); letGo(); return yes('You have the controls.'); }
       if (ap) { letGo(); return yes('The autopilot is flying and I am off the controls.'); }
@@ -108,6 +128,7 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
     },
     joystick(o) { c.joystick = o.to !== 'off'; return yes(c.joystick ? 'Joystick noted.' : 'No joystick, noted.'); },
     status() {
+      if (c.mode === 'taxi') return yes(taxi.waiting ? 'Holding. Tell me to resume when we are cleared.' : `Taxiing, ${Math.round(s.gs)} knots.`);
       if (c.mode !== 'fly') return yes(s.ground ? 'We are on the ground and you have the controls.' : 'You have the controls.');
       return yes(`${{ takeoff: 'Taking off', climb: 'Climbing', cruise: 'Cruising', descent: 'On final', flare: 'Landing', rollout: 'Slowing down' }[m().phase] ?? 'On the ground'}, ${Math.round(s.ialt / 100) * 100} feet, ${Math.round(s.ias)} knots, heading ${digits(String(toMag(s.hdg)).padStart(3, '0'))}${ap ? ', on the autopilot' : ''}.`);
     },
@@ -129,7 +150,17 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
 
   sim.on(() => {
     const dt = s.t - last; if (dt <= 0.002) return; last = s.t;
-    if (c.mode !== 'fly' || dt > 1.5) return;
+    if (s.ground && s.gs < 1 && c.mode === 'off') WHEELS = clamp(s.agl, 1, 8);
+    if (dt > 1.5) return;
+    if (c.mode === 'taxi') {
+      const o = taxi.step({ ...xy(s.lat, s.lon), hdg: s.hdg, gs: s.gs }, Math.min(dt, 0.2));
+      sim.set('RUDDER POSITION', 'position', o.rud); sim.set('GENERAL ENG THROTTLE LEVER POSITION:1', 'percent', o.thr * 100); brakes(o.left, o.right);
+      if (o.said) say(o.said, Boolean(o.trouble));
+      if (o.park) { sim.event('PARKING_BRAKE_SET', 1); brakes(0, 0); }
+      if (o.done) { taxi = null; letGo(); c.onPhase?.('idle'); }
+      return;
+    }
+    if (c.mode !== 'fly') return;
     const p = m(), v = view(), o = p.step(v, Math.min(dt, 0.2));
     if (p.phase === 'cruise' && !p.low) {
       if (!ap && !apOff) {
@@ -145,20 +176,19 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
     } else if (ap) apDrop();
     if (!ap) for (const [k, n] of [['ele', 'ELEVATOR'], ['ail', 'AILERON'], ['rud', 'RUDDER']]) sim.set(`${n} POSITION`, 'position', o[k] ?? 0);
     if (o.thr !== undefined) sim.set('GENERAL ENG THROTTLE LEVER POSITION:1', 'percent', o.thr * 100);
-    if (o.flaps !== undefined) { sim.set('FLAPS HANDLE INDEX', 'number', o.flaps); log(`flaps ${o.flaps * 10}`); }
-    // only on a change: writing the brakes in every frame keeps them from releasing
-    if (o.brake !== undefined && o.brake !== brake) { brake = o.brake; sim.set('BRAKE LEFT POSITION', 'position', brake); sim.set('BRAKE RIGHT POSITION', 'position', brake); }
+    if (o.flaps !== undefined) { sim.set('FLAPS HANDLE INDEX', 'number', o.flaps); log(`flaps ${o.flaps ? type.flaps[o.flaps - 1].name : 'up'}`); }
+    if (o.brake !== undefined) brakes(o.brake, o.brake);
     if (o.park) sim.event('PARKING_BRAKE_SET', 1);
     if (c.phase !== p.phase) { c.phase = p.phase; c.onPhase?.(p.phase); if (p.phase === 'descent') say(`On final, runway ${digits(p.arr.name)}.`); }
     if (p.phase === 'parked') { letGo(); say(p.td ? `Stopped. Touchdown at ${p.td.fpm} feet a minute. You have the controls.` : 'Stopped. You have the controls.'); log(JSON.stringify(p.td)); return; }
     if (!v.ground && p.phase !== 'takeoff') {
-      const bad = Math.abs(v.bank) > 45 ? 'too much bank' : Math.abs(v.pitch) > 22 ? 'the nose is too high or too low' : v.ias < 44 && p.phase !== 'flare' ? 'we are too slow' : v.vs < -1800 ? 'we are falling too fast' : null;
+      const bad = Math.abs(v.bank) > 45 ? 'too much bank' : Math.abs(v.pitch) > 22 ? 'the nose is too high or too low' : v.ias < type.floor && p.phase !== 'flare' ? 'we are too slow' : v.vs < -1800 ? 'we are falling too fast' : null;
       lost = bad ? lost + dt : 0; if (lost > 0.5) { letGo(); return pause(bad); }
       if (p.phase === 'cruise' && !p.low && v.agl < 600) { apDrop(); p.cruise = Math.max(p.cruise, Math.ceil((v.ialt + 1000) / 100) * 100); p.phase = 'climb'; say('Terrain. Climbing.', true); }
     }
   });
-  c.readings = () => ({ simTime: s.t, lat: s.lat, lon: s.lon, altFt: s.ialt, aglFt: Math.max(0, s.agl - WHEELS), iasKt: s.ias, gsKt: s.gs, vsFpm: s.vs, headingMag: s.hm, onGround: s.ground > 0.5, engines: [s.eng > 0.5], windKt: s.wv, windDir: s.wd, fuelKg: s.fuel, massKg: s.mass, flaps: s.flap * 10, parkingBrake: s.park > 0.5, beacon: s.bcn > 0.5, autopilot: s.ap > 0.5, selAltFt: s.sel, selHeading: s.bug });
+  c.readings = () => ({ simTime: s.t, lat: s.lat, lon: s.lon, altFt: s.ialt, aglFt: Math.max(0, s.agl - WHEELS), iasKt: s.ias, gsKt: s.gs, vsFpm: s.vs, headingMag: s.hm, onGround: s.ground > 0.5, engines: [s.eng > 0.5], windKt: s.wv, windDir: s.wd, fuelKg: s.fuel, massKg: s.mass, flaps: s.flap > 0.5 ? Number(type.flaps[Math.round(s.flap) - 1]?.name) : 0, parkingBrake: s.park > 0.5, beacon: s.bcn > 0.5, autopilot: s.ap > 0.5, selAltFt: s.sel, selHeading: s.bug });
   c.flying = () => c.mode === 'fly' && !s.ground;
-  c.fail = why => { if (c.flying()) { letGo(); pause(why); } };
+  c.fail = why => { if (c.mode === 'taxi') { sim.set('GENERAL ENG THROTTLE LEVER POSITION:1', 'percent', 0); sim.event('PARKING_BRAKE_SET', 1); letGo(); } if (c.flying()) { letGo(); pause(why); } };
   return c;
 }

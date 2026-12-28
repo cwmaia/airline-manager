@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Flight Simulator copilot for the Cessna 172.
+// Flight Simulator copilot for the light aircraft in src/bridge/msfs/types.js.
 //   node scripts/msfs-copilot.mjs [--joystick]          run it: waits for orders on its pipe
+//   node scripts/msfs-copilot.mjs --watch               only reads and records: it cannot move anything
 //   node scripts/msfs-copilot.mjs --order '{"do":"heading","to":270,"turn":"left"}'
 import { connect } from 'node:net';
 import { createWriteStream, mkdirSync } from 'node:fs';
@@ -8,7 +9,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { openSim } from '../src/bridge/msfs/sim.js';
 import { createCopilot, VARS, CAN } from '../src/bridge/msfs/copilot.js';
-import { LIMITS } from '../src/bridge/msfs/pilot.js';
+import { typeOf, TYPES } from '../src/bridge/msfs/types.js';
 import { openLine, MSFS_PIPE } from '../src/bridge/msfs/line.js';
 
 const i = process.argv.indexOf('--order');
@@ -19,19 +20,29 @@ if (i > 0) {
   setTimeout(() => { console.error('No answer'); process.exit(1); }, 8000);
 } else {
   const log = t => console.log(new Date().toISOString().slice(11, 19), t);
-  const sim = await openSim('Cessna copilot', VARS);
+  const sim = await openSim('Copilot', VARS), asked = process.argv.includes('--watch');
+  if (asked) { sim.set = () => {}; sim.event = () => {}; }
+  // in the menus the simulator reports a position of 0, 0: wait there for a flight
+  const inFlight = () => Boolean(sim.s.lat) && Math.abs(sim.s.lat) + Math.abs(sim.s.lon) > 0.1;
+  if (!inFlight()) { log('No flight loaded yet, waiting for one.'); while (!inFlight()) await new Promise(r => setTimeout(r, 1000)); }
+  const title = await sim.title(), type = typeOf(title), watch = asked || !type;
+  // watching means there is no way to write at all, whatever is ordered
+  if (watch) { sim.set = () => {}; sim.event = () => {}; }
+  log(`${title}: ${type ? type.name : 'an aircraft I do not know'}${watch ? ', watching only' : type.flown ? '' : ', not flown by me before'}`);
   let line = null, c = null;
-  c = createCopilot({ sim, joystick: process.argv.includes('--joystick'), log, say: (t, urgent) => { log(t); line?.say(t, Boolean(urgent)); } });
-  line = await openLine({ hello: { aircraft: 'Cessna 172', can: CAN, limits: { ...LIMITS, flaps: [0, 10, 20, 30] } }, onOrder: async o => { const r = await c.order(o); log(`${JSON.stringify(o)} -> ${r.ok ? 'ok' : 'refused'}: ${r.say}`); return r; } });
+  c = createCopilot({ sim, type: type ?? TYPES[0], joystick: process.argv.includes('--joystick'), log, say: (t, urgent) => { log(t); line?.say(t, Boolean(urgent)); } });
+  line = await openLine({ hello: { aircraft: type?.name ?? title, can: watch ? ['status'] : CAN, limits: type ? { ...type.limits, flaps: [0, ...type.flaps.map(f => Number(f.name))] } : {} }, onOrder: async o => { const r = watch && o.do !== 'status' ? { ok: false, say: 'I am only watching this flight.' } : await c.order(o); log(`${JSON.stringify(o)} -> ${r.ok ? 'ok' : 'refused'}: ${r.say}`); return r; } });
   // also after letting go or parking, which are no phase of a flight
   let told = 'false idle';
-  const tell = () => { const phase = c.mode === 'fly' ? c.pilot.phase : 'idle', now = `${c.flying()} ${phase}`; if (now !== told) { told = now; line.state(c.flying(), phase); } };
+  const tell = () => { const phase = c.mode === 'fly' ? c.pilot.phase : c.mode === 'taxi' ? 'taxi' : 'idle', now = `${c.flying()} ${phase}`; if (now !== told) { told = now; line.state(c.flying(), phase); } };
   c.onPhase = p => { log(`phase ${p}`); tell(); };
   const dir = join(homedir(), '.afk-crew'); mkdirSync(dir, { recursive: true });
-  const csv = createWriteStream(join(dir, `msfs-flight-${Date.now()}.csv`)); csv.write('t,phase,lat,lon,alt,agl,ias,vs,pitch,bank,hdg,gs,xtk,thr,ap\n');
+  const csv = createWriteStream(join(dir, `msfs-flight-${Date.now()}.csv`)); csv.write('t,phase,lat,lon,alt,agl,ias,vs,pitch,bank,hdg,gs,xtk,thr,ap,flap,g,touchdownFpm,landingLight,strobe,navLight,beacon,parkingBrake,ground\n');
   setInterval(() => { line.readings(c.readings()); tell(); }, 250);
+  // another aircraft needs other numbers, so never carry on with the old ones
+  setInterval(async () => { const now = inFlight() ? await sim.title().catch(() => title) : title; if (now !== title) end(`the aircraft changed to ${now}`); }, 10000);
   let n = 0;
-  sim.on(s => { if (c.mode === 'fly' && n++ % 5 === 0) csv.write(`${[s.t.toFixed(2), c.pilot.phase, s.lat.toFixed(6), s.lon.toFixed(6), s.alt.toFixed(1), s.agl.toFixed(1), s.ias.toFixed(1), s.vs.toFixed(0), (-s.pit).toFixed(2), (-s.bnk).toFixed(2), s.hdg.toFixed(1), s.gs.toFixed(1), c.pilot.xtk.toFixed(1), s.thr.toFixed(0), s.ap].join()}\n`); });
+  sim.on(s => { if (((watch && inFlight()) || c.mode !== 'off') && n++ % 5 === 0) csv.write(`${[s.t.toFixed(2), c.mode === 'fly' ? c.pilot.phase : c.mode, s.lat.toFixed(6), s.lon.toFixed(6), s.alt.toFixed(1), s.agl.toFixed(1), s.ias.toFixed(1), s.vs.toFixed(0), (-s.pit).toFixed(2), (-s.bnk).toFixed(2), s.hdg.toFixed(1), s.gs.toFixed(1), (c.pilot?.xtk ?? 0).toFixed(1), s.thr.toFixed(0), s.ap, s.flap, s.g.toFixed(2), (s.tdv * 60).toFixed(0), s.land, s.strobe, s.nav, s.bcn, s.park, s.ground].join()}\n`); });
   const end = why => { c.fail(why); log(`ending: ${why}`); setTimeout(() => process.exit(1), 600); };
   process.on('uncaughtException', e => { console.error(e); end('my program failed'); });
   process.on('SIGINT', () => end('my program was stopped')); process.on('SIGTERM', () => end('my program was stopped'));

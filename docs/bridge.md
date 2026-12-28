@@ -197,6 +197,8 @@ than the plan's cruise altitude or 10,000 ft, whichever is lower, because it has
 
 ### Flight Simulator
 
+`node scripts/msfs-copilot.mjs --watch` only reads and records a flight to `~/.afk-crew/msfs-flight-*.csv`; it cannot move anything. `src/bridge/msfs/types.js` holds the speeds and flaps of each aircraft; one that is not in it is only watched. `src/bridge/msfs/taxi.js` finds a way over the simulator's taxiways and stops at every hold line; order `{"do":"taxi","airport":"BIRK","to":"runway 19","via":["E"]}`, then `resume` when cleared to cross. The Cirrus numbers and the taxi routes are only tested offline so far.
+
 The copilot program for Microsoft Flight Simulator owns the connection to the simulator. It opens a named pipe with `openLine` from `src/bridge/msfs/line.js` (`\\.\pipe\afk-copilot-msfs`, or `MSFS_COPILOT_PIPE`), and the talking crew joins it. `line.js` has no dependencies.
 
 ```js

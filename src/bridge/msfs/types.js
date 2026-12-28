@@ -1,0 +1,18 @@
+// The aircraft the Flight Simulator copilot can fly. Speeds in knots, for the simulator only.
+// flaps: steps of the handle after "up", each with the highest speed for it.
+export const TYPES = [
+  {
+    id: 'c172', name: 'Cessna 172', match: /\bC(essna )?-?172/i, flown: true, castor: false,
+    rotate: 55, liftPitch: 8, climb: 76, climbPitch: 7, climbMax: 11, clean: 60, cruise: 95, base: 82, final: 68, slow: 60, floor: 44, gate: [56, 85], ref: 80, takeoffFlaps: 1,
+    flaps: [{ name: '10', max: 98 }, { name: '20', max: 84 }, { name: '30', max: 80 }], minRunway: 600, cross: 15,
+    limits: { speed: [70, 110], altitude: [1200, 10000] },
+  },
+  {
+    // SR22/SR22T G6: rotate 73, best climb 108, half flaps to 150, full flaps to 110, final 80 to 85 (figures quoted from its handbook)
+    id: 'sr22', name: 'Cirrus SR22', match: /\bSR-?22/i, flown: false, castor: true,
+    rotate: 73, liftPitch: 8, climb: 110, climbPitch: 8, climbMax: 12, clean: 90, cruise: 140, base: 105, final: 83, slow: 85, floor: 62, gate: [75, 102], ref: 110, takeoffFlaps: 1,
+    flaps: [{ name: '50', max: 140 }, { name: '100', max: 100 }], minRunway: 900, cross: 15,
+    limits: { speed: [95, 165], altitude: [1200, 12000] },
+  },
+];
+export const typeOf = title => TYPES.find(t => t.match.test(title ?? '')) ?? null;

@@ -2,22 +2,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCopilot } from '../src/bridge/msfs/copilot.js';
+import { TYPES, typeOf } from '../src/bridge/msfs/types.js';
+import { planTaxi } from '../src/bridge/msfs/taxi.js';
 import { runwayEnd, plane2d, wrap } from '../src/bridge/msfs/pilot.js';
 
 const rad = Math.PI / 180, VARN = -10, FIELD = { icao: 'TEST', lat: 64, lon: -22, elevFt: 40, runways: [{ lat: 64, lon: -22, elevFt: 40, hdg: 180, len: 1600, wid: 40, names: [[19, 0], [1, 0]] }] };
-function cessna({ lat, lon, hdg, alt = 40, wind = [200, 14], ias = 0 }) {
+const [C172, SR22] = TYPES;
+function cessna({ k = 1, points, lat, lon, hdg, alt = 40, wind = [200, 14], ias = 0 }) {      // k: how much faster than a Cessna
   const w = [-Math.sin(wind[0] * rad) * wind[1] * 0.5144, -Math.cos(wind[0] * rad) * wind[1] * 0.5144], subs = [], xy = plane2d(64, -22), log = [];
-  const s = { t: 100, lat, lon, eng: 1, park: 1, thr: 0, ele: 0, flap: 0, fuel: 80, mass: 900, bcn: 1, wv: wind[1], wd: wind[0], ap: 0, apH: 0, apN: 0, apA: 0, bug: 0, sel: 0 };
+  const s = { t: 100, lat, lon, eng: 1, park: 1, thr: 0, ele: 0, flap: ias ? 0 : 1, fuel: 80, mass: 900, bcn: 1, wv: wind[1], wd: wind[0], ap: 0, apH: 0, apN: 0, apA: 0, bug: 0, sel: 0 };
   let q = 0, pr = 0, tas = ias * 0.5144, pitch = 2, bank = 0, vh = 0, h = alt, on = alt <= 40, u = { ele: 0, ail: 0, rud: 0, thr: ias ? 0.6 : 0, brk: 0 }, paused = false;
   const out = () => Object.assign(s, { alt: h + 3.94, ialt: h, agl: h - 40 + 3.94, ias: tas / 0.5144, vs: vh * 196.85, pit: -pitch, bnk: -bank, hdg, hm: (hdg - VARN) % 360, ground: on ? 1 : 0, ele: u.ele, thr: u.thr * 100 });
   const step = dt => {
     if (paused) return; s.t += dt;
     if (s.ap) { const e = wrap(s.bug + VARN - hdg); u.ail = (Math.max(-20, Math.min(20, e * 1.2)) - bank) * 0.02 - pr * 0.01; u.ele = 0; }
-    const v = Math.max(tas, 1), qn = (tas / 0.5144 / 80) ** 2;
+    const v = Math.max(tas, 1), qn = (tas / 0.5144 / 80 / k) ** 2;
     q += (u.ele * 60 * qn - (pitch - (2 - s.flap * 0.5)) * 0.6 * qn - q * 3) * dt; pr += (u.ail * 120 * qn - pr * 4) * dt;
-    tas = Math.max(0, tas + (u.thr * 3.6 * (1 - v / 95) - (0.001 + s.flap * 0.00025) * v * v - 9.81 * Math.sin(Math.atan2(vh, v)) - (on ? 0.2 + u.brk * 5 + (s.park ? 5 : 0) : 0)) * dt);
-    if (on && !(tas > 28 && pitch > 6)) { vh = 0; pitch = Math.max(0, pitch + q * dt); bank = 0; hdg += u.rud * 15 * dt; }
-    else { on = false; pitch += q * dt; bank += pr * dt; hdg += (9.81 * Math.tan(bank * rad) / Math.max(v, 20) / rad + u.rud * 3) * dt; const aoa = 2400 / Math.max(tas / 0.5144, 30) ** 1.7 - 2 - s.flap * 1.2; vh += (v * Math.sin((pitch - aoa - 1) * rad) - vh) * Math.min(1, dt * 1.5); if (s.ap) { vh = 0; pitch += (1 - pitch) * dt; } }
+    tas = Math.max(0, tas + (u.thr * 3.6 * (1 - v / 95 / k) * k - (0.001 + s.flap * 0.00025) * v * v / k / k - 9.81 * Math.sin(Math.atan2(vh, v)) - (on ? 0.2 + u.brk * 5 + (s.park ? 5 : 0) : 0)) * dt);
+    if (on && !(tas > 28 * k && pitch > 6)) { vh = 0; pitch = Math.max(0, pitch + q * dt); bank = 0; hdg += u.rud * Math.min(tas, 5) * 6 * dt; }
+    else { on = false; pitch += q * dt; bank += pr * dt; hdg += (9.81 * Math.tan(bank * rad) / Math.max(v, 20) / rad + u.rud * 3) * dt; const aoa = 2400 / Math.max(tas / 0.5144 / k, 30) ** 1.7 - 2 - s.flap * 1.2; vh += (v * Math.sin((pitch - aoa - 1) * rad) - vh) * Math.min(1, dt * 1.5); if (s.ap) { vh = 0; pitch += (1 - pitch) * dt; } }
     hdg = (hdg + 360) % 360;
     const gx = tas * Math.sin(hdg * rad) + (on ? 0 : w[0]), gy = tas * Math.cos(hdg * rad) + (on ? 0 : w[1]);
     s.lat += gy * dt / 111412; s.lon += gx * dt / (111412.84 * Math.cos(64 * rad)); s.vx = gx * 3.28; s.vz = gy * 3.28; s.gs = Math.hypot(gx, gy) / 0.5144;
@@ -42,7 +45,7 @@ test('runway ends: names, headings and sides', () => {
 });
 
 test('takes off, flies round and lands on the same runway', async () => {
-  const sim = cessna(lined()), said = [], c = createCopilot({ sim, say: t => said.push(t) });
+  const sim = cessna(lined()), said = [], c = createCopilot({ type: C172, sim, say: t => said.push(t) });
   const r = await c.order({ do: 'takeoff', from: 'TEST', to: 'TEST', dep: '19', arr: '19' });
   assert.ok(r.ok, r.say);
   let jerk = 0, was = null;
@@ -54,36 +57,65 @@ test('takes off, flies round and lands on the same runway', async () => {
 });
 
 test('takeoff is refused when not lined up or in a strong crosswind', async () => {
-  const off = createCopilot({ sim: cessna({ ...lined(), hdg: 90 }) }); assert.equal((await off.order({ do: 'takeoff', from: 'TEST', dep: '19' })).ok, false);
-  const windy = createCopilot({ sim: cessna({ ...lined(), wind: [260, 22] }) }); assert.match((await windy.order({ do: 'takeoff', from: 'TEST', dep: '19' })).say, /wind/);
+  const off = createCopilot({ type: C172, sim: cessna({ ...lined(), hdg: 90 }) }); assert.equal((await off.order({ do: 'takeoff', from: 'TEST', dep: '19' })).ok, false);
+  const windy = createCopilot({ type: C172, sim: cessna({ ...lined(), wind: [260, 22] }) }); assert.match((await windy.order({ do: 'takeoff', from: 'TEST', dep: '19' })).say, /wind/);
 });
 
 test('radar headings: turns the way it was told, even the long way round', async () => {
-  const sim = air(), c = createCopilot({ sim }); assert.ok((await c.order({ do: 'resume' })).ok);
+  const sim = air(), c = createCopilot({ type: C172, sim }); assert.ok((await c.order({ do: 'resume' })).ok);
   run(sim, c, 5); const seen = []; sim.on(s => seen.push(s.hdg));
   assert.ok((await c.order({ do: 'heading', to: 340, turn: 'left' })).ok);              // 330 true, from 270: the long way by the left
   run(sim, c, 240); assert.ok(Math.abs(wrap(sim.s.hdg - 330)) < 5, `heading ${sim.s.hdg}`); assert.ok(seen.some(h => h > 170 && h < 190), 'went left through south');
 });
 
 test('altitude and speed orders, and what is refused', async () => {
-  const sim = air(), c = createCopilot({ sim }); assert.equal((await c.order({ do: 'altitude', to: 3000 })).ok, false, 'nobody gave me the controls');
+  const sim = air(), c = createCopilot({ type: C172, sim }); assert.equal((await c.order({ do: 'altitude', to: 3000 })).ok, false, 'nobody gave me the controls');
   await c.order({ do: 'resume' }); assert.ok((await c.order({ do: 'altitude', to: 3000 })).ok); run(sim, c, 240); assert.ok(Math.abs(sim.s.ialt - 3000) < 120, `alt ${sim.s.ialt}`);
   for (const o of [{ do: 'altitude', to: 500 }, { do: 'speed', to: 45 }, { do: 'speed', to: 160 }, { do: 'go_around' }, { do: 'gear', to: 'up' }, { do: 'constructor' }]) assert.equal((await c.order(o)).ok, false, JSON.stringify(o));
 });
 
 test('go around on final climbs away and lands the next time', async () => {
-  const sim = air(), c = createCopilot({ sim }); await c.order({ do: 'resume' }); assert.ok((await c.order({ do: 'land', airport: 'TEST', runway: '19' })).ok);
+  const sim = air(), c = createCopilot({ type: C172, sim }); await c.order({ do: 'resume' }); assert.ok((await c.order({ do: 'land', airport: 'TEST', runway: '19' })).ok);
   run(sim, c, 1500, () => c.pilot.phase === 'descent' && sim.s.agl < 400); assert.equal(c.pilot.phase, 'descent'); assert.ok((await c.order({ do: 'go_around' })).ok);
   run(sim, c, 90); assert.ok(sim.s.agl > 700, `agl ${sim.s.agl}`); run(sim, c, 2000, () => c.mode === 'off'); assert.equal(c.pilot.phase, 'parked'); assert.ok(c.pilot.td);
 });
 
 test('my controls: never leaves the aircraft with nobody flying', async () => {
-  const a = air(), c = createCopilot({ sim: a }); await c.order({ do: 'resume' }); run(a, c, 1); await c.order({ do: 'my_controls' }); assert.ok(a.paused, 'no joystick: paused'); assert.equal(c.mode, 'off');
-  const b = air(), d = createCopilot({ sim: b, joystick: true }); await d.order({ do: 'resume' }); run(b, d, 1); await d.order({ do: 'my_controls' }); assert.ok(!b.paused); assert.equal(d.mode, 'off');
+  const a = air(), c = createCopilot({ type: C172, sim: a }); await c.order({ do: 'resume' }); run(a, c, 1); await c.order({ do: 'my_controls' }); assert.ok(a.paused, 'no joystick: paused'); assert.equal(c.mode, 'off');
+  const b = air(), d = createCopilot({ type: C172, sim: b, joystick: true }); await d.order({ do: 'resume' }); run(b, d, 1); await d.order({ do: 'my_controls' }); assert.ok(!b.paused); assert.equal(d.mode, 'off');
   let writes = 0; b.set = () => writes++; run(b, d, 2); assert.equal(writes, 0, 'hands off after letting go'); assert.ok((await d.order({ do: 'resume' })).ok, 'and takes it back when asked');
 });
 
 test('climbs when the ground comes close, pauses when the aircraft is out of control', async () => {
-  const sim = air(), said = [], c = createCopilot({ sim, say: t => said.push(t) }); await c.order({ do: 'resume' }); run(sim, c, 2);
+  const sim = air(), said = [], c = createCopilot({ type: C172, sim, say: t => said.push(t) }); await c.order({ do: 'resume' }); run(sim, c, 2);
   const real = sim.s; c.pilot.cruise = 1200; run(sim, c, 200, () => real.ialt < 1300); c.pilot.cruise = 500; run(sim, c, 200, () => said.length > 0); assert.match(said.join(), /Terrain/); run(sim, c, 120); assert.ok(sim.s.agl > 1000);
+});
+
+test('knows the aircraft by its name', () => { assert.equal(typeOf('C172SP G1000 Cargo'), C172); assert.equal(typeOf('Cirrus SR22T G6'), SR22); assert.equal(typeOf('Vision Jet SF50'), null); });
+
+test('a faster aircraft with two flap steps flies the same trip', async () => {
+  const sim = cessna({ ...lined(), k: 1.25 }), said = [], c = createCopilot({ type: SR22, sim, say: t => said.push(t) }), over = [];
+  sim.on(s => { const f = SR22.flaps[s.flap - 1]; if (f && s.ias > f.max + 12) over.push(`${s.flap} at ${s.ias.toFixed(0)}`); assert.ok(s.flap <= 2); });
+  const r = await c.order({ do: 'takeoff', from: 'TEST', to: 'TEST', dep: '19', arr: '19' }); assert.ok(r.ok, r.say);
+  run(sim, c, 2400, () => c.mode === 'off'); assert.equal(c.pilot.phase, 'parked', said.join(' | ')); assert.ok(Math.abs(c.pilot.td.xtk) < 12, JSON.stringify(c.pilot.td)); assert.deepEqual(over.slice(0, 3), []);
+});
+
+// a runway down the middle, taxiway A beside it, B across it to stand 5
+const GROUND = { ...FIELD, names: ['', 'A', 'B'], stands: [{ number: 5, x: -200, y: 0, hdg: 270, radius: 10 }], points: [[1, 150, -300], [1, 150, 0], [1, 150, 700], [1, 130, 760], [2, 60, 780], [1, 0, 780], [2, 60, 0], [1, 0, 0], [2, -60, 0], [1, -120, 0]].map(([type, x, y]) => ({ type, x, y })),
+  paths: [[1, 0, 1, 1], [1, 1, 2, 1], [1, 2, 3, 1], [1, 3, 4, 1], [1, 4, 5, 1], [1, 1, 6, 2], [1, 6, 7, 2], [1, 7, 8, 2], [1, 8, 9, 2], [3, 9, 0, 2], [2, 5, 7, 0]].map(([type, a, b, name]) => ({ type, a, b, name })) };
+const car = (x, y, hdg) => { const sim = cessna({ lat: 64 + y / 111412, lon: -22 + x / (111412.84 * Math.cos(64 * rad)), hdg, wind: [200, 0] }); sim.airport = async () => GROUND; return sim; };
+
+test('taxi route: to the hold line, not along the runway, and refuses a U-turn', () => {
+  const xy = plane2d(64, -22), up = planTaxi(GROUND, xy, { x: 150, y: -250, hdg: 0 }, 'runway 19'); assert.ok(up.ok, up.say); assert.deepEqual(up.names, ['A']); assert.equal(up.pts.at(-1).x, 60); assert.equal(up.holds, 1);
+  assert.equal(planTaxi(GROUND, xy, { x: 150, y: -250, hdg: 180 }, 'runway 19').ok, false); assert.equal(planTaxi(GROUND, xy, { x: 150, y: -250, hdg: 0 }, 'stand 99').ok, false);
+});
+for (const type of TYPES) test(`taxi: ${type.name} stops at the hold line`, async () => {
+  const sim = car(150, -250, 0), said = [], c = createCopilot({ type, sim, say: t => said.push(t) }), fast = []; sim.on(s => fast.push(s.gs));
+  assert.ok((await c.order({ do: 'taxi', airport: 'TEST', to: 'runway 19' })).ok); run(sim, c, 900, () => c.mode === 'off');
+  const p = plane2d(64, -22)(sim.s.lat, sim.s.lon); assert.match(said.join(), /Holding short/); assert.ok(p.x > 59 && p.x < 72 && Math.abs(p.y - 780) < 6, JSON.stringify(p)); assert.ok(Math.max(...fast) < 18, `${Math.max(...fast)}`); assert.equal(sim.s.park, 1);
+});
+test('taxi: waits before crossing a runway until told, then parks', async () => {
+  const sim = car(150, -250, 0), said = [], c = createCopilot({ type: C172, sim, say: t => said.push(t) }); assert.ok((await c.order({ do: 'taxi', airport: 'TEST', to: 'stand 5' })).ok);
+  run(sim, c, 300); let p = plane2d(64, -22)(sim.s.lat, sim.s.lon); assert.ok(p.x > 59, `held at ${p.x}`); assert.match(said.join(), /cleared to cross/); assert.ok((await c.order({ do: 'resume' })).ok);
+  run(sim, c, 400, () => c.mode === 'off'); p = plane2d(64, -22)(sim.s.lat, sim.s.lon); assert.ok(p.x < -190, JSON.stringify([p, said]));
 });

@@ -1,12 +1,12 @@
-// Flies a Cessna 172 by hand in Flight Simulator: step(state, dt) -> controls. No simulator
+// Flies a light aircraft (types.js) by hand in Flight Simulator: step(state, dt) -> controls. No simulator
 // calls here, so whole flights can be tested offline. Numbers are for the simulator only.
 //   state: lat lon alt(true ft) ialt(indicated ft) agl(ft, wheels) ias vs pitch(+up) bank(+right)
 //          hdg(true) trk(true) var(magnetic = true + var) gs(kt) ground
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const wrap = d => ((d + 540) % 360 + 360) % 360 - 180;
+import { TYPES } from './types.js';
 const rad = Math.PI / 180, FT = 3.28084, FINAL = 7000;
-export const GAINS = { pp: 0.03, pi: 0.015, pd: 0.015, rp: 0.024, ri: 0.006, rd: 0.011, yaw: 0.06, yawd: 0.04, vapp: 68 };
-export const LIMITS = { speed: [70, 110], altitude: [1200, 10000] };
+export const GAINS = { pp: 0.03, pi: 0.015, pd: 0.015, rp: 0.024, ri: 0.006, rd: 0.011, yaw: 0.06, yawd: 0.04 };
 
 export function plane2d(lat0, lon0) {
   const ky = 111412, kx = 111412.84 * Math.cos(lat0 * rad) - 93.5 * Math.cos(3 * lat0 * rad);
@@ -40,7 +40,7 @@ export function approachLegs(p, rwy) {
   return [...out, fix, rwy.far];
 }
 
-export function createPilot({ xy, dep = null, arr = null, cruise = 2000, say = () => {}, K = { ...GAINS } }) {
+export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y = TYPES[0], say = () => {}, K = { ...GAINS } }) {
   const m = { phase: 'idle', legs: null, leg: 1, flaps: 0, t: 0, cruise, hold: null, speed: null, arr, dep, xtk: 0, td: null };
   let ei = 0, ai = 0, ti = 0.6, st, pts, thr = null, pp, pb, ph, qf = 0, pf = 0, rf = 0, r = {};
   const at = s => xy(s.lat, s.lon);
@@ -53,11 +53,12 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, say = (
 
   m.step = (s, dt) => {
     m.t += dt;
+    const F = Y.flaps, full = F.length, soft = clamp((Y.ref / Math.max(s.ias, 40)) ** 2, 0.4, 1.3);        // the controls bite harder when faster
     const o = {}, p = at(s), a = Math.min(1, dt / 0.12);
     if (pp !== undefined) { qf += ((s.pitch - pp) / dt - qf) * a; pf += ((s.bank - pb) / dt - pf) * a; rf += (wrap(s.hdg - ph) / dt - rf) * a; }
     pp = s.pitch; pb = s.bank; ph = s.hdg;
-    const pitch = (t, lim = 0.7) => { const e = t - s.pitch, u = K.pp * e + ei - K.pd * qf; if (Math.abs(u) < lim || Math.sign(e) !== Math.sign(ei)) ei = clamp(ei + K.pi * e * dt, -0.5, 0.5); return clamp(K.pp * e + ei - K.pd * qf, -lim, lim); };
-    const roll = t => { const e = t - s.bank; ai = clamp(ai + K.ri * e * dt, -0.15, 0.15); return clamp(K.rp * e + ai - K.rd * pf, -0.6, 0.6); };
+    const pitch = (t, lim = 0.7) => { const e = t - s.pitch, u = (K.pp * e - K.pd * qf) * soft + ei; if (Math.abs(u) < lim || Math.sign(e) !== Math.sign(ei)) ei = clamp(ei + K.pi * soft * e * dt, -0.5, 0.5); return clamp((K.pp * e - K.pd * qf) * soft + ei, -lim, lim); };
+    const roll = t => { const e = t - s.bank; ai = clamp(ai + K.ri * e * dt, -0.15, 0.15); return clamp((K.rp * e - K.rd * pf) * soft + ai, -0.6, 0.6); };
     const steer = h => clamp(wrap(h - s.hdg) * K.yaw - rf * K.yawd, -0.8, 0.8);
     const flaps = n => { if (m.flaps !== n) { m.flaps = n; o.flaps = n; } };
     // the wanted speed creeps to its new value and the lever moves slowly: no jerks on the throttle
@@ -91,10 +92,10 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, say = (
       const D = m.dep, g = leg(D.thr, D.far, p); m.xtk = g.xtk;
       lever(1, 0.25); o.ail = clamp(-s.bank * 0.02, -0.3, 0.3); o.rud = steer(D.hdg - clamp(g.xtk * 0.6, -6, 6)); o.ele = 0;
       let no = null;
-      if (s.ias < 55) { if (m.t > 25) no = 'the speed is not coming'; }
+      if (s.ias < Y.rotate) { if (m.t > 25) no = 'the speed is not coming'; }
       else {
         if (!r.rot) { r.rot = m.t; r.p0 = s.pitch; pts = s.pitch; say('Rotate.'); }
-        pts += clamp(8 - pts, -4 * dt, 4 * dt); o.ele = pitch(pts, 0.5);
+        pts += clamp(Y.liftPitch - pts, -4 * dt, 4 * dt); o.ele = pitch(pts, 0.5);
         if (s.ground && m.t - r.rot > 3 && s.pitch < r.p0 + 1) no = 'the nose does not come up';
       }
       if (s.ground && Math.abs(g.xtk) > 12) no = 'we are off the centreline';
@@ -116,31 +117,33 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, say = (
       const low = m.low = Boolean((base || last) && A), target = low ? A.elev + 1170 : m.cruise, height = low ? s.alt : s.ialt;
       const gp = A ? A.elev + Math.max(0, dist) * Math.tan(3 * rad) * FT : Infinity;
       if (m.phase === 'climb') {
-        lever(1, 0.5); pt = clamp(7 + (s.ias - 76) * 0.4, 2, 11);
-        if (s.agl > 400) flaps(0); else if (m.flaps > 1 && s.vs > 200) flaps(1);
+        lever(1, 0.5); pt = clamp(Y.climbPitch + (s.ias - (m.flaps ? Math.min(Y.climb, Y.flaps[0].max - 15) : Y.climb)) * 0.4, 2, Y.climbMax);
+        if (s.agl > 400 && s.ias > Y.clean) flaps(0); else if (m.flaps > 1 && s.vs > 200) flaps(1);
         if (height > target - 120) { m.phase = 'cruise'; ti = 0.75; st = s.ias; }
       }
       if (m.phase === 'cruise') {
         const e = target - height, vt = clamp(e * 4, -500, 500);
         pt = clamp(1 + (vt - s.vs) * 0.006 + clamp(e * 0.01, -2, 2), -6, 9);
-        lever(speed(low ? 82 : m.speed ?? 95), 0.05);
-        if (low && s.ias < 98) flaps(Math.max(m.flaps, 1)); else if (!low) flaps(0);
+        lever(speed(low ? Y.base : m.speed ?? Y.cruise), 0.05);
+        if (low && s.ias < F[0].max) flaps(Math.max(m.flaps, 1)); else if (!low) flaps(0);
         if (last && Math.abs(m.xtk) < 400 && gp < s.alt + 60) { m.phase = 'descent'; r.pi = 0; }
       }
       if (m.phase === 'descent') {
         const e = gp - s.alt, vt = clamp(-s.gs * 101.27 * Math.tan(3 * rad) + clamp(e * 5, -300, 350), -900, 200);
         r.pi = clamp((r.pi ?? 0) + (vt - s.vs) * 0.0006 * dt, -5, 5); pt = clamp(r.pi + (vt - s.vs) * 0.006, -7, 7);
-        lever(speed(dist < 6000 ? K.vapp : 80), 0.08);
-        if (s.ias < 100) flaps(Math.max(m.flaps, 1)); if (dist < 6500 && s.ias < 84) flaps(Math.max(m.flaps, 2)); if (dist < 4000 && s.ias < 80) flaps(3);
+        lever(speed(dist < 6000 ? Y.final : Y.base - 2), 0.08);
+        if (s.ias < F[0].max) flaps(Math.max(m.flaps, 1));
+        if (full > 2 && dist < 6500 && s.ias < F[1].max) flaps(Math.max(m.flaps, 2));
+        if (dist < 4000 && s.ias < F[full - 1].max) flaps(full);
         const above = s.alt - A.elev;
         if (above < 300 && above > 60) {
-          const bad = Math.abs(m.xtk) > 20 ? 'not on the centreline' : Math.abs(s.alt - gp) > 90 ? 'not on the glide path' : s.ias < 56 || s.ias > 85 ? 'the speed is off' : Math.abs(s.bank) > 15 ? 'too much bank' : null;
+          const bad = Math.abs(m.xtk) > 20 ? 'not on the centreline' : Math.abs(s.alt - gp) > 90 ? 'not on the glide path' : s.ias < Y.gate[0] || s.ias > Y.gate[1] ? 'the speed is off' : Math.abs(s.bank) > 15 ? 'too much bank' : null;
           r.bad = bad ? (r.bad ?? 0) + dt : 0; if (r.bad > 1.5) m.goAround(bad);
         }
         // height above the field as well: roofs under the approach also count as ground
         if (m.phase === 'descent' && s.agl < 22 && above < 60) { m.phase = 'flare'; r.thr = thr; }
       }
-      if (s.ias < 68 && m.phase !== 'descent') pt = Math.min(pt, 1 + (s.ias - 60) * 0.5);        // never pull into a stall
+      if (s.ias < Y.slow + 8 && m.phase !== 'descent') pt = Math.min(pt, 1 + (s.ias - Y.slow) * 0.5);        // never pull into a stall
       pts = pts === undefined ? s.pitch : pts + clamp(pt - pts, -3 * dt, 3 * dt);
       o.ele = pitch(m.phase === 'descent' ? pt : pts); if (m.phase === 'descent') pts = pt;
       o.ail = roll(bank); o.rud = clamp(s.bank * 0.003, -0.1, 0.1);
