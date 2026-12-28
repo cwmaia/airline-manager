@@ -1,0 +1,47 @@
+// Thin layer over node-simconnect (LGPL, no simulator SDK files): named readings in,
+// variables and events out. Loaded only when used, so the rest runs without it.
+export async function openSim(name, vars) {
+  const { open, Protocol, SimConnectDataType: T, SimConnectConstants: C, SimConnectPeriod: P, EventFlag: F, RawBuffer } = await import('node-simconnect');
+  const { handle: h } = await open(name, Protocol.SunRise);
+  const s = {}, subs = [], defs = {}, events = {};
+  let next = 100, stopped = () => {};
+  for (const [v, u] of Object.values(vars)) h.addToDataDefinition(1, v, u, T.FLOAT64);
+  h.on('exception', e => console.error('SimConnect:', e.exceptionName ?? e.exception, 'send', e.sendId));
+  h.on('error', e => console.error('SimConnect:', e.message));
+  h.on('quit', () => stopped('quit')); h.on('close', () => stopped('closed'));
+  h.on('simObjectData', r => { if (r.requestID !== 1) return; for (const k in vars) s[k] = r.data.readFloat64(); subs.forEach(f => f(s)); });
+  const first = new Promise((ok, no) => { subs.push(() => ok()); setTimeout(() => no(new Error('No data from Flight Simulator')), 6000).unref(); });
+  h.requestDataOnSimObject(1, 1, C.OBJECT_ID_USER, P.SIM_FRAME);
+  await first;
+  return {
+    s, on: f => subs.push(f), onStop: f => { stopped = f; },
+    set(v, u, x) {
+      const k = `${v}|${u}`;
+      if (!defs[k]) h.addToDataDefinition(defs[k] = next++, v, u, T.FLOAT64);
+      const buffer = new RawBuffer(8); buffer.writeFloat64(x);
+      h.setDataOnSimObject(defs[k], C.OBJECT_ID_USER, { buffer, arrayCount: 0, tagged: false });
+    },
+    event(e, x = 0) {
+      if (!(e in events)) h.mapClientEventToSimEvent(events[e] = next++, e);
+      h.transmitClientEvent(C.OBJECT_ID_USER, events[e], x >>> 0, 1, F.EVENT_FLAG_GROUPID_IS_PRIORITY);
+    },
+    // Runways and their positions as the simulator itself has them.
+    airport(icao) {
+      const id = next++, out = { icao, runways: [] };
+      for (const f of ['OPEN AIRPORT', 'LATITUDE', 'LONGITUDE', 'ALTITUDE', 'OPEN RUNWAY', 'LATITUDE', 'LONGITUDE', 'ALTITUDE', 'HEADING', 'LENGTH', 'WIDTH', 'PRIMARY_NUMBER', 'PRIMARY_DESIGNATOR', 'SECONDARY_NUMBER', 'SECONDARY_DESIGNATOR', 'CLOSE RUNWAY', 'CLOSE AIRPORT']) h.addToFacilityDefinition(id, f);
+      return new Promise((ok, no) => {
+        const t = setTimeout(() => { off(); no(new Error(`Flight Simulator knows no airport ${icao}`)); }, 5000);
+        const data = r => {
+          if (r.userRequestId !== id) return; const d = r.data;
+          if (r.type === 0) Object.assign(out, { lat: d.readFloat64(), lon: d.readFloat64(), elevFt: d.readFloat64() * 3.28084 });
+          if (r.type === 1) out.runways.push({ lat: d.readFloat64(), lon: d.readFloat64(), elevFt: d.readFloat64() * 3.28084, hdg: d.readFloat32(), len: d.readFloat32(), wid: d.readFloat32(), names: [[d.readInt32(), d.readInt32()], [d.readInt32(), d.readInt32()]] });
+        };
+        const end = r => { if (r.userRequestId === id) { off(); ok(out); } };
+        const off = () => { clearTimeout(t); h.off('facilityData', data); h.off('facilityDataEnd', end); };
+        h.on('facilityData', data); h.on('facilityDataEnd', end);
+        h.requestFacilityData(id, id, icao);
+      });
+    },
+    close: () => h.close(),
+  };
+}
