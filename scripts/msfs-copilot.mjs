@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Flight Simulator copilot for the light aircraft in src/bridge/msfs/types.js.
 //   node scripts/msfs-copilot.mjs [--joystick]          run it: waits for orders on its pipe
+//   node scripts/msfs-copilot.mjs --practice            the jet: also what is not proven yet, for free flight only
 //   node scripts/msfs-copilot.mjs --watch               only reads and records: it cannot move anything
 //   node scripts/msfs-copilot.mjs --order '{"do":"heading","to":270,"turn":"left"}'
 import { connect } from 'node:net';
@@ -9,6 +10,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { openSim } from '../src/bridge/msfs/sim.js';
 import { createCopilot, VARS, CAN } from '../src/bridge/msfs/copilot.js';
+import { createJet, JET_VARS, JET_CAN } from '../src/bridge/msfs/jet.js';
+import { watchStick } from '../src/bridge/msfs/stick.js';
+import { heights } from '../src/bridge/msfs/terrain.js';
 import { typeOf, TYPES } from '../src/bridge/msfs/types.js';
 import { openLine, MSFS_PIPE } from '../src/bridge/msfs/line.js';
 
@@ -20,7 +24,7 @@ if (i > 0) {
   setTimeout(() => { console.error('No answer'); process.exit(1); }, 8000);
 } else {
   const log = t => console.log(new Date().toISOString().slice(11, 19), t);
-  const sim = await openSim('Copilot', VARS), asked = process.argv.includes('--watch');
+  const sim = await openSim('Copilot', { ...VARS, ...JET_VARS }), asked = process.argv.includes('--watch');
   if (asked) { sim.set = () => {}; sim.event = () => {}; }
   // in the menus the simulator reports a position of 0, 0: wait there for a flight
   const inFlight = () => Boolean(sim.s.lat) && Math.abs(sim.s.lat) + Math.abs(sim.s.lon) > 0.1;
@@ -30,8 +34,12 @@ if (i > 0) {
   if (watch) { sim.set = () => {}; sim.event = () => {}; }
   log(`${title}: ${type ? type.name : 'an aircraft I do not know'}${watch ? ', watching only' : type.flown ? '' : ', not flown by me before'}`);
   let line = null, c = null;
-  c = createCopilot({ sim, type: type ?? TYPES[0], joystick: process.argv.includes('--joystick'), log, say: (t, urgent) => { log(t); line?.say(t, Boolean(urgent)); } });
-  line = await openLine({ hello: { aircraft: type?.name ?? title, can: watch ? ['status'] : CAN, limits: type ? { ...type.limits, flaps: [0, ...type.flaps.map(f => Number(f.name))] } : {} }, onOrder: async o => { const r = watch && o.do !== 'status' ? { ok: false, say: 'I am only watching this flight.' } : await c.order(o); log(`${JSON.stringify(o)} -> ${r.ok ? 'ok' : 'refused'}: ${r.say}`); return r; } });
+  const jet = Boolean(type?.jet), tellCaptain = (t, urgent) => { log(t); line?.say(t, Boolean(urgent)); };
+  const stick = jet && !watch ? watchStick(w => { log(`stick ${w}`); if (w === 'none') tellCaptain('I can not see your stick. Take over with the autopilot button.', true); }) : undefined;
+  c = jet ? createJet({ sim, type, stick, log, say: tellCaptain, heights, practice: process.argv.includes('--practice') })
+    : createCopilot({ sim, type: type ?? TYPES[0], joystick: process.argv.includes('--joystick'), log, say: tellCaptain });
+  line = await openLine({ hello: { ...(jet ? { radio: true } : {}), aircraft: type?.name ?? title, can: watch ? ['status'] : jet ? JET_CAN : CAN, limits: type ? { ...type.limits, flaps: [0, ...type.flaps.map(f => Number(f.name))] } : {} }, onOrder: async o => { const r = watch && o.do !== 'status' ? { ok: false, say: 'I am only watching this flight.' } : await c.order(o); log(`${JSON.stringify(o)} -> ${r.ok ? 'ok' : 'refused'}: ${r.say}`); return r; } }).catch(e => { console.error(e.code === 'EADDRINUSE' ? 'Another flight program is already running. Only one may fly the aircraft, so I stop here.' : e); process.exit(1); });
+  if (!watch) c.start?.();                                    // the pipe is ours, so nobody else is flying
   // also after letting go or parking, which are no phase of a flight
   let told = 'false idle';
   const tell = () => { const phase = c.mode === 'fly' ? c.pilot.phase : c.mode === 'taxi' ? 'taxi' : 'idle', now = `${c.flying()} ${phase}`; if (now !== told) { told = now; line.state(c.flying(), phase); } };

@@ -14,5 +14,14 @@ export const TYPES = [
     flaps: [{ name: '50', max: 140 }, { name: '100', max: 100 }], minRunway: 900, cross: 15,
     limits: { speed: [95, 165], altitude: [1200, 12000] },
   },
+  {
+    // Vision Jet: flown through its own autopilot only (jet.js), never by moving the yoke. Limits from articles, speeds from our recordings.
+    // proven: a going around that has worked in the real simulator; until then it is said aloud
+    id: 'sf50', name: 'Cirrus Vision Jet', match: /Vision Jet|\bSF-?50\b/i, jet: true, flown: false, castor: true,
+    flaps: [{ name: '50', max: 185 }, { name: '100', max: 145 }], gearMax: 205, top: 235, cruise: 190, slow: 100, floor: 88, minRunway: 1000, cross: 15,
+    approach: { far: 170, mid: 125, final: 104, over: 97 }, climbPower: 88, away: 90,
+    proven: { goAround: false },
+    limits: { speed: [110, 230], altitude: [1500, 28000] },
+  },
 ];
 export const typeOf = title => TYPES.find(t => t.match.test(title ?? '')) ?? null;

@@ -223,3 +223,14 @@ line.say('Turning final');
 - `sim.js` is the connection, `pilot.js` the flying (no simulator code), `copilot.js` the orders, the autopilot and the handover. `test/msfs.test.js` flies whole trips against a rough model.
 - `takeoff` works only when lined up, engine running, with a wind it can handle; `resume` in the air means "you have control". `--order '{"do":"nav"}'` asks the aircraft's autopilot to follow the G1000's flight plan (not tried in flight yet).
 - Limits: no map of the hills (it climbs when the ground is within 600 ft), no taxiing yet, runways without displaced thresholds, wind known only where the aircraft is.
+
+#### The Vision Jet program
+
+The same script flies the Cirrus Vision Jet with `src/bridge/msfs/jet.js`, and it is the only program that may do so. It owns the pipe, so a second one stops at once. Never swap or restart it in the air. **It has only been tested offline; `--practice` is for free flight.**
+
+- It works the jet's own autopilot and the power, and never steers with the yoke. It centres the controls when it starts, stops, hands over, or takes over, and after a pause if it finds them turned. The captain lands.
+- Taking over: move the stick clearly (`stick.js`), switch the autopilot off, or say "my controls". None of the first two needs the voice app. A bank or a low speed that it can't stop pauses the simulator.
+- `brief` on the ground settles everything: `{"do":"brief","airport":"PA88","runway":"05","route":[["BRNDN",39.49717,-79.53023]],"alternate":"KCKB","goals":"..."}`. Then `resume` flies the route and `land` needs no more words. In the air it asks only for what the captain must do or see.
+- `hello` has `radio: true`: the voice app only carries words. It must not answer, ask or decide anything itself for this aircraft.
+- An order passed on from a chat needs `"from":"chat"` and `"at"`, the time it was written. Old, overtaken or low-altitude ones are refused, and "my controls" is never taken from there.
+- Going around is announced as untried until `proven` in `types.js` says otherwise. `terrain.js` reads ground heights from public elevation tiles; without them an approach needs a `safe` altitude.

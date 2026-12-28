@@ -91,7 +91,7 @@ test('climbs when the ground comes close, pauses when the aircraft is out of con
   const real = sim.s; c.pilot.cruise = 1200; run(sim, c, 200, () => real.ialt < 1300); c.pilot.cruise = 500; run(sim, c, 200, () => said.length > 0); assert.match(said.join(), /Terrain/); run(sim, c, 120); assert.ok(sim.s.agl > 1000);
 });
 
-test('knows the aircraft by its name', () => { assert.equal(typeOf('C172SP G1000 Cargo'), C172); assert.equal(typeOf('Cirrus SR22T G6'), SR22); assert.equal(typeOf('Vision Jet SF50'), null); });
+test('knows the aircraft by its name', () => { assert.equal(typeOf('C172SP G1000 Cargo'), C172); assert.equal(typeOf('Cirrus SR22T G6'), SR22); assert.equal(typeOf('Vision Jet SF50').id, 'sf50'); assert.equal(typeOf('Boeing 737'), null); });
 
 test('a faster aircraft with two flap steps flies the same trip', async () => {
   const sim = cessna({ ...lined(), k: 1.25 }), said = [], c = createCopilot({ type: SR22, sim, say: t => said.push(t) }), over = [];
