@@ -11,6 +11,11 @@ const CHECKIN_S = [Infinity, 20 * 60, 8 * 60];               // small talk in cr
 const REMIND_MS = 120_000, STALE_MS = 180_000;
 const CHECKS = { push: pushCheck, takeoff: takeoffCheck };
 
+// Without a flight plan there is nothing to compare these with, as on a practice circuit.
+const NEEDS_PLAN = ['flight altitude', 'landing altitude', 'takeoff speeds', 'takeoff flaps'];
+// Time to talk: not in the takeoff, the landing or close to the ground. A circuit is flown lower.
+export const calm = (s, plan) => (s.onGround ? !(s.gsKt > 35) : !(s.aglFt < (plan ? 3000 : 1500)));
+
 export class Initiative {
   constructor({ level = 'normal' } = {}) { this.level = level; this.reset(); }
   reset() { this.said = new Set(); this.since = {}; this.pending = []; this.open = null; this.flown = false; this.prev = null; this.touchdown = null; this.wasHigh = false; this.dark = false; this.nextCheckin = undefined; }
@@ -21,8 +26,8 @@ export class Initiative {
     this.open = wrong.length ? { check, wrong, at: now, reminded: 0 } : null;
   }
 
-  // free: nobody is talking or being answered
-  feed(s, plan, { free = true, now = Date.now() } = {}) {
+  // free: nobody is talking or being answered. copilot: the copilot program is at work and sets the switches
+  feed(s, plan, { free = true, copilot = false, now = Date.now() } = {}) {
     if (!s?.known || s.paused || s.simTime === undefined || s.onGround === undefined || !s.engines) return null;
     const p = this.prev;
     if (p && (s.simTime < p.simTime || Math.abs(s.altFt - p.altFt) > 5000)) this.reset();
@@ -31,26 +36,26 @@ export class Initiative {
 
     const done = this.#finished(s, plan);
     // never during the takeoff, the landing or close to the ground
-    if (s.onGround ? s.gsKt > 35 : s.aglFt < 3000) return null;
+    if (!calm(s, plan)) return null;
     if (done) return done;
     this.pending = this.pending.filter(m => now - m.at < STALE_MS);
     if (!free) return null;
     const m = this.pending.shift();
     if (m) {
       if (m.check) {
-        const items = CHECKS[m.check](s, plan).filter(i => !m.skip?.includes(i.id)), wrong = items.filter(i => i.ok === false), unread = items.filter(i => i.ok === null);
+        const items = CHECKS[m.check](s, plan).filter(i => !m.skip?.includes(i.id)), wrong = items.filter(i => i.ok === false), unread = items.filter(i => i.ok === null && (plan || !NEEDS_PLAN.includes(i.id)));
         if (m.onlyWrong && !wrong.length) return null;
         this.track(m.check, items, now);
         const tasks = wrong.map(i => i.fix ?? i.say);
         return {
           check: m.check, items,
-          brief: `${m.brief} The fixed check says ${wrong.length ? `these are not right: ${wrong.map(i => `${i.say}${i.fix ? ` (${i.fix})` : ''}`).join('; ')}. Ask the captain to do them` : 'nothing is wrong'}.${unread.length ? ` You could not read: ${unread.map(i => i.id).join(', ')}. Ask the captain to look at those.` : ''}`,
+          brief: `${m.brief} The fixed check says ${wrong.length ? `these are not right: ${wrong.map(i => `${i.say}${i.fix ? ` (${i.fix})` : ''}`).join('; ')}. ${copilot ? 'The copilot program is setting up the aircraft, so tell the captain, but do not ask them to move anything' : 'Ask the captain to do them'}` : 'nothing is wrong'}.${unread.length ? ` You could not read: ${unread.map(i => i.id).join(', ')}. Ask the captain to look at those.` : ''}`,
           fallback: wrong.length ? `Captain, before we go: ${tasks.join('. ')}.` : m.fallback,
         };
       }
       return { brief: m.brief, fallback: m.fallback };
     }
-    return this.#remind(s, plan, now);
+    return copilot ? null : this.#remind(s, plan, now);
   }
 
   #moments(s, p, plan, now) {
@@ -69,7 +74,7 @@ export class Initiative {
     if (s.onGround && !this.flown) {
       if (held('gate', stopped && s.gsKt < 1, 5)) add('gate', 1, { brief: 'You have just joined the captain at the gate. Greet them in a few words, name today\'s flight if there is a plan, and ask what they would like you to help with first.', fallback: 'Hello captain. I am ready when you are.' });
       if (held('push', stopped && s.gsKt < 1 && s.beacon, 5)) add('push', 0, { check: 'push', brief: 'The beacon is on, so pushback or engine start is next.', fallback: 'Captain, the check is complete. Ready to push.' });
-      if (held('started', running, 20)) add('started', 0, { check: 'takeoff', skip: ['position lights'], brief: 'Both engines are running. Next are the after start items and the taxi. Say what to do first.', fallback: 'Both engines are running, and everything I can see is set.' });
+      if (held('started', running, 20)) add('started', 0, { check: 'takeoff', skip: ['position lights'], brief: plan ? 'Both engines are running. Next are the after start items and the taxi. Say what to do first.' : 'Both engines are running on a practice flight without a flight plan. Say in a few words that you are with the captain and whether everything you can see is set.', fallback: 'Both engines are running, and everything I can see is set.' });
       if (this.said.has('started') && held('taxi', s.gsKt > 8, 45)) add('taxi', 0, { check: 'takeoff', onlyWrong: true, brief: 'You are taxiing to the runway. Everything must be right before takeoff. The strobes go on when you enter the runway.' });
     }
     if (!s.onGround) {
@@ -87,6 +92,7 @@ export class Initiative {
         const nm = distanceKm(s, field) / 1.852;
         if (nm < (s.altFt - field.elev) / 1000 * 3 + 40) add('descent', 0, { brief: `The descent starts soon: ${Math.round(nm)} nautical miles to ${plan.to}, landing altitude ${Math.round(field.elev)} feet${plan.arrRunway ? `, planned runway ${plan.arrRunway.id}` : ''}. Ask the captain for the approach briefing, or offer to do it. Name what they need to set: arrival and approach in the flight computer, landing altitude, minimums, altimeters and autobrake.`, fallback: 'Captain, the descent is coming up. Are you ready to brief the approach?' });
       }
+      if (!plan && held('circuit', level_ && s.aglFt > 1500 && s.altFt < 10000, 15)) add('circuit', 1, { brief: 'You are level on a practice flight. Say in one or two sentences how it is going, from the readings, and ask the captain one short question about what they see or what comes next in the circuit.', fallback: 'Captain, we are level. What comes next in the circuit?' });
       if (s.vsFpm < -300 && s.altFt < 10500 && s.altFt > 5000 && this.wasHigh) add('approach', 1, { brief: 'You are below ten thousand feet and descending. In one or two sentences ask for what comes next, such as landing lights, approach checks and altimeters, and whether the captain wants anything from you.', fallback: 'Captain, landing lights and approach checks please.' });
       this.wasHigh = this.wasHigh || s.altFt > 11000;
     }

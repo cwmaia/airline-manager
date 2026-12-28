@@ -161,6 +161,19 @@ test('it speaks up through a whole flight, but never in the takeoff or landing',
   assert.ok(!quiet.some(b => /quiet for a while|at the gate/.test(b)));
 });
 
+test('on a practice circuit without a plan it talks, but does not nag about the plan or the switches', () => {
+  const { v1, vr, takeoffFlaps, ...set } = GOOD;
+  const ini = new Initiative();
+  let now = 0, s = { ...set, bleedApu: true, simTime: 0, gsKt: 0, vsFpm: 0, altFt: 569, aglFt: 0, onGround: true, engines: [true, true] };
+  const out = [], step = (n, x) => { for (let i = 0; i < n; i++) { s = { ...s, ...x, simTime: s.simTime + 1 }; const m = ini.feed(s, null, { copilot: true, now: now += 1000 }); if (m) out.push(m.brief); } };
+  step(400, {}); step(20, { gsKt: 140 }); step(60, { onGround: false, vsFpm: 1500, aglFt: 800, altFt: 1400 }); step(60, { vsFpm: 0, aglFt: 2430, altFt: 3000 }); step(60, { vsFpm: -700, aglFt: 900, altFt: 1500 }); step(30, { onGround: true, gsKt: 15, vsFpm: 0, aglFt: 0 });
+  assert.equal(out.length, 3, out.join('\n'));
+  assert.match(out[0], /practice flight.*A P U bleed is still on.*do not ask them to move anything/);
+  assert.doesNotMatch(out[0], /flight altitude|takeoff speeds/);
+  assert.match(out[1], /level on a practice flight/);
+  assert.match(out[2], /have landed/);
+});
+
 test('it waits until nobody is talking, and drops what is out of date', () => {
   const ini = new Initiative(), s = { ...GOOD, simTime: 0, gsKt: 0, vsFpm: 0, altFt: 477, aglFt: 0, onGround: true, engines: [false, false], beacon: false };
   for (let t = 0; t < 20; t++) assert.equal(ini.feed({ ...s, simTime: t }, TRIP, { free: false, now: t * 1000 }), null);
@@ -272,6 +285,20 @@ test('a question goes to the project and its answer is spoken when it arrives', 
   git(other, 'add', '.'); git(other, 'commit', '-qm', 'b'); git(other, 'push', '-q', 'origin', 'HEAD:main');
   await wait(() => lines.includes('About the cabin: both cargo doors were open.'), 12000);
   assert.match(client.asked.at(-1).messages.at(-1).content, /\[MOMENT\] The project answered.*Both cargo doors were open/);
+});
+
+test('a plan for another airport is put aside', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'talk-')), sim = await fakeXPlane();
+  writeFileSync(process.env.CREW_SETTINGS, JSON.stringify({ xplane: { host: '127.0.0.1', port: sim.port, folder: dir } }));
+  const crew = new Crew({ home: dir });
+  t.after(() => { crew.close(); sim.close(); });
+  crew.run(); crew.plan = { ...TRIP, waypoints: [...TRIP.waypoints].reverse(), from: 'CYYZ', to: 'CYHZ' };
+  await wait(() => crew.planNote);
+  assert.equal(crew.plan, null);
+  assert.match(crew.status().plan, /CYYZ to CYHZ, doesn't start here/);
+  crew.plan = TRIP; crew.planSeen = false; crew.planNote = null;
+  await wait(() => crew.planSeen);
+  assert.equal(crew.plan, TRIP);
 });
 
 test('without a key the crew still speaks up, from fixed words', async t => {

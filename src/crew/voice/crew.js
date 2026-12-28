@@ -9,6 +9,7 @@ import { decodeBytes } from '../../bridge/xplane/aircraft.js';
 import { Fmc } from '../../bridge/xplane/fmc.js';
 import { loadSettings } from '../settings.js';
 import { fetchLatestOfp, ofpToPlan, briefing } from '../simbrief.js';
+import { distanceKm } from '../../world/geo.js';
 import { Callouts } from './callouts.js';
 import { pushCheck, takeoffCheck, cabinCheck, stableCheck, summary } from './checks.js';
 import { Brain, MODELS, DEFAULT_MODEL, plainError } from './brain.js';
@@ -16,7 +17,7 @@ import { describe } from './describe.js';
 import { VOICES } from './speech.js';
 import { Notebook, sessionId } from './notebook.js';
 import { Memory } from './memory.js';
-import { Initiative, LEVELS } from './initiative.js';
+import { Initiative, LEVELS, calm } from './initiative.js';
 
 export const HOME = process.env.CREW_HOME || join(homedir(), '.afk-crew');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -74,7 +75,7 @@ export class Crew {
     return {
       xplane: Boolean(this.watch), aircraft: this.watch?.aircraft ?? null, known: this.watch?.profile?.id === 'zibo738',
       unread: this.watch?.missing.length ?? 0, talkButton: Boolean(this.watch?.talkReady), speech: Boolean(this.speech), notebook: this.notebook.linked, key: this.hasKey(),
-      plan: this.plan ? briefing(this.plan) : null, cost: this.spent + (this.brain?.cost ?? 0), options: this.options,
+      plan: this.plan ? briefing(this.plan) : this.planNote ?? null, cost: this.spent + (this.brain?.cost ?? 0), options: this.options,
     };
   }
 
@@ -102,6 +103,7 @@ export class Crew {
     try {
       for (let i = 0; !this.closed && client.ws; i++) {
         const s = watch.state();
+        this.#checkPlan(s);
         this.#log(s);
         for (const c of this.callouts.feed(s, this.plan)) this.say(c.text, { urgent: c.priority > 1, who: 'callout' });
         if (i % 10 === 0) { this.#readFeed(); this.#speakUp({ ...s, touchdownFpm: this.touchdownFpm }); }
@@ -110,15 +112,28 @@ export class Crew {
           const path = decodeBytes(await client.get('sim/aircraft/view/acf_relative_path'));
           if (path !== watch.path || ((!watch.talkReady || (watch.profile && watch.missing.length)) && this.retries-- > 0)) return;
         }
+        // the talk command can appear later, when FlyWithLua's scripts are reloaded; look again while parked
+        if (i % 300 === 299 && !watch.talkReady && s.onGround && s.gsKt < 1) return;
         await sleep(100);
       }
     } finally { client.close(); }
   }
   async loadPlan() {
     const plan = ofpToPlan(await fetchLatestOfp(loadSettings().simbrief, this.fetchImpl));
-    this.plan = plan;
+    this.plan = plan; this.planSeen = false; this.planNote = null;
     this.send('status', this.status());
     return plan;
+  }
+  // SimBrief hands out the latest plan, which may be yesterday's flight. A plan
+  // that doesn't start where the aircraft is parked is worse than none.
+  #checkPlan(s) {
+    if (!this.plan || this.planSeen || s.lat === undefined || s.lon === undefined || s.onGround === undefined) return;
+    this.planSeen = true;
+    const from = this.plan.waypoints[0];
+    if (!s.onGround || !Number.isFinite(from.lat) || distanceKm(s, from) < 10) return;
+    this.planNote = `The latest SimBrief plan, ${this.plan.from} to ${this.plan.to}, doesn't start here, so I'm not using it`;
+    this.plan = null;
+    this.send('status', this.status());
   }
 
   // Lines the copilot program writes about what it is doing.
@@ -134,6 +149,7 @@ export class Crew {
     for (const line of buf.subarray(0, end).toString('utf8').split('\n')) {
       let m; try { m = JSON.parse(line); } catch { continue; }
       if (typeof m.text !== 'string' || !m.text) continue;
+      this.copilotAt = Date.now();
       this.copilot = [...this.copilot, m.text.slice(0, 200)].slice(-4);
       // don't fall behind when it writes a lot
       if (this.options.sayCopilot && this.queue.length < 2) this.say(m.text.slice(0, 200), { who: 'copilot program' });
@@ -195,8 +211,8 @@ export class Crew {
   // The crew starts talking itself, once nobody else is and a pause has passed.
   #speakUp(s) {
     const free = !this.holding && !this.thinking && !this.speakingNow && Date.now() > this.quietAt + 6000;
-    const calm = s.onGround ? !(s.gsKt > 35) : !(s.aglFt < 3000);
-    const m = this.initiative.feed(s, this.plan, { free }) ?? (free && calm ? this.news.shift() : null);
+    const copilot = Date.now() - (this.copilotAt ?? 0) < 10 * 60_000;
+    const m = this.initiative.feed(s, this.plan, { free, copilot }) ?? (free && calm(s, this.plan) ? this.news.shift() : null);
     if (!m) return;
     if (m.items) { this.#note(m.items); this.send('check', { check: m.check, items: m.items }); }
     if (m.say) return this.say(m.say);
@@ -251,7 +267,7 @@ export class Crew {
         await this.notebook.ask(this.options.project, question, describe(this.watch?.state(), { copilot: this.copilot }));
         return 'Sent. The answer comes later and you will be told when it is there.';
       },
-      read_flight_plan: () => (this.plan ? `${briefing(this.plan)}\nRoute: ${this.plan.route}\nElevations: ${this.plan.from} ${this.plan.waypoints[0].elev} ft, ${this.plan.to} ${this.plan.waypoints.at(-1).elev} ft` : 'No SimBrief plan is loaded.'),
+      read_flight_plan: () => (this.plan ? `${briefing(this.plan)}\nRoute: ${this.plan.route}\nElevations: ${this.plan.from} ${this.plan.waypoints[0].elev} ft, ${this.plan.to} ${this.plan.waypoints.at(-1).elev} ft` : this.planNote ?? 'No SimBrief plan is loaded.'),
     };
   }
 
