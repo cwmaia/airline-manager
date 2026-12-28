@@ -25,14 +25,16 @@ export function runwayEnd(airport, name, xy) {
     const [n, d] = r.names[i], side = ['', 'L', 'R', 'C'][d] ?? '';
     if (n !== Number(m[1]) || side !== m[2].toUpperCase()) continue;
     const hdg = (r.hdg + i * 180) % 360, c = xy(r.lat, r.lon);
-    return { name: `${String(n).padStart(2, '0')}${side}`, hdg, elev: r.elevFt, len: r.len, thr: off(c, hdg, -r.len / 2), far: off(c, hdg, r.len / 2) };
+    return { name: `${String(n).padStart(2, '0')}${side}`, hdg, elev: r.elevFt, len: r.len, wid: r.wid, thr: off(c, hdg, -r.len / 2), far: off(c, hdg, r.len / 2) };
   }
   return null;
 }
 // The way to a 7 km final, with a downwind when we come from the wrong side.
-export function approachLegs(p, rwy) {
+// go: { side: 'left', wide: metres } after going around, where only one side is free of hills
+export function approachLegs(p, rwy, go = null) {
   const fix = off(rwy.thr, rwy.hdg, -FINAL), g = leg(rwy.thr, rwy.far, p), out = [p];
-  const side = g.xtk >= 0 ? 90 : -90;                                                   // stay on the side we are on
+  const side = go ? (go.side === 'left' ? -90 : 90) : g.xtk >= 0 ? 90 : -90, wide = go?.wide ?? 4000;     // stay on the side we are on
+  if (go) return [p, off(off(rwy.thr, rwy.hdg, g.along + 500), rwy.hdg + side, wide), off(fix, rwy.hdg + side, wide), fix, rwy.far];
   if (g.along > -FINAL + 2000) {
     if (Math.abs(g.xtk) < 2500) out.push(off(off(rwy.thr, rwy.hdg, clamp(g.along + 300, -FINAL, 1e5)), rwy.hdg + side, 4000));
     out.push(off(fix, rwy.hdg + side, Math.max(4000, Math.min(Math.abs(g.xtk), 9000))));
@@ -48,7 +50,8 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
   // take over in flight; ele is where the elevator is now, thrNow the lever (0..1)
   m.takeOver = (s, ele = 0, thrNow = 0.65) => { ei = clamp(ele, -0.5, 0.5); ai = 0; ti = thrNow; thr = thrNow; st = s.ias; pts = s.pitch; pp = undefined; if (!['climb', 'cruise', 'descent'].includes(m.phase)) m.phase = 'cruise'; if (!m.legs && !m.hold) m.hold = { hdg: s.hdg }; };
   m.land = (rwy, s) => { m.arr = rwy; m.legs = approachLegs(at(s), rwy); m.leg = 1; m.hold = null; m.speed = null; if (m.phase === 'descent') m.phase = 'cruise'; r = {}; };
-  m.goAround = why => { m.phase = 'climb'; m.up = m.arr; m.legs = null; m.hold = { hdg: m.arr.hdg }; m.again = true; r = {}; st = undefined; say(`Going around, ${why}.`); };
+  m.goAround = why => { m.sight = false; m.phase = 'climb'; m.up = m.arr; m.legs = null; m.hold = { hdg: m.arr.hdg }; m.again = true; r = {}; st = undefined; say(`Going around, ${why}.`); };
+  m.see = yes => { m.sight = yes; m.blind = !yes; };
   m.heading = (hdg, turn) => { m.hold = { hdg: (hdg + 360) % 360, turn }; m.legs = null; if (m.phase === 'descent') m.phase = 'cruise'; };
 
   m.step = (s, dt) => {
@@ -85,7 +88,7 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
       return toBank(wrap(want - s.trk));
     };
     const A = m.arr, last = Boolean(m.legs) && m.leg === m.legs.length - 1, base = Boolean(m.legs) && m.leg === m.legs.length - 2;
-    const aim = A && off(A.thr, A.hdg, 220), dist = last ? -leg(aim, A.far, p).along : Infinity;
+    const aim = A && off(A.thr, A.hdg, Math.min(220, A.len * 0.12)), dist = last ? -leg(aim, A.far, p).along : Infinity;
     m.dist = last ? dist : null;
 
     if (m.phase === 'takeoff') {
@@ -109,12 +112,12 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
       if (s.gs < 1) { m.phase = 'parked'; o.brake = 0; o.park = 1; o.ele = 0; o.ail = 0; o.rud = 0; }
     } else if (['climb', 'cruise', 'descent'].includes(m.phase)) {
       let bank, pt;
-      if (m.phase === 'climb' && m.up && s.agl < 500) bank = clamp(wrap(m.up.hdg - s.trk) * 1.2, -10, 10);
+      if (m.phase === 'climb' && m.up && s.agl < (m.again && m.missed ? 350 : 500)) bank = clamp(wrap(m.up.hdg - s.trk) * 1.2, -10, 10);
       else {
-        if (m.phase === 'climb' && m.up) { m.up = null; if (A && (m.again || !m.hold)) { m.legs = approachLegs(p, A); m.leg = 1; m.hold = null; m.again = false; } else if (!m.hold) m.hold = { hdg: s.hdg }; }
+        if (m.phase === 'climb' && m.up) { m.up = null; if (A && (m.again || !m.hold)) { m.legs = approachLegs(p, A, m.again ? m.missed : null); m.leg = 1; m.hold = null; m.again = false; } else if (!m.hold) m.hold = { hdg: s.hdg }; }
         bank = lateral();
       }
-      const low = m.low = Boolean((base || last) && A), target = low ? A.elev + 1170 : m.cruise, height = low ? s.alt : s.ialt;
+      const low = m.low = Boolean((base || last) && A), target = low && !(m.cruise < A.elev + 1170 && m.cruise > A.elev + 900) ? A.elev + 1170 : m.cruise, height = low ? s.alt : s.ialt;
       const gp = A ? A.elev + Math.max(0, dist) * Math.tan(3 * rad) * FT : Infinity;
       if (m.phase === 'climb') {
         lever(1, 0.5); pt = clamp(Y.climbPitch + (s.ias - (m.flaps ? Math.min(Y.climb, Y.flaps[0].max - 15) : Y.climb)) * 0.4, 2, Y.climbMax);
@@ -136,8 +139,10 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
         if (full > 2 && dist < 6500 && s.ias < F[1].max) flaps(Math.max(m.flaps, 2));
         if (dist < 4000 && s.ias < F[full - 1].max) flaps(full);
         const above = s.alt - A.elev;
-        if (above < 300 && above > 60) {
-          const bad = Math.abs(m.xtk) > 20 ? 'not on the centreline' : Math.abs(s.alt - gp) > 90 ? 'not on the glide path' : s.ias < Y.gate[0] || s.ias > Y.gate[1] ? 'the speed is off' : Math.abs(s.bank) > 15 ? 'too much bank' : null;
+        // the captain's eyes come first, the simulator's cloud and visibility only stand in for them
+        if (above < 500 && !m.sight) { if (m.blind || s.cloud > 0.5 || s.vis < dist) { m.wait = (m.wait ?? 0) + dt; if (!r.asked) { r.asked = 1; say('Minimum. Do you see it?', true); } if (m.wait > 5) m.goAround('no runway in sight'); } else m.sight = true; } else m.wait = 0;
+        if (m.phase === 'descent' && above < 300 && above > 60) {
+          const bad = Math.abs(m.xtk) > 20 + (above - 60) * 0.08 ? 'not on the centreline' : Math.abs(s.alt - gp) > 90 ? 'not on the glide path' : s.ias < Y.gate[0] || s.ias > Y.gate[1] ? 'the speed is off' : Math.abs(s.bank) > 15 ? 'too much bank' : null;
           r.bad = bad ? (r.bad ?? 0) + dt : 0; if (r.bad > 1.5) m.goAround(bad);
         }
         // height above the field as well: roofs under the approach also count as ground
@@ -151,10 +156,11 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
       const g = leg(A.thr, A.far, p), vt = -clamp(50 + s.agl * 14, 50, 330), low = s.agl < 10; m.xtk = g.xtk;
       r.fp = clamp((r.fp ?? s.pitch) + (vt - s.vs) * 0.012 * dt, s.agl < 4 ? 1 : -4, 9);
       o.ele = pitch(clamp(r.fp + (vt - s.vs) * 0.01, -4, 10)); thr = r.thr * clamp((s.agl - 2) / 14, 0, 1); o.thr = thr;
-      o.ail = roll(low ? clamp(-g.xtk * 0.5 - wrap(s.trk - A.hdg) * 1.2, -6, 6) : clamp(wrap(A.hdg - clamp(g.xtk * 0.3, -6, 6) - s.trk) * 1.2, -10, 10));
+      o.ail = roll(low ? clamp(-g.xtk * 0.7 - wrap(s.trk - A.hdg) * 2.5, -8, 8) : clamp(wrap(A.hdg - clamp(g.xtk * 0.3, -6, 6) - s.trk) * 1.2, -10, 10));
       o.rud = low ? steer(A.hdg) : 0;
       if (s.ground) { m.phase = 'rollout'; r.down = m.t; m.td = { fpm: Math.round(-s.vs), xtk: +g.xtk.toFixed(1), past: Math.round(g.along) }; }
-      else if (g.along > g.len * 0.45) m.goAround('we floated too far');
+      else if (s.agl > 5 && Math.abs(g.xtk) > Math.max(9, (A.wid ?? 40) / 2 - 5)) m.goAround('we are not over the middle');
+      else if (g.along > Math.max(g.len * 0.45, g.len - 600)) m.goAround('we floated too far');
     }
     return o;
   };

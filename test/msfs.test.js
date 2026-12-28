@@ -119,3 +119,20 @@ test('taxi: waits before crossing a runway until told, then parks', async () => 
   run(sim, c, 300); let p = plane2d(64, -22)(sim.s.lat, sim.s.lon); assert.ok(p.x > 59, `held at ${p.x}`); assert.match(said.join(), /cleared to cross/); assert.ok((await c.order({ do: 'resume' })).ok);
   run(sim, c, 400, () => c.mode === 'off'); p = plane2d(64, -22)(sim.s.lat, sim.s.lon); assert.ok(p.x < -190, JSON.stringify([p, said]));
 });
+
+test('one briefing, then short spoken orders; the stick takes over at once and nothing stays turned', async () => {
+  const stick = { held: false }, sim = cessna(lined()), said = [], c = createCopilot({ type: C172, sim, stick, joystick: true, say: t => said.push(t) }), hear = text => c.order({ do: 'heard', text });
+  assert.ok((await c.order({ do: 'brief', from: 'TEST', dep: '19', airport: 'TEST', runway: '19', cruise: 1000, missed: { side: 'left', wide: 2600 } })).ok); assert.ok((await hear('take off')).ok);
+  run(sim, c, 1500, () => c.pilot.phase === 'descent' && sim.s.agl < 400); assert.ok(sim.s.agl < 410); assert.ok((await hear('go around')).ok); let east = 0, west = 0;
+  sim.on(s => { east = Math.max(east, s.lon + 22); west = Math.min(west, s.lon + 22); }); run(sim, c, 1500, () => c.pilot.phase === 'descent'); assert.ok(east > 0.03 && west > -0.02, `${east} ${west}`);       // southbound: left is east
+  const writes = {}, was = sim.set; sim.set = (n, u, x) => { writes[n] = x; was(n, u, x); }; stick.held = true; run(sim, c, 1); assert.equal(c.mode, 'off'); assert.match(said.at(-1), /You have the controls/); assert.equal((await hear('your controls')).ok, false);
+  stick.held = false; assert.ok((await hear('your controls')).ok); run(sim, c, 2); await hear('my controls'); for (const n of ['ELEVATOR', 'AILERON', 'RUDDER']) assert.equal(writes[`${n} POSITION`], 0, n);
+});
+
+test('cloud at the minimum: goes around, unless the captain sees the runway', async () => {
+  for (const see of [false, true]) {
+    const sim = air(), said = [], c = createCopilot({ type: C172, sim, joystick: true, say: t => said.push(t) }); await c.order({ do: 'resume' }); await c.order({ do: 'land', airport: 'TEST', runway: '19' }); sim.s.cloud = 1; sim.s.vis = 1000;
+    run(sim, c, 1500, () => c.pilot.phase === 'descent' && sim.s.agl < 520); if (see) assert.ok((await c.order({ do: 'heard', text: 'I see it' })).ok); run(sim, c, 1500, () => said.some(t => /Going around/.test(t)) || c.mode === 'off');
+    assert.equal(said.some(t => /no runway in sight/.test(t)), !see, said.join(' | ')); if (see) assert.ok(c.pilot.td);
+  }
+});

@@ -9,6 +9,7 @@ const SAME = [
   [/^(?:i |we )?(?:don't|do not|can't|can not|cannot)(?: see)(?: it| the runway| anything)?(?: yet)?$|^no (?:runway|contact)$|^negative contact$/, { do: 'no_runway' }],
   [/^(?:stop|stop (?:it|that|turning|climbing|descending)|hold (?:it|this|that|heading|altitude|position)|freeze|level off)$/, { do: 'stop' }],
   [/^(?:resume|resume (?:own )?(?:navigation|route|the route|the plan)|own navigation|(?:follow|back to|continue on) (?:the )?(?:route|plan|flight plan)|direct|take it|it's yours|your (?:plane|jet|aircraft))$/, { do: 'resume' }],
+  [/^(?:take ?off|cleared (?:for )?take ?off|let's (?:go|take off)|take us (?:up|off))$/, { do: 'takeoff' }],
   [/^(?:land|land (?:it|us|the jet|the plane)|(?:start|begin|fly|do|continue)(?: the| our)? (?:approach|landing)|take us (?:in|down)|bring (?:us|it|her) (?:in|down)|let's land)$/, { do: 'land' }],
   [/^(?:status|report|say status|where are we|how are we doing|what(?:'s| is) our (?:status|altitude|speed|heading)|who has (?:the )?controls?)$/, { do: 'status' }],
 ];
@@ -27,4 +28,37 @@ export function hearJet(text, { limits = {}, asked = false, low = false } = {}) 
   const all = hearOrders(text, limits); if (all) return all;
   if (/\b(?:controls?|go around|turn|climb|descend|heading)\b/.test(t) && (low || t.split(' ').length <= 4) && !/\?\s*$/.test(text)) return 'again';
   return null;
+}
+
+// The one way orders reach the pilot: spoken words ({ do: 'heard', text }), orders passed on from the chat
+// ({ from: 'chat', at: when the captain wrote it }, only while they still make sense), and plain ones.
+// state() -> { asked: waiting for "do you see it?", low: near the ground, busy: no order from the chat now }
+export function createRadio({ orders, limits, state, log = () => {}, clock = Date.now }) {
+  let spoke = 0; const no = say => ({ ok: false, say });
+  const cannot = q => no(['flaps', 'gear', 'lights'].includes(q) ? 'That one is your switch.' : 'I can not do that in this aircraft.');
+  function stale(o) {
+    const t = Date.parse(o.at ?? ''), age = (clock() - t) / 1000; if (!Number.isFinite(age) || age < -30) return 'That order has no usable time on it.';
+    if (o.do === 'status' || o.do === 'brief') return null;
+    if (o.do === 'my_controls') return 'Not from the chat. Move the stick, or switch the autopilot off.';
+    if (t < spoke) return 'You told me something newer since.';
+    if (o.do === 'go_around' || o.do === 'runway_in_sight') return age > 15 ? 'That came too late.' : null;
+    if (state().busy) return 'Too close to the ground for an order from the chat.';
+    return age > 75 ? 'That order is too old. Say it again if you still want it.' : null;
+  }
+  async function heard(text) {
+    let all; try { all = hearJet(String(text ?? ''), { limits, ...state() }); } catch (e) { return no(`${e.message}.`); }
+    if (all === null) return { ok: true, pass: true }; if (all === 'again') return no('Say again, captain?');
+    const said = []; let ok = true;
+    for (const q of all) { const a = Object.hasOwn(orders, q.do) ? await orders[q.do](q) : cannot(q.do); ok &&= a.ok; if (a.say) said.push(a.say); if (!a.ok) break; }
+    return { ok, say: said.join(' ') };
+  }
+  return {
+    touched: () => { spoke = clock(); },
+    order: async o => {
+      const old = o.from === 'chat' ? stale(o) : null; if (old) { log(`late order refused: ${o.do}`); return no(old); }
+      if (o.do !== 'heard' && !Object.hasOwn(orders, o.do)) return cannot(o.do);
+      if (o.do !== 'status') spoke = Math.max(spoke, o.from === 'chat' ? Date.parse(o.at) : clock());
+      return o.do === 'heard' ? heard(o.text) : orders[o.do](o);
+    },
+  };
 }

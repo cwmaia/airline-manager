@@ -1,7 +1,7 @@
 // The one program that flies the Vision Jet: orders, route, speed, approach, going around and handing over.
 // It works the jet's own autopilot and the power lever. It never steers with the yoke; it only centres it.
 // Everything runs on simulator time, so a pause of any length changes nothing.
-import { hearJet } from './heard.js';
+import { createRadio } from './heard.js';
 import { clamp, wrap, plane2d, runwayEnd, leg } from './pilot.js';
 const NM = 1852, rad = Math.PI / 180, G3 = Math.tan(3 * rad) * 3.28084;
 const digits = n => String(n).split('').join(' '), hdg3 = h => digits(String(((Math.round(h) + 359) % 360) + 1).padStart(3, '0'));
@@ -18,7 +18,7 @@ export const JET_CAN = ['heard', 'brief', 'heading', 'altitude', 'speed', 'route
 export function createJet({ sim, type: Y, say = () => {}, log = () => {}, heights = null, practice = false, now = Date.now, clock = Date.now, stick = { held: false } }) {
   const s = sim.s, c = { mode: 'off', pilot: { phase: 'idle', xtk: 0 }, practice };
   let last = s.t, seen = now(), tick = 0, dt = 1, xy = plane2d(s.lat, s.lon), nav = null, vert = null, app = null, route = null, power = null, assist = null;
-  let sent = {}, at = {}, warned = {}, bankT = 0, speedT = 0, offT = 0, settle = 0, ground = null, looking = false, plan = null, spoke = 0;
+  let sent = {}, at = {}, warned = {}, bankT = 0, speedT = 0, offT = 0, settle = 0, ground = null, looking = false, plan = null;
   const mag = tru => tru + s.hm - s.hdg, tru = m => (m + s.hdg - s.hm + 360) % 360, bank = () => -s.bnk, pos = () => xy(s.lat, s.lon), geo = p => [s.lat + (p.y - pos().y) / 111412, s.lon + (p.x - pos().x) / (111412 * Math.cos(s.lat * rad))];
   const trk = () => s.gs > 30 ? (Math.atan2(s.vx, s.vz) / rad + 360) % 360 : s.hdg;
   const every = (k, secs) => { if (s.t - (at[k] ?? -1e9) < secs) return false; at[k] = s.t; return true; };
@@ -138,30 +138,8 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     status() { return yes(c.mode === 'off' ? 'You have the controls.' : `${{ cruise: 'Flying', descent: 'Going to the runway', final: 'On final', away: 'Going around', assist: 'You steer, I have the power' }[c.pilot.phase] ?? 'Flying'}, ${Math.round(s.ialt / 100) * 100} feet, ${Math.round(s.ias)} knots, heading ${hdg3(s.hm)}.`); },
   };
   orders.nav = orders.resume;
-  // the captain's own words, from the radio app. { pass: true }: not about flying, so the app sends it on.
-  orders.heard = async o => {
-    let all; try { all = hearJet(String(o.text ?? ''), { limits: Y.limits, asked: app?.wait > 0, low: c.mode !== 'off' && s.agl < 2000 }); } catch (e) { return no(`${e.message}.`); }
-    if (all === null) return { ok: true, pass: true }; if (all === 'again') return no('Say again, captain?');
-    const said = []; let ok = true;
-    for (const q of all) { const a = !Object.hasOwn(orders, q.do) ? no(q.do === 'flaps' || q.do === 'gear' || q.do === 'lights' ? 'That one is your switch.' : 'I can not do that in this jet.') : await orders[q.do](q); ok &&= a.ok; if (a.say) said.push(a.say); if (!a.ok) break; }
-    return { ok, say: said.join(' ') };
-  };
-  // An order passed on from the chat ({ from: 'chat', at: when the captain wrote it }) can be a minute old: only done while it still makes sense.
-  function stale(o) {
-    const t = Date.parse(o.at ?? ''), age = (clock() - t) / 1000; if (!Number.isFinite(age) || age < -30) return 'That order has no usable time on it.';
-    if (o.do === 'status' || o.do === 'brief') return null;
-    if (o.do === 'my_controls') return 'Not from the chat. Move the stick, or switch the autopilot off.';
-    if (t < spoke) return 'You told me something newer since.';
-    if (o.do === 'go_around' || o.do === 'runway_in_sight') return age > 15 ? 'That came too late.' : null;
-    if (!s.ground && (c.mode === 'assist' || app?.stage === 'final' || c.pilot.phase === 'away' || s.agl < 2000)) return 'Too close to the ground for an order from the chat.';
-    return age > 75 ? 'That order is too old. Say it again if you still want it.' : null;
-  }
-  c.order = async o => {
-    if (!Object.hasOwn(orders, o.do)) return no('I can not do that in this jet.');
-    const old = o.from === 'chat' ? stale(o) : null; if (old) { log(`late order refused: ${o.do}`); return no(old); }
-    if (o.do !== 'status') spoke = Math.max(spoke, o.from === 'chat' ? Date.parse(o.at) : clock());
-    return orders[o.do](o);
-  };
+  const radio = createRadio({ orders, limits: Y.limits, log, clock, state: () => ({ asked: app?.wait > 0, low: c.mode !== 'off' && s.agl < 2000, busy: !s.ground && (c.mode === 'assist' || app?.stage === 'final' || c.pilot.phase === 'away' || s.agl < 2000) }) });
+  c.order = radio.order;
 
   function away(why) {
     log(`going around: ${why}, ${Math.round(s.alt - app.elev)} ft above the field`); say(`Going around, ${why}. Gear up when we climb.`, true);
@@ -277,7 +255,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   }
 
   sim.on(() => {
-    if (c.mode === 'fly' && stick.held) { log('the captain moved the stick'); spoke = clock(); say(handOver().say, true); return; }
+    if (c.mode === 'fly' && stick.held) { log('the captain moved the stick'); radio.touched(); say(handOver().say, true); return; }
     if (c.mode === 'off') { last = s.t; seen = now(); return; }
     dt = s.t - last; if (dt < 0) { last = s.t; return; } if (dt < 0.25) { if (dt > 0) tick = 1; return; }
     // after a pause: first look, then touch. Controls left turned while the autopilot has it are centred.

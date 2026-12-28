@@ -222,6 +222,7 @@ line.say('Turning final');
 
 - `sim.js` is the connection, `pilot.js` the flying (no simulator code), `copilot.js` the orders, the autopilot and the handover. `test/msfs.test.js` flies whole trips against a rough model.
 - `takeoff` works only when lined up, engine running, with a wind it can handle; `resume` in the air means "you have control". `--order '{"do":"nav"}'` asks the aircraft's autopilot to follow the G1000's flight plan (not tried in flight yet).
+- `brief` before takeoff (`from`, `dep`, `airport`, `runway`, `cruise`, `alternate`, `missed: { side, wide }` in metres) settles the whole flight; then "take off" is enough. Spoken words, chat orders, the stick and the centred controls work as described for the Vision Jet. The stick is found by itself, `--joystick` is not needed.
 - Limits: no map of the hills (it climbs when the ground is within 600 ft), no taxiing yet, runways without displaced thresholds, wind known only where the aircraft is.
 
 #### The Vision Jet program

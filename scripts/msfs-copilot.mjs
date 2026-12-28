@@ -35,10 +35,10 @@ if (i > 0) {
   log(`${title}: ${type ? type.name : 'an aircraft I do not know'}${watch ? ', watching only' : type.flown ? '' : ', not flown by me before'}`);
   let line = null, c = null;
   const jet = Boolean(type?.jet), tellCaptain = (t, urgent) => { log(t); line?.say(t, Boolean(urgent)); };
-  const stick = jet && !watch ? watchStick(w => { log(`stick ${w}`); if (w === 'none') tellCaptain('I can not see your stick. Take over with the autopilot button.', true); }) : undefined;
+  const stick = !watch ? watchStick(w => { log(`stick ${w}`); if (c && !jet) c.joystick = w !== 'none'; if (w === 'none') tellCaptain('I can not see your stick. Say my controls to take over.', true); }) : undefined;
   c = jet ? createJet({ sim, type, stick, log, say: tellCaptain, heights, practice: process.argv.includes('--practice') })
-    : createCopilot({ sim, type: type ?? TYPES[0], joystick: process.argv.includes('--joystick'), log, say: tellCaptain });
-  line = await openLine({ hello: { ...(jet ? { radio: true } : {}), aircraft: type?.name ?? title, can: watch ? ['status'] : jet ? JET_CAN : CAN, limits: type ? { ...type.limits, flaps: [0, ...type.flaps.map(f => Number(f.name))] } : {} }, onOrder: async o => { const r = watch && o.do !== 'status' ? { ok: false, say: 'I am only watching this flight.' } : await c.order(o); log(`${JSON.stringify(o)} -> ${r.pass ? 'not for me' : r.ok ? 'ok' : 'refused'}: ${r.say ?? ''}`); return r; } }).catch(e => { console.error(e.code === 'EADDRINUSE' ? 'Another flight program is already running. Only one may fly the aircraft, so I stop here.' : e); process.exit(1); });
+    : createCopilot({ sim, stick, type: type ?? TYPES[0], joystick: process.argv.includes('--joystick'), log, say: tellCaptain });
+  line = await openLine({ hello: { radio: true, aircraft: type?.name ?? title, can: watch ? ['status'] : jet ? JET_CAN : CAN, limits: type ? { ...type.limits, flaps: [0, ...type.flaps.map(f => Number(f.name))] } : {} }, onOrder: async o => { const r = watch && o.do !== 'status' ? { ok: false, say: 'I am only watching this flight.' } : await c.order(o); log(`${JSON.stringify(o)} -> ${r.pass ? 'not for me' : r.ok ? 'ok' : 'refused'}: ${r.say ?? ''}`); return r; } }).catch(e => { console.error(e.code === 'EADDRINUSE' ? 'Another flight program is already running. Only one may fly the aircraft, so I stop here.' : e); process.exit(1); });
   if (!watch) c.start?.();                                    // the pipe is ours, so nobody else is flying
   // also after letting go or parking, which are no phase of a flight
   let told = 'false idle';

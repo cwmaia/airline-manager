@@ -5,7 +5,7 @@ export const TYPES = [
     id: 'c172', name: 'Cessna 172', match: /\bC(essna )?-?172/i, flown: true, castor: false,
     rotate: 55, liftPitch: 8, climb: 76, climbPitch: 7, climbMax: 11, clean: 60, cruise: 95, base: 82, final: 68, slow: 60, floor: 44, gate: [56, 85], ref: 80, takeoffFlaps: 1,
     flaps: [{ name: '10', max: 98 }, { name: '20', max: 84 }, { name: '30', max: 80 }], minRunway: 600, cross: 15,
-    limits: { speed: [70, 110], altitude: [1200, 10000] },
+    limits: { speed: [70, 110], altitude: [1000, 10000] },
   },
   {
     // SR22/SR22T G6: rotate 73, best climb 108, half flaps to 150, full flaps to 110, final 80 to 85 (figures quoted from its handbook)
