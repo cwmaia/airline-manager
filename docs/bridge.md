@@ -128,3 +128,15 @@ npm run jet              # lined up, engines running; or airborne, to take over 
 - `test/jetflight.test.js` flies whole trips against a rough jet model with toggle buttons like X-Plane's.
 
 Limits: speeds are typical figures scaled by weight, for the simulator only. Vertical navigation is the copilot's own, not the FMC's VNAV. No SIDs, STAR altitude limits or terrain check: the last 16 nm start at 3,000 ft above the field, so pick airports without high ground nearby. Taxiing waits for aircraft that X-Plane reports as traffic and skips stands they occupy, but it cannot see vehicles or the parked aircraft the scenery draws at gates: choose another one with `--stand`. It parks with the nosewheel on the stand point and avoids stands that overlap a neighbour when it can. The A330's route loading and the hand-flown gains still need a live test.
+
+### Checks and faster time
+
+`--gate-check` (before the pushback) and `--takeoff-check` read the Zibo's own values
+(`src/bridge/xplane/watch.js`) and judge them with `src/crew/voice/checks.js`. The flight
+runs the takeoff check itself and stays on the ground if an item is wrong or cannot be read;
+`--looked "item,item"` passes items the captain has checked by eye. In the air
+`src/bridge/xplane/guard.js` watches the result, not the switches: a cabin that does not
+pressurize holds the flight at 10,000 ft until it has been healthy for two minutes, and a
+centre tank that does not empty is called out. `--cruise-x 2` runs time at 2x in a calm
+cruise only; a freeze, a cabin problem or the coming descent brings back normal time.
+Everything the copilot says also goes to `~/.afk-crew/copilot-feed.jsonl`.

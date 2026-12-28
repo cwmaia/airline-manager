@@ -167,6 +167,20 @@ export class JetFlight {
     if (this.crew.flaps(label)) { this.flaps = label; this.say(`Flaps ${label === '0' ? 'up' : label.toLowerCase()}.`); }
   }
 
+  // Not above this altitude for now (cabin trouble); null: on to the cruise level.
+  hold(ft, s) {
+    if (ft !== null) ft = Math.min(ft, this.cruiseFt);
+    if (['takeoff', 'initial'].includes(this.phase)) { this.holdFt = ft; return; }
+    if (!['climb', 'cruise'].includes(this.phase)) return;
+    this.holdFt = ft;
+    this.phase = 'climb';
+    this.crew.dial('altitude', ft ?? this.cruiseFt);
+    if (ft !== null && s.alt > 17500 && this.said.delete('std')) this.qnhBelow = 17500;
+  }
+
+  // Miles to fly before the descent begins.
+  toDescent(s) { return this.distanceToGo(s) - 16 - (this.cruiseFt - this.elev - 3000) / 285; }
+
   distanceToGo(s) {
     let d = nmBetween(s, this.legs[this.leg]);
     for (let i = this.leg; i < this.legs.length - 1; i++) d += nmBetween(this.legs[i], this.legs[i + 1]);
@@ -270,7 +284,7 @@ export class JetFlight {
     this.pitchCmd += step;
     this.attitude(this.pitchCmd, clamp(wrap(this.depCourse - s.trk) * 1.2, -15, 15), { pitch: this.flareYoke(s, dt, dt ? step / dt : 0) });
     if (s.ra < 500) return;
-    this.crew.dial('altitude', this.cruiseFt);
+    this.crew.dial('altitude', this.holdFt ?? this.cruiseFt);
     // Climb at the speed we have. Asking for less makes the autopilot pull the
     // nose far up to lose it.
     this.climbSpeed = Math.round(clamp(s.ias, this.v2 + 20, Math.min(230, (this.p.speeds.vfe[this.flaps] ?? 230) - 15)));
@@ -343,8 +357,9 @@ export class JetFlight {
       : (this.accelerated = true, this.circuit ? 210 : clean ? this.cruiseSpeed(s.alt, false) : this.v2 + this.p.retract.at(-1).overV2 + 5);
     this.speed(target);
     if (s.alt > 10200) this.once('10up', () => { this.say('10,000 feet.'); this.crew.checklist('ten thousand up'); });
+    if (this.holdFt && s.alt > this.holdFt - 1000) return this.levelHold(s);
     if (s.alt > 18000) this.once('std', () => { this.crew.baro('std'); this.say('Altimeters standard.'); });
-    const levelling = s.ap.alt === 2 || s.alt > this.cruiseFt - 150;
+    const levelling = (s.ap.alt === 2 && s.alt > this.cruiseFt - 2500) || s.alt > this.cruiseFt - 150;
     if (levelling) {
       this.phase = 'cruise';
       this.say(`Level ${this.cruiseFt.toLocaleString('en-US')} feet.`);
@@ -360,6 +375,23 @@ export class JetFlight {
     if (short || this.stuck('flc')) { if (this.want('vs', s)) { this.crew.dial('vs', clamp((s.ias - target) * 60 + 1800, 300, 2500)); this.want('at', s); } return; }
     if (this.want('flc', s) && s.ap.at === 1 && !this.p.autothrottleClimbs) this.crew.thrustManual();
     if (s.ap.at !== 2) this.climbThrust(s, dt);
+  }
+
+  // Level at the hold altitude, or on the way down to it.
+  levelHold(s) {
+    if (this.qnhBelow && s.alt < this.qnhBelow) { this.qnhBelow = null; this.crew.baro('qnh'); this.say('Altimeters on local pressure.'); }
+    this.speed(Math.min(this.spd, s.alt < this.holdFt + 2500 ? 250 : 280));
+    const off = this.holdFt - s.alt;
+    if (Math.abs(off) < 200) this.want('alt', s);
+    else if ((s.ap.alt !== 2 || Math.abs(off) > 1200) && this.want('vs', s)) this.crew.dial('vs', off > 0 ? clamp(off * 1.5, 300, 1500) : clamp(off * 0.8, -3000, -500));
+    this.thrustForSpeed(s);
+    // If the cabin never recovers, the way down starts from here.
+    const nm = this.distanceToGo(s);
+    if (this.pathFt(nm) < this.holdFt - 100 || nm < this.p.approach[0].nm + 2) {
+      this.holdFt = null; this.phase = 'approach';
+      this.crew.checklist('in flight');
+      this.say(`Top of descent, ${Math.round(nm)} miles to go.`);
+    }
   }
 
   cruise(s) {

@@ -632,3 +632,34 @@ test('every airliner has the lights list for taking over in the air, and it is r
   fly({ legsNm: 85, cruiseFt: 12000, setup: (jet, f) => { const c = f.crew.checklist; f.crew.checklist = n => { lists.push(n); c(n); }; } });
   assert.ok(lists.includes('in flight'));
 });
+
+test('a climb held at 10,000 feet goes down there, waits, and climbs on when released', () => {
+  for (const id of ['b738', 'zibo738']) {
+    let at = null, low = 1e9, high = 0;
+    const r = fly({ id, legsNm: 300, each: (jet, flight) => {
+      if (at === null && jet.alt > 13000 && flight.phase === 'climb') { at = jet.t; flight.hold(10000, jet.state()); }
+      if (at !== null && jet.t > at + 300 && jet.t < at + 900) { low = Math.min(low, jet.alt); high = Math.max(high, jet.alt); }
+      if (at !== null && !flight.released && jet.t > at + 900) { flight.released = true; flight.hold(null, jet.state()); }
+    } });
+    assert.ok(low > 9700 && high < 10300, `${id}: held between ${low | 0} and ${high | 0}`);
+    assert.ok(r.maxAlt > 32500, `${id}: climbed on to ${r.maxAlt | 0}`);
+    goodLanding(r);
+  }
+});
+
+test('a hold before 10,000 feet stops the climb there, and without a release it lands from there', () => {
+  let held = false;
+  const r = fly({ id: 'zibo738', each: (jet, flight) => { if (!held && jet.alt > 5000) { held = true; flight.hold(10000, jet.state()); } } });
+  assert.ok(r.maxAlt < 10400 && r.maxAlt > 9700, `${r.maxAlt | 0}`);
+  goodLanding(r);
+});
+
+test('cabin trouble in the cruise brings it down to 10,000 feet', () => {
+  let at = null, alt = 0;
+  const r = fly({ id: 'zibo738', legsNm: 400, each: (jet, flight) => {
+    if (at === null && flight.phase === 'cruise') { at = jet.t; flight.hold(10000, jet.state()); }
+    if (at !== null && jet.t < at + 660) alt = jet.alt;
+  } });
+  assert.ok(alt < 10500, `after 11 minutes at ${alt | 0}`);
+  goodLanding(r);
+});
