@@ -63,6 +63,9 @@ export class Notebook {
   // What was said in the cockpit, so the project knows it and the captain never has to repeat it.
   record(who, text, now = Date.now()) { if (this.linked) appendFileSync(join(this.dir, 'conversation.jsonl'), `${JSON.stringify({ t: now, who, text })}\n`); }
 
+  // What the chat and the captain agreed on for right now: the flight, its numbers, who does what.
+  now() { try { return readFileSync(join(this.dir, 'now.md'), 'utf8').trim().slice(0, 6000); } catch { return ''; } }
+
   // What the project wants to tell the captain: one file in say/ per message, spoken once.
   #messages() { try { return readdirSync(join(this.dir, 'say')).filter(f => f.endsWith('.md')).sort(); } catch { return []; } }
   messages() {

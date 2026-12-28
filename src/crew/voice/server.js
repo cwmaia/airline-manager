@@ -28,6 +28,7 @@ export function createTalkServer(options = {}) {
     'POST /api/talk/key': b => { crew.saveKey(b.key); return { key: true }; },
     'POST /api/talk/forget-key': () => { crew.forgetKey(); return { key: false }; },
     'POST /api/talk/ask': b => { const t = String(b.text ?? '').trim().slice(0, 1000); if (t) crew.ask(t).catch(e => console.error(e.message)); return { ok: true }; },
+    'POST /api/talk/say': b => { const t = String(b.text ?? '').trim().slice(0, 600); if (t) crew.tell(t); return { ok: Boolean(t) }; },
     'GET /api/talk/logbook': () => crew.memory.entries(),
     'POST /api/talk/forget': b => crew.forget(Number(b.t)),
     'POST /api/talk/hush': () => { crew.hush(); return { ok: true }; },

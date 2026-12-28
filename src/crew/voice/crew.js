@@ -21,6 +21,7 @@ import { vocabulary } from './vocabulary.js';
 import { VOICES } from './speech.js';
 import { Notebook, sessionId } from './notebook.js';
 import { Memory } from './memory.js';
+import { sentences } from './words.js';
 import { Initiative, LEVELS, calm } from './initiative.js';
 
 export const HOME = process.env.CREW_HOME || join(homedir(), '.afk-crew');
@@ -119,7 +120,7 @@ export class Crew {
         const s = watch.state();
         this.#checkPlan(s);
         this.#log(s);
-        for (const c of this.callouts.feed(s, this.plan)) this.say(c.text, { urgent: c.priority > 1, who: 'callout' });
+        for (const c of this.callouts.feed(s, this.plan)) if (!this.silent || c.id === 'cabin') this.say(c.text, { urgent: c.priority > 1, who: 'callout' });
         if (i % 10 === 0) { this.#readFeed(); this.#speakUp({ ...s, touchdownFpm: this.touchdownFpm }); }
         if (i % 50 === 0 && !this.flyer.linked) this.flyer.join();   // it may be flying since before I started
         if (i % 50 === 49 && await watch.changed()) return;
@@ -164,7 +165,7 @@ export class Crew {
       this.copilotAt = Date.now();
       this.#happened(m.text);
       // don't fall behind when it writes a lot
-      if (this.options.sayCopilot && this.queue.length < 2) this.say(m.text.slice(0, 200));
+      if (this.options.sayCopilot && !this.silent && this.queue.length < 2) this.say(m.text.slice(0, 200));
     }
   }
 
@@ -207,9 +208,9 @@ export class Crew {
     while (!this.closed) {
       try { await this.notebook.sync(); this.shareError = null; } catch (e) { if (this.shareError !== e.message) console.error(this.shareError = e.message); }
       for (const a of this.notebook.answers()) this.news.push({ brief: `The project answered the question "${a.question}". Tell the captain, starting with what it is about. The answer: ${a.text}`, fallback: `The project answered: ${a.text}` });
-      for (const text of this.notebook.messages()) this.news.push({ brief: `This comes from the project, from yourself in the longer conversation. Tell the captain now, as your own words: ${text}`, fallback: text });
+      for (const text of this.notebook.messages()) this.tell(text);
       for (const q of this.notebook.overdue(10 * 60_000)) this.news.push({ brief: `The project has not answered "${q.question}" yet after ten minutes. Tell the captain in one sentence; the answer will come when it is ready.`, fallback: 'No answer from the project yet.' });
-      for (let i = 0; i < (this.notebook.waiting.size ? 5 : this.watch?.state().onGround === false || this.flyer.busy ? 15 : 60) && !this.closed; i++) await sleep(this.tick ?? 1000);
+      for (let i = 0; i < (this.notebook.waiting.size ? 5 : this.watch ? 5 : 60) && !this.closed; i++) await sleep(this.tick ?? 1000);
     }
   }
 
@@ -241,11 +242,22 @@ export class Crew {
   #speakUp(s) {
     const free = !this.holding && !this.thinking && !this.speakingNow && Date.now() > this.quietAt + 6000;
     const copilot = this.flyer.busy || Date.now() - (this.copilotAt ?? 0) < 10 * 60_000;
-    const m = this.initiative.feed(s, this.plan, { free, copilot }) ?? (free && calm(s, this.plan) ? this.news.shift() : null);
+    const own = this.initiative.feed(s, this.plan, { free, copilot });
+    // one voice: while the chat is coaching, I don't start on something else
+    const m = (this.silent || Date.now() - (this.toldAt ?? 0) < 10 * 60_000 ? null : own) ?? (free && calm(s, this.plan) ? this.news.shift() : null);
     if (!m) return;
     if (m.items) { this.#note(m.items); this.send('check', { check: m.check, items: m.items }); }
     if (m.say) return this.say(m.say);
     this.#think(m.brief, { moment: true, fallback: m.fallback }).catch(e => console.error(e.message));
+  }
+
+  get silent() { return this.options.talkative === 'silent'; }
+  // What Claude tells the captain in the project's chat, spoken here in the same words.
+  tell(text) {
+    this.toldAt = Date.now();
+    this.#happened(`you told the captain: ${text}`);
+    const [parts, rest] = sentences(String(text).trim());
+    for (const t of [...parts, rest]) if (t.trim()) this.say(t.trim(), { keep: true });
   }
 
   async ask(text, startedAt = Date.now()) {
@@ -263,9 +275,12 @@ export class Crew {
     this.brain ??= this.makeBrain({ apiKey: key, model: this.options.model, tools: this.#tools(), knowledge: this.memory.text() });
     if (!moment) this.first = { turn, startedAt, heardMs: Date.now() - startedAt };
     this.captainSaid = moment ? null : text;
+    // the page shared with the chat goes along when it is new to this conversation
+    const page = this.notebook.now(), fresh = page && (this.brain.page !== page);
     this.thinking++;
     try {
-      const said = await this.brain.ask(text, describe(this.watch?.state(), this.#now()), s => { if (this.first?.turn === turn) this.first.thoughtMs ??= Date.now() - this.first.startedAt; if (turn === this.turn) this.say(s, { turn }); }, abort.signal, { moment });
+      const said = await this.brain.ask(text, `${describe(this.watch?.state(), this.#now())}${fresh ? `\n\n[AGREED IN THE CHAT, replaces earlier versions]\n${page}` : ''}`, s => { if (this.first?.turn === turn) this.first.thoughtMs ??= Date.now() - this.first.startedAt; if (turn === this.turn) this.say(s, { turn }); }, abort.signal, { moment });
+      if (fresh && said) this.brain.page = page;
       if (!said && !moment && turn === this.turn) this.say(this.pending ? question(this.pending.o) : "Sorry, I have no answer to that. Say it another way?", { turn });
     } catch (e) {
       console.error(e.message);
@@ -337,7 +352,7 @@ export class Crew {
       if (m.job === 'check' && m.ok) { this.readyAt = Date.now(); this.say('We are ready. Say cleared for takeoff when you are.', { keep: true }); }
     } else if (typeof m.say === 'string' && m.say && !this.lastAnswer?.startsWith(m.say.replace(/\.$/, ''))) {
       this.#happened(m.say);
-      if (this.options.sayCopilot || m.important) this.say(m.say.slice(0, 200), { keep: true });
+      if ((this.options.sayCopilot && !this.silent) || m.important) this.say(m.say.slice(0, 200), { keep: true });
     }
     this.send('status', this.status());
   }

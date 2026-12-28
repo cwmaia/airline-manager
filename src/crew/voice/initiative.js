@@ -6,7 +6,7 @@
 import { pushCheck, takeoffCheck } from './checks.js';
 import { distanceKm } from '../../world/geo.js';
 
-export const LEVELS = { quiet: 0, normal: 1, chatty: 2 };
+export const LEVELS = { silent: -1, quiet: 0, normal: 1, chatty: 2 };
 const CHECKIN_S = [Infinity, 20 * 60, 8 * 60];               // small talk in cruise
 const REMIND_MS = 120_000, STALE_MS = 180_000;
 const CHECKS = { push: pushCheck, takeoff: takeoffCheck };

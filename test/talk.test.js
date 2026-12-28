@@ -300,7 +300,7 @@ test('a question goes to the project and its answer is spoken when it arrives', 
   git(other, 'add', '.'); git(other, 'commit', '-qm', 'b'); git(other, 'push', '-q', 'origin', 'HEAD:main');
   await wait(() => lines.includes('About the cabin: both cargo doors were open.'), 12000);
   assert.match(client.asked.at(-1).messages.at(-1).content, /\[MOMENT\] The project answered.*Both cargo doors were open/);
-  assert.match(crew.news[0].brief, /from the project.*The new landing code is ready/);
+  await wait(() => lines.includes('The new landing code is ready.'));                    // in the same words
   assert.equal(crew.notebook.messages().length, 0);
 });
 
@@ -612,4 +612,20 @@ test('the talk key reports down and up, and lets go when its helper ends', () =>
   const log = console.error; console.error = () => {}; child.emit('exit', 1); console.error = log;
   assert.deepEqual(got, [true, false, true, false]); assert.equal(key.ready, false);
   key.set('off'); assert.equal(key.ready, false);
+});
+
+test('one voice: told lines are spoken as they are, and silent means only when asked', async t => {
+  const { crew, said } = await crewWith({ client: fakeClient([{ text: 'Two thousand feet.' }, { text: 'The same.' }]) }); t.after(() => crew.close());
+  crew.saveOptions({ talkative: 'silent' }); assert.equal(crew.silent, true);
+  crew.flyer.onEvent({ event: 'say', say: 'Turning final' }); assert.equal(said.length, 0);
+  crew.flyer.onEvent({ event: 'say', say: 'Terrain. Climbing.', important: true }); assert.equal(said.length, 1);
+  crew.tell('Set the flaps to 50 percent. Then tell me when you are ready.');
+  assert.deepEqual(said.slice(1), ['Set the flaps to 50 percent.', 'Then tell me when you are ready.']);
+  mkdirSync(crew.notebook.dir, { recursive: true }); writeFileSync(join(crew.notebook.dir, 'now.md'), 'Cruise at 16,000 feet.');
+  await crew.ask('How high are we?'); assert.equal(said.at(-1), 'Two thousand feet.');
+  await crew.ask('And now?');
+  assert.deepEqual(crew.brain.messages.filter(m => typeof m.content === 'string').map(m => /AGREED IN THE CHAT.*\nCruise at 16,000/.test(m.content)), [true, false]);   // once per version
+  assert.match(crew.brain.messages[0].content, /you told the captain: Set the flaps/);
+  // the engine-start greeting that started a second conversation stays away
+  const ini = new Initiative({ level: 'silent' }); assert.equal(talkative(ini, [{ secs: 30 }, { secs: 60, engines: [true] }], { known: false, engines: [false] }, null).length, 0);
 });
