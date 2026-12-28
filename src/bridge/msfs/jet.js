@@ -61,8 +61,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   // ---- ground below: the highest within reach, in feet
   async function highest(points, reach = 2.5) {
     if (!heights) return null;
-    const all = []; for (const p of points) for (const dx of [-1, -0.5, 0, 0.5, 1]) for (const dy of [-1, -0.5, 0, 0.5, 1]) all.push(geo({ x: p.x + dx * reach * NM, y: p.y + dy * reach * NM }));
-    return Math.max(...await heights(all));
+    return Math.max(...await heights(points.map(geo), reach * NM));
   }
   const along = (a, b, step = 1.5) => { const d = gap(a, b), n = Math.max(1, Math.ceil(d / NM / step)); return Array.from({ length: n + 1 }, (_, i) => ({ x: a.x + (b.x - a.x) * i / n, y: a.y + (b.y - a.y) * i / n })); };
 

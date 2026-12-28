@@ -122,3 +122,12 @@ test('the captain\'s words become orders, the rest is passed on, and unclear fly
   assert.match((await hear('heading 270')).say, /your controls/); assert.equal(c.mode, 'off'); assert.ok((await hear('your controls')).ok); assert.equal((await hear('turn left heading 270 and descend to 7000 feet')).ok, true); run(sim, 200); assert.ok(Math.abs(sim.s.ialt - 7000) < 200 && Math.abs(wrap(sim.s.hm - 270)) < 4, `${sim.s.ialt} ${sim.s.hm}`);
   assert.equal((await hear('what a nice day')).pass, true); assert.equal((await hear('climb to 45000 feet')).ok, false); assert.match((await hear('gear down')).say, /your switch/); await hear('my controls'); assert.equal(sim.s.ap, 0); assert.equal(c.mode, 'off');
 });
+
+test('a narrow peak between two samples is found', async () => {
+  const { deflateSync } = await import('node:zlib'), raw = Buffer.alloc(256 * 769), was = globalThis.fetch;
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) { const i = y * 769 + 1 + x * 3, h = 32768 + (x === 100 && y === 100 ? 396 : 0); raw[i] = h >> 8; raw[i + 1] = h & 255; }
+  const part = (t, d) => { const b = Buffer.alloc(12 + d.length); b.writeUInt32BE(d.length); b.write(t, 4); d.copy(b, 8); return b; }, head = Buffer.alloc(13); head.writeUInt32BE(256); head.writeUInt32BE(256, 4); head[8] = 8; head[9] = 2;
+  const png = Buffer.concat([Buffer.alloc(8), part('IHDR', head), part('IDAT', deflateSync(raw)), part('IEND', Buffer.alloc(0))]);
+  globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => png });
+  try { const { heights } = await import('../src/bridge/msfs/terrain.js'); assert.ok(Math.abs((await heights([[0.05, 0.05]], 20000))[0] - 1299) < 2); } finally { globalThis.fetch = was; }
+});

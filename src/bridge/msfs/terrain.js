@@ -1,4 +1,4 @@
-// Ground height from the public "terrarium" elevation tiles (AWS open data). heights(points) -> feet, for planning only.
+// Ground height from the public "terrarium" elevation tiles (AWS open data). heights(points, reach) -> feet, for planning only.
 import { inflateSync } from 'node:zlib';
 const Z = 11, N = 2 ** Z, rad = Math.PI / 180, tiles = new Map();
 const spot = (lat, lon) => [(lon + 180) / 360 * N, (1 - Math.asinh(Math.tan(lat * rad)) / Math.PI) / 2 * N];
@@ -25,7 +25,16 @@ async function tile(x, y) {
   }
   return tiles.get(k);
 }
-export const heights = points => Promise.all(points.map(async ([lat, lon]) => {
-  const [x, y] = spot(lat, lon), t = await tile(Math.floor(x), Math.floor(y)), i = (Math.floor(y % 1 * 256) * t.w + Math.floor(x % 1 * 256)) * t.ch;
-  return (t.data[i] * 256 + t.data[i + 1] + t.data[i + 2] / 256 - 32768) * 3.28084;
+// With a reach in metres: the highest point around each one, every pixel counted, because a narrow peak hides between samples.
+export const heights = (points, reach = 0) => Promise.all(points.map(async ([lat, lon]) => {
+  const [x, y] = spot(lat, lon).map(v => v * 256), r = reach / (40075017 * Math.cos(lat * rad) / N / 256); let top = -Infinity;
+  const x0 = Math.floor(x - r), x1 = Math.floor(x + r), y0 = Math.floor(y - r), y1 = Math.floor(y + r);
+  for (let ty = y0 >> 8; ty <= y1 >> 8; ty++) for (let tx = x0 >> 8; tx <= x1 >> 8; tx++) {
+    const t = await tile(tx, ty);
+    for (let py = Math.max(y0, ty * 256); py <= Math.min(y1, ty * 256 + 255); py++) for (let px = Math.max(x0, tx * 256); px <= Math.min(x1, tx * 256 + 255); px++) {
+      if (r > 1 && Math.hypot(px + 0.5 - x, py + 0.5 - y) > r + 1) continue;
+      const i = ((py - ty * 256) * t.w + px - tx * 256) * t.ch, h = t.data[i] * 256 + t.data[i + 1] + t.data[i + 2] / 256 - 32768; if (h > top) top = h;
+    }
+  }
+  return top * 3.28084;
 }));
