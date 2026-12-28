@@ -31,8 +31,8 @@ function otherCopilot() {
 
 export class Desk {
   // send: answers and news go here. start, other, kill: replaced in tests.
-  constructor({ send, start = startCopilot, other = otherCopilot, kill = pid => process.kill(pid), handoverMs = 5000 }) {
-    Object.assign(this, { send, start, other, kill, handoverMs }); this.child = null; this.job = null; this.place = {};
+  constructor({ send, start = startCopilot, other = otherCopilot, kill = pid => process.kill(pid), handoverMs = 5000, answerMs = 2000 }) {
+    Object.assign(this, { send, start, other, kill, handoverMs, answerMs }); this.child = null; this.job = null; this.place = {};
     this.state = { event: 'state', flying: false, phase: 'idle' };
   }
 
@@ -85,7 +85,18 @@ export class Desk {
   #remember(m) { if (m.to) { const { from, to, dep, arr, missed } = m; this.place = m.do === 'land' ? { from: to, to, dep: arr, arr, missed } : { from: from ?? to, to, dep, arr, missed }; } }
 
   #live(m, say) {
-    if (this.child?.connected) { this.child.send({ id: m.id, do: m.do, value: m.value }); return; }
+    const child = this.child;
+    if (child?.connected) {
+      child.open.set(m.id, m.do);
+      child.send({ id: m.id, do: m.do, value: m.value }, () => {});   // when it fails, the exit answers
+      // The captain gets the controls even from a copilot that hangs or is still starting.
+      if (m.do === 'mine') setTimeout(() => {
+        if (!child.open.delete(m.id)) return;
+        child.kill();
+        say(true, 'Your controls. My program did not answer, so I ended it. Check the brakes and the throttle.');
+      }, this.answerMs).unref();
+      return;
+    }
     const pid = this.other();
     if (m.do === 'mine' && pid) { this.kill(pid); return say(true, 'Your controls. The autopilot stays as it is.'); }
     if (m.do === 'mine') return say(true, 'You already have the controls.');
@@ -130,14 +141,18 @@ export class Desk {
   #run(job, args) {
     const child = this.child = this.start(args);
     this.job = job;
+    child.open = new Map();   // orders it has not answered yet
     if (job !== 'check') this.#setState(job === 'land', job === 'land' ? 'handover' : 'preparing');
     child.on('message', m => {
+      child.open.delete(m.id);
       if (child.quiet || m.id === 'handover') return;
       if (m.event === 'state') this.#setState(m.flying, m.phase); else this.send(m);
     });
     child.on('error', e => this.send({ event: 'say', say: `The copilot did not start: ${e.message}` }));
     child.on('exit', code => {
       if (this.child === child) { this.child = null; this.job = null; }
+      for (const [id, what] of child.open) this.send(what === 'mine' ? { id, ok: true, say: 'Your controls.' } : { id, ok: false, say: 'My program had just ended, so I did nothing.' });
+      child.open.clear();
       if (!child.quiet) { this.send({ event: 'done', job, ok: code === 0 }); this.#setState(false, 'idle'); }
     });
   }
