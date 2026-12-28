@@ -101,7 +101,8 @@ export class Crew {
       try { await this.#fly(); } catch (e) { this.why = e.message; }
       this.watch = this.hands = null;
       this.send('status', this.status());
-      await sleep(3000);
+      // the flying program may only be starting again: look for it at once for a while
+      await sleep(Date.now() - (this.lostAt ?? 0) < 30_000 ? 300 : 3000);
     }
   }
   async #fly() {
@@ -128,7 +129,7 @@ export class Crew {
         if (i % 300 === 299 && !watch.talkReady && !watch.flyer && s.onGround && s.gsKt < 1) return;
         await sleep(100);
       }
-    } finally { watch.close(); this.hands = null; this.flyer = this.usual; }
+    } finally { this.lostAt = Date.now(); watch.close(); this.watch = null; this.hands = null; this.flyer = this.usual; }
   }
   async loadPlan() {
     const plan = ofpToPlan(await fetchLatestOfp(loadSettings().simbrief, this.fetchImpl));
@@ -264,6 +265,8 @@ export class Crew {
     this.hush();
     this.send('line', { who: 'you', text });
     this.notebook.record('captain', text);
+    // asked in the gap while the line comes back: wait for it, rather than answer blind
+    for (let i = 0; i < 30 && !this.watch && Date.now() - (this.lostAt ?? 0) < 5000; i++) await sleep(100);
     if (await this.#direct(text)) return;
     return this.#think(text, { startedAt });
   }
@@ -347,7 +350,8 @@ export class Crew {
   // News from the flying program, told as my own.
   #news(m) {
     if (m.event === 'lost') {
-      if (m.flying) this.say("I've lost touch with the flying program. Watch the autopilot, and take the controls if something looks wrong.", { urgent: true });
+      // a restart takes a second or two: only a line that stays away is news
+      if (m.flying) setTimeout(() => { if (!this.closed && !this.flyer.linked) this.say("I've lost touch with the flying program. Watch the autopilot, and take the controls if something looks wrong.", { urgent: true }); }, 2500).unref();
     } else if (m.event === 'done') {
       if (m.job === 'check' && m.ok) { this.readyAt = Date.now(); this.say('We are ready. Say cleared for takeoff when you are.', { keep: true }); }
     } else if (typeof m.say === 'string' && m.say && !this.lastAnswer?.startsWith(m.say.replace(/\.$/, ''))) {
