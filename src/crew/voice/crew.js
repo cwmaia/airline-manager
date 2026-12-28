@@ -26,9 +26,10 @@ import { Initiative, LEVELS, calm, crashed } from './initiative.js';
 
 export const HOME = process.env.CREW_HOME || join(homedir(), '.afk-crew');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-export const TALK_DEFAULTS = { model: DEFAULT_MODEL, voice: 'michael', takeoffCallouts: true, sayCopilot: true, keepSound: false, talkative: 'normal', project: '', talkCommand: 'afk/crew/talk', talkKey: 'right ctrl' };
+export const TALK_DEFAULTS = { model: DEFAULT_MODEL, voice: 'michael', takeoffCallouts: true, sayCopilot: true, keepSound: false, talkative: 'normal', voiceOnly: true, project: '', talkCommand: 'afk/crew/talk', talkKey: 'right ctrl' };
 const FIXED = ['Eighty knots', 'V 1', 'Rotate', 'Positive rate', 'Ten thousand feet, climbing', 'One thousand. Stable', 'Five hundred'];
 
+const isOrder = text => { try { return Boolean(hearOrders(text)); } catch { return true; } };   // one outside the limits is still an order
 // "Stop", "abort the takeoff": a short order, not a question about stopping.
 export const isStop = text => /\b(stop|abort|reject)\b/i.test(text) && !text.includes('?') && text.trim().split(/\s+/).length <= 5 && !/\b(don'?t|not|talking|speaking)\b/i.test(text);
 
@@ -57,7 +58,7 @@ export class Crew {
     if (o.voice in VOICES) next.voice = o.voice;
     if (o.project === '' || sessionId(o.project)) next.project = o.project && sessionId(o.project);
     if (o.talkative in LEVELS) next.talkative = o.talkative;
-    for (const k of ['takeoffCallouts', 'sayCopilot', 'keepSound']) if (typeof o[k] === 'boolean') next[k] = o[k];
+    for (const k of ['takeoffCallouts', 'sayCopilot', 'keepSound', 'voiceOnly']) if (typeof o[k] === 'boolean') next[k] = o[k];
     if (Object.hasOwn(KEYS, o.talkKey ?? '')) next.talkKey = o.talkKey;
     if (/^[\w/.-]{3,100}$/.test(o.talkCommand ?? '')) next.talkCommand = o.talkCommand;
     mkdirSync(this.home, { recursive: true });
@@ -121,8 +122,8 @@ export class Crew {
         const s = watch.state();
         this.#checkPlan(s);
         this.#log(s);
-        for (const c of this.callouts.feed(s, this.plan)) if (!this.silent || c.id === 'cabin') this.say(c.text, { urgent: c.priority > 1, who: 'callout' });
-        if (i % 10 === 0) { this.#readFeed(); this.#speakUp({ ...s, touchdownFpm: this.touchdownFpm }); }
+        if (!this.voiceOnly) for (const c of this.callouts.feed(s, this.plan)) if (!this.silent || c.id === 'cabin') this.say(c.text, { urgent: c.priority > 1, who: 'callout' });
+        if (i % 10 === 0 && !this.voiceOnly) { this.#readFeed(); this.#speakUp({ ...s, touchdownFpm: this.touchdownFpm }); }
         if (i % 50 === 0 && !this.flyer.linked) this.flyer.join();   // it may be flying since before I started
         if (i % 50 === 49 && await watch.changed()) return;
         // the talk command can appear later, when FlyWithLua's scripts are reloaded; look again while parked
@@ -208,9 +209,11 @@ export class Crew {
     if (!this.notebook.linked) return;
     while (!this.closed) {
       try { await this.notebook.sync(); this.shareError = null; } catch (e) { if (this.shareError !== e.message) console.error(this.shareError = e.message); }
-      for (const a of this.notebook.answers()) this.news.push({ brief: `The project answered the question "${a.question}". Tell the captain, starting with what it is about. The answer: ${a.text}`, fallback: `The project answered: ${a.text}` });
+      if (this.voiceOnly) for (const a of this.notebook.answers()) this.tell(a.text);   // word for word
+      else for (const a of this.notebook.answers()) this.news.push({ brief: `The project answered the question "${a.question}". Tell the captain, starting with what it is about. The answer: ${a.text}`, fallback: `The project answered: ${a.text}` });
       for (const text of this.notebook.messages()) this.tell(text);
-      for (const q of this.notebook.overdue(10 * 60_000)) this.news.push({ brief: `The project has not answered "${q.question}" yet after ten minutes. Tell the captain in one sentence; the answer will come when it is ready.`, fallback: 'No answer from the project yet.' });
+      if (this.voiceOnly) { for (const q of this.notebook.overdue(3 * 60_000)) this.say(`No answer yet to: ${q.question.slice(0, 80)}`); }
+      else for (const q of this.notebook.overdue(10 * 60_000)) this.news.push({ brief: `The project has not answered "${q.question}" yet after ten minutes. Tell the captain in one sentence; the answer will come when it is ready.`, fallback: 'No answer from the project yet.' });
       for (let i = 0; i < (this.notebook.waiting.size ? 5 : this.watch ? 5 : 60) && !this.closed; i++) await sleep(this.tick ?? 1000);
     }
   }
@@ -252,6 +255,24 @@ export class Crew {
     this.#think(m.brief, { moment: true, fallback: m.fallback }).catch(e => console.error(e.message));
   }
 
+  // A radio, nothing more: no Claude here, no callouts, no questions, no advice.
+  // The captain's words go to the flying program. What isn't for it goes to the
+  // project's Claude. What comes back is spoken word for word.
+  get voiceOnly() { return this.options.voiceOnly; }
+  async #passOn(text) {
+    if (this.watch?.flyer) {
+      if (this.watch.can.includes('heard')) {
+        const r = await this.flyer.order({ do: 'heard', text });
+        // words may have followed since, but an answer about the aircraft is always spoken
+        if (r.pass !== true) return void (r.say && this.say(String(r.say).slice(0, 400), { keep: true }));
+      } else if (isStop(text) || isOrder(text)) return this.say('The flying program does not take spoken words yet.');
+    } else if (this.watch && await this.#direct(text)) return;
+    try {
+      await this.notebook.ask(this.options.project, text, describe(this.watch?.state(), this.#now()));
+      this.say('Sent to Claude.');
+    } catch (e) { console.error(e.message); this.say('That did not get through to Claude.', { keep: true }); }
+  }
+
   get silent() { return this.options.talkative === 'silent'; }
   // What Claude tells the captain in the project's chat, spoken here in the same words.
   tell(text) {
@@ -267,6 +288,7 @@ export class Crew {
     this.notebook.record('captain', text);
     // asked in the gap while the line comes back: wait for it, rather than answer blind
     for (let i = 0; i < 30 && !this.watch && Date.now() - (this.lostAt ?? 0) < 5000; i++) await sleep(100);
+    if (this.voiceOnly) return this.#passOn(text);
     if (await this.#direct(text)) return;
     return this.#think(text, { startedAt });
   }
@@ -349,6 +371,11 @@ export class Crew {
   }
   // News from the flying program, told as my own.
   #news(m) {
+    if (this.voiceOnly && this.watch?.flyer) {              // its words exactly, and the one thing it can't say itself
+      if (m.event === 'lost') { if (m.flying) this.say('The flying program has stopped.', { urgent: true }); }
+      else if (typeof m.say === 'string' && m.say) this.say(m.say.slice(0, 400), { keep: true, urgent: Boolean(m.important) });
+      return void this.send('status', this.status());
+    }
     if (m.event === 'lost') {
       // a restart takes a second or two: only a line that stays away is news
       if (m.flying) setTimeout(() => { if (!this.closed && !this.flyer.linked) this.say("I've lost touch with the flying program. Watch the autopilot, and take the controls if something looks wrong.", { urgent: true }); }, 2500).unref();

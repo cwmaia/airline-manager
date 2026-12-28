@@ -255,7 +255,7 @@ test('what it is told to remember, and each flight, is there after a restart', a
   const dir = mkdtempSync(join(tmpdir(), 'talk-')), sim = await fakeXPlane();
   writeFileSync(process.env.CREW_SETTINGS, JSON.stringify({ xplane: { host: '127.0.0.1', port: sim.port, folder: dir } }));
   const client = fakeClient([use('remember', { note: 'FLE651 scored 9.1' }), { text: 'Noted.' }, { text: 'Nine point one.' }]);
-  const start = () => { const c = new Crew({ home: dir, makeBrain: o => new Brain({ ...o, client }) }); c.options.talkative = c.initiative.level = 'quiet'; c.saveKey(`sk-ant-test-${'x'.repeat(30)}`); return c; };
+  const start = () => { const c = new Crew({ home: dir, makeBrain: o => new Brain({ ...o, client }) }); c.options.voiceOnly = false; c.options.talkative = c.initiative.level = 'quiet'; c.saveKey(`sk-ant-test-${'x'.repeat(30)}`); return c; };
   const one = start();
   t.after(() => { one.close(); sim.close(); });
   one.run(); one.plan = PLAN;
@@ -284,7 +284,7 @@ test('a question goes to the project and its answer is spoken when it arrives', 
   const exec = async (cmd, args, o) => { if (cmd !== 'claude') return run(cmd, args, o); sent.push({ args, input: o.input }); return '{"ok":true}'; };
   const crew = new Crew({ home: dir, exec, makeBrain: o => new Brain({ ...o, client }), send: (type, d) => type === 'line' && lines.push(d.text) });
   t.after(() => { crew.close(); sim.close(); });
-  crew.tick = 20; crew.initiative.level = 'quiet'; crew.saveKey(`sk-ant-test-${'x'.repeat(30)}`);
+  crew.options.voiceOnly = false; crew.tick = 20; crew.initiative.level = 'quiet'; crew.saveKey(`sk-ant-test-${'x'.repeat(30)}`);
   assert.equal(sessionId('session_0123456789; rm'), null);
   crew.saveOptions({ project: 'https://claude.ai/code/session_0123456789abcdef' });
   crew.run(); await wait(() => crew.watch);
@@ -316,7 +316,7 @@ function fakeFlyer(answer = o => ({ ok: true, say: `did ${o.do}` })) {
 async function crewWith({ client, flyer, hands } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'talk-')), said = [];
   const crew = new Crew({ home: dir, flyer, makeBrain: o => new Brain({ ...o, client }), send: (type, d) => type === 'line' && d.who !== 'you' && said.push(d.text) });
-  crew.saveKey(`sk-ant-test-${'x'.repeat(30)}`);
+  crew.options.voiceOnly = false; crew.saveKey(`sk-ant-test-${'x'.repeat(30)}`);
   crew.watch = { state: () => ({ onGround: false, aglFt: 5000, altFt: 5200, iasKt: 200, vsFpm: 0 }), profile: { id: 'zibo738' }, missing: [] };
   crew.hands = hands ?? null;
   return { crew, said };
@@ -462,7 +462,7 @@ test('without a key the crew still speaks up, from fixed words', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'talk-')), sim = await fakeXPlane({ values: { '737u/doors/aft_Cargo': 1 } });
   writeFileSync(process.env.CREW_SETTINGS, JSON.stringify({ xplane: { host: '127.0.0.1', port: sim.port, folder: dir } }));
   const lines = [], crew = new Crew({ home: dir, send: (type, d) => type === 'line' && lines.push(d.text) });
-  crew.options.talkative = crew.initiative.level = 'quiet';
+  crew.options.voiceOnly = false; crew.options.talkative = crew.initiative.level = 'quiet';
   t.after(() => { crew.close(); sim.close(); });
   crew.run();
   await wait(() => crew.watch);
@@ -503,7 +503,7 @@ test('the crew watches a simulated Zibo, answers, and never writes to it', async
   t.after(() => { server.close(); server.closeAllConnections(); crew.close(); sim.close(); });
   const post = (p, body, headers = { 'content-type': 'application/json' }) => fetch(`${base}/api/talk/${p}`, { method: 'POST', headers, body });
 
-  crew.run(); crew.plan = PLAN;
+  crew.options.voiceOnly = false; crew.run(); crew.plan = PLAN;
   await wait(() => crew.watch?.state().doors.aft_Cargo === 1);
   assert.equal(crew.status().talkButton, true);
   assert.equal(crew.watch.state().cabinRateFpm, undefined);
@@ -657,4 +657,28 @@ test('a pause before speaking goes out, and invented names are not believed', as
   assert.equal(sane('Quantico Quantico Quantico what altitude do you want', 'What altitude do you want?', words), false);
   assert.equal(sane('Take us back to Keflavik.', 'Take us back to Kepler.', words), true);
   assert.equal(sane('Continue to T Bart, heading one zero zero.', 'Continue to the bar, heading 100.', words), true);
+});
+
+test('voice only: a radio to the flying program and the project, with nothing of its own', async t => {
+  const path = pipeName(), got = [], sent = [];
+  const NOW = { simTime: 10, lat: 64.13, lon: -21.94, altFt: 2600, aglFt: 2500, iasKt: 60, gsKt: 95, vsFpm: -1500, headingMag: 300, onGround: false, engines: [true] };
+  const line = await openLine({ path, hello: { aircraft: 'Vision Jet', can: ['heading'] }, onOrder: async o => { got.push(o); return o.text === 'My controls' ? { ok: true, say: 'You have it' } : /weather/.test(o.text) ? { ok: false, pass: true } : { ok: true }; } });
+  const beat = setInterval(() => { NOW.simTime += 1; NOW.altFt -= 5; NOW.aglFt -= 5; line.readings(NOW); }, 20);
+  const { crew, said } = await crewWith({ client: { messages: { stream: () => assert.fail('Claude was asked') } } });
+  crew.options.voiceOnly = true; crew.watch = null; crew.sims = [() => joinMsfs({ path })];
+  crew.notebook.ask = async (to, q) => { if (sent.length > 1) throw new Error('offline'); sent.push(q); };
+  t.after(() => { clearInterval(beat); crew.close(); line.close(); });
+  await crew.ask('Are you there?'); assert.equal(said.pop(), 'Sent to Claude.');         // no simulator: it still reaches the project
+  crew.run(); await wait(() => crew.watch);
+  await crew.ask('Heading 270'); assert.equal(said.pop(), 'The flying program does not take spoken words yet.'); assert.equal(got.length, 0);
+  line.hello({ aircraft: 'Vision Jet', can: ['heading', 'heard'] }); await wait(() => crew.watch.can.includes('heard'));
+  for (const w of ['Turn left heading 270', 'How are we doing?', 'My controls']) await crew.ask(w);
+  assert.deepEqual(got.map(({ id, ...o }) => o), ['Turn left heading 270', 'How are we doing?', 'My controls'].map(text => ({ do: 'heard', text })));   // the program decides, all of it
+  line.say('Runway in sight.'); await wait(() => said.length === 2);
+  await new Promise(r => setTimeout(r, 1500));                                          // low, slow and sinking, and still no word of its own
+  assert.deepEqual(said, ['You have it', 'Runway in sight.']);
+  await crew.ask('What is the weather there?'); assert.deepEqual(sent, ['Are you there?', 'What is the weather there?']); assert.equal(said.pop(), 'Sent to Claude.');
+  await crew.ask('And the weather at home?'); assert.equal(said.pop(), 'That did not get through to Claude.');
+  line.state(true, 'final'); await wait(() => crew.flyer.flying); line.close(); await wait(() => said.length === 3);
+  assert.equal(said[2], 'The flying program has stopped.');
 });
