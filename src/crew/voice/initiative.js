@@ -16,6 +16,9 @@ const NEEDS_PLAN = ['flight altitude', 'landing altitude', 'takeoff speeds', 'ta
 // Time to talk: not in the takeoff, the landing or close to the ground. A circuit is flown lower.
 export const calm = (s, plan) => (s.onGround ? !(s.gsKt > 35) : !(s.aglFt < (plan ? 3000 : 1500)));
 
+// No landing: gear and passengers give up far below this.
+export const crashed = fpm => fpm !== undefined && fpm !== null && fpm < -1500;
+
 export class Initiative {
   constructor({ level = 'normal' } = {}) { this.level = level; this.reset(); }
   reset() { this.said = new Set(); this.since = {}; this.pending = []; this.open = null; this.flown = false; this.prev = null; this.touchdown = null; this.wasHigh = false; this.dark = false; this.nextCheckin = undefined; }
@@ -97,7 +100,7 @@ export class Initiative {
       this.wasHigh = this.wasHigh || s.altFt > 11000;
     }
     if (s.onGround && this.flown) {
-      if (held('landed', s.gsKt < 30, 8)) add('landed', 1, { simple: `You have landed and slowed down.${this.touchdown === null ? '' : ` Touchdown was about ${Math.round(-this.touchdown / 10) * 10} feet per minute.`} Say one honest thing about the landing, and ask where to taxi.`, simpleFallback: 'We are down, captain. Where would you like to park?', brief: `You have landed and slowed down.${this.touchdown === null ? '' : ` Touchdown was about ${Math.round(-this.touchdown / 10) * 10} feet per minute; for a 737, 100 to 250 is good.`} Say one honest thing about the landing, then ask for the after landing items once clear of the runway: flaps up, landing lights and strobes off, A P U on.`, fallback: 'Captain, once we are clear of the runway: flaps up, strobes off and A P U on.' });
+      if (!crashed(this.touchdown) && held('landed', s.gsKt < 30, 8)) add('landed', 1, { simple: `You have landed and slowed down.${this.touchdown === null ? '' : ` Touchdown was about ${Math.round(-this.touchdown / 10) * 10} feet per minute.`} Say one honest thing about the landing, and ask where to taxi.`, simpleFallback: 'We are down, captain. Where would you like to park?', brief: `You have landed and slowed down.${this.touchdown === null ? '' : ` Touchdown was about ${Math.round(-this.touchdown / 10) * 10} feet per minute; for a 737, 100 to 250 is good.`} Say one honest thing about the landing, then ask for the after landing items once clear of the runway: flaps up, landing lights and strobes off, A P U on.`, fallback: 'Captain, once we are clear of the runway: flaps up, strobes off and A P U on.' });
       if (held('shutdown', stopped && s.gsKt < 1, 10)) add('shutdown', 1, { brief: 'You are parked with the engines off. Name one thing that went well and one to practise next time, only from what you really saw. Then ask the captain how it felt.', fallback: 'Parked and shut down. Nice work, captain. How did that feel?' });
     }
   }

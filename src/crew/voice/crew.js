@@ -22,7 +22,7 @@ import { VOICES } from './speech.js';
 import { Notebook, sessionId } from './notebook.js';
 import { Memory } from './memory.js';
 import { sentences } from './words.js';
-import { Initiative, LEVELS, calm } from './initiative.js';
+import { Initiative, LEVELS, calm, crashed } from './initiative.js';
 
 export const HOME = process.env.CREW_HOME || join(homedir(), '.afk-crew');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -231,7 +231,7 @@ export class Crew {
     if (!p.onGround) this.touchdownFpm = p.vsFpm;                               // the last reading before the wheels touched
     if (s.gsKt < 30) {
       const mins = Math.round((s.simTime - this.air.from) / 60), trip = this.plan ? `${this.plan.from} to ${this.plan.to}` : 'Flight without a plan';
-      if (mins >= 3) this.#write('flight', `${trip}, ${s.aircraft}, ${mins} minutes, up to ${Math.round(this.air.top / 100) * 100} ft${this.touchdownFpm === undefined ? '' : `, touchdown ${Math.round(-this.touchdownFpm)} feet per minute`}. ${this.caught.size ? `Put right or pointed out on the way: ${[...this.caught].join('; ')}` : 'The checks found nothing wrong'}.`);
+      if (mins >= 3) this.#write('flight', `${trip}, ${s.aircraft}, ${mins} minutes, up to ${Math.round(this.air.top / 100) * 100} ft${this.touchdownFpm === undefined ? '' : crashed(this.touchdownFpm) ? `, ENDED IN A CRASH: reached the ground at about ${Math.round(-this.touchdownFpm)} feet per minute` : `, touchdown ${Math.round(-this.touchdownFpm)} feet per minute`}. ${this.caught.size ? `Put right or pointed out on the way: ${[...this.caught].join('; ')}` : crashed(this.touchdownFpm) ? 'The checks gave no warning before it' : 'The checks found nothing wrong'}.`);
       this.air = null; this.caught.clear();
     }
   }

@@ -157,12 +157,12 @@ test('the crew hands over a task, reminds, and says thank you when it is done', 
 const FLIGHT = [
   { secs: 10 }, { secs: 60, beacon: true }, { secs: 60, engines: [true, true] }, { secs: 90, gsKt: 15 }, { secs: 30, gsKt: 145 }, { secs: 1, onGround: false, vsFpm: 2000 },
   { secs: 900, altFt: 36000, aglFt: 35500, gsKt: 440, lon: -66 }, { secs: 5, vsFpm: 0 }, { secs: 4800, lon: -77 }, { secs: 5, vsFpm: -2000 }, { secs: 1500, altFt: 700, aglFt: 130, gsKt: 145, lon: -79.6 },
-  { secs: 1, onGround: true, aglFt: 0 }, { secs: 40, gsKt: 15, vsFpm: 0 }, { secs: 60, gsKt: 0 }, { secs: 60, engines: [false, false] },
+  { secs: 5, aglFt: 5, vsFpm: -200 }, { secs: 1, onGround: true, aglFt: 0 }, { secs: 40, gsKt: 15, vsFpm: 0 }, { secs: 60, gsKt: 0 }, { secs: 60, engines: [false, false] },
 ];
 const AGAIN = [...FLIGHT, { secs: 30, beacon: false }, { secs: 30, beacon: true }];
 test('it speaks up through a whole flight, but never in the takeoff or landing', () => {
   const out = talkative(new Initiative(), FLIGHT, {}, TRIP), briefs = out.map(m => m.brief);
-  const order = [/at the gate/, /beacon is on/, /engines are running/, /through ten thousand/, /levelled off/, /descent starts soon.*CYYZ.*runway 05/, /below ten thousand/, /have landed.*2000 feet per minute/, /engines off/];
+  const order = [/at the gate/, /beacon is on/, /engines are running/, /through ten thousand/, /levelled off/, /descent starts soon.*CYYZ.*runway 05/, /below ten thousand/, /have landed.*200 feet per minute/, /engines off/];
   let i = 0;
   for (const b of briefs) if (order[i]?.test(b)) i++;
   assert.equal(i, order.length, briefs.join('\n'));
@@ -602,6 +602,10 @@ test('in a small aircraft it speaks up without the 737 checks', () => {
   const small = { known: false, engines: [false], beacon: undefined, v1: undefined, vr: undefined };
   const got = talkative(new Initiative(), [{ secs: 20 }, { secs: 40, engines: [true] }, { secs: 5, onGround: false, aglFt: 2000, altFt: 2100 }, { secs: 40 }, { secs: 5, aglFt: 0, altFt: 100 }, { secs: 20, onGround: true, gsKt: 10 }], small, null);
   assert.ok(got.length >= 4, got.map(g => g.brief).join('\n')); assert.ok(got.every(g => !g.check && !/737|A P U|strobe/.test(`${g.brief}${g.fallback}`)));
+  // hitting the ground isn't a landing to chat about
+  const legs = down => [{ secs: 40, engines: [true] }, { secs: 5, onGround: false, aglFt: 2000, altFt: 2100 }, { secs: 5, aglFt: 0, altFt: 100 }, { secs: 20, onGround: true, gsKt: 10, touchdownFpm: down }];
+  const landed = down => talkative(new Initiative(), legs(down), small, null).some(g => /You have landed/.test(g.brief + g.simple));
+  assert.ok(landed(-200)); assert.ok(!landed(-5680));
   const said = fly(new Callouts(), [{ secs: 60, aglFt: 300, altFt: 400 }], { ...GROUND, known: false, onGround: false, aglFt: 1500, altFt: 1600, vsFpm: -600, flaps: 10, iasKt: 70 });
   assert.deepEqual(said, ['One thousand', 'Five hundred']);
 });
