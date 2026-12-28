@@ -20,14 +20,14 @@ function show(s) {
   $('plan').textContent = `${status.plan ?? 'No SimBrief plan loaded'}. Credit used since start: about $${(status.cost ?? 0).toFixed(2)}`;
   $('forget').hidden = !status.key;
   const o = status.options;
-  if (o) { for (const k of ['model', 'voice', 'talkCommand', 'talkative', 'project']) if (document.activeElement !== $(k)) $(k).value = o[k]; for (const k of ['takeoffCallouts', 'sayCopilot']) $(k).checked = o[k]; }
+  if (o) { for (const k of ['model', 'voice', 'talkCommand', 'talkative', 'project']) if (document.activeElement !== $(k)) $(k).value = o[k]; for (const k of ['takeoffCallouts', 'sayCopilot', 'keepSound']) $(k).checked = o[k]; }
 }
 const first = await (await fetch('/api/talk/status')).json();
 for (const [k, v] of Object.entries(first.models)) $('model').add(new Option(v, k));
 for (const v of first.voices) $('voice').add(new Option(v[0].toUpperCase() + v.slice(1), v));
 show(first);
 for (const k of ['model', 'voice', 'talkCommand', 'talkative', 'project']) $(k).onchange = tell(() => post('options', { [k]: $(k).value }), 'Saved');
-for (const k of ['takeoffCallouts', 'sayCopilot']) $(k).onchange = tell(() => post('options', { [k]: $(k).checked }), 'Saved');
+for (const k of ['takeoffCallouts', 'sayCopilot', 'keepSound']) $(k).onchange = tell(() => post('options', { [k]: $(k).checked }), 'Saved');
 $('keyform').onsubmit = tell(async () => { await post('key', { key: $('key').value }); $('key').value = ''; show({ key: true }); }, 'Key saved on this PC');
 $('forget').onclick = tell(async () => { await post('forget-key'); show({ key: false }); }, 'Key removed');
 $('reload').onclick = tell(async () => show(await post('plan')), 'Plan loaded');

@@ -21,6 +21,7 @@ const { run, sessionId } = await import('../src/crew/voice/notebook.js');
 const { Memory } = await import('../src/crew/voice/memory.js');
 const { Crew, isStop } = await import('../src/crew/voice/crew.js');
 const { hearOrder, makeOrder, yesOrNo } = await import('../src/crew/voice/orders.js');
+const { vocabulary } = await import('../src/crew/voice/vocabulary.js');
 const { Copilot } = await import('../src/crew/voice/copilot.js');
 const { Hands } = await import('../src/bridge/xplane/hands.js');
 const { serve } = await import('../src/bridge/xplane/desk.js');
@@ -414,6 +415,22 @@ test('the crew and the real order desk understand each other', async t => {
   await crew.ask('Flaps five'); assert.match(said.at(-1), /set the flaps myself/);
   jobs[0].emit('message', { event: 'state', flying: true, phase: 'cruise' }); await wait(() => flyer.flying);
   await crew.ask('Heading two seven zero'); assert.equal(jobs[0].got.at(-1).value, 270); assert.equal(said.at(-1), 'Heading 2 7 0. Turning.');
+});
+
+test('the speech recognition expects the airports around us', async () => {
+  const w = vocabulary({ lat: 63.98, lon: -22.6, codes: ['CYYZ'] });
+  for (const x of ['Keflavik', 'Reykjavik', 'Toronto', 'localizer']) assert.ok(w.includes(x), x);
+  assert.ok(w.length < 110 && w.every(x => /^[A-Za-z ]+$/.test(x)), w.join());
+  assert.ok(!vocabulary().includes('Keflavik'));
+  const got = [], { crew } = await crewWith({ client: fakeClient([]) });
+  crew.speech = { hear: async (pcm, words) => { got.push(words); return ''; }, speak: async () => null };
+  crew.watch.state = () => ({ lat: 63.98, lon: -22.6 });
+  await crew.heard(Buffer.alloc(16000 * 2)); await crew.heard(Buffer.alloc(16000 * 2 * 3));
+  assert.equal(got[0].length, 0); assert.ok(got[1].includes('Keflavik'));
+  const kept = join(crew.home, 'recordings');
+  assert.ok(!existsSync(kept));                                // only when switched on
+  crew.saveOptions({ keepSound: true }); await crew.heard(Buffer.alloc(16000 * 2)); assert.ok(existsSync(join(kept, 'heard.jsonl')));
+  crew.close();
 });
 
 test('"stop" is an order, a question about stopping is not', () => {

@@ -42,11 +42,11 @@ export class Speech {
   constructor({ threads = 8 } = {}) { this.hearing = new Engine('hear', Math.min(threads, 4)); this.speaking = new Engine('speak', threads); this.cache = new Map(); }
   ready() { return Promise.all([this.hearing.ready, this.speaking.ready]); }
 
-  // pcm: 16 kHz mono, 16 bit
-  async hear(pcm) {
+  // pcm: 16 kHz mono, 16 bit. words: names and terms to expect
+  async hear(pcm, words = []) {
     const samples = new Float32Array(Math.floor(pcm.length / 2));
     for (let i = 0; i < samples.length; i++) samples[i] = pcm.readInt16LE(i * 2) / 32768;
-    return (await this.hearing.run({ samples }, [samples.buffer])).text;
+    return (await this.hearing.run({ samples, words }, [samples.buffer])).text;
   }
 
   // keep: remember the sound, for callouts that must play at once

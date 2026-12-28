@@ -18,6 +18,7 @@ import { ORDERS, makeOrder, hearOrder, yesOrNo, readBack, question } from './ord
 import { Copilot } from './copilot.js';
 import { Brain, MODELS, DEFAULT_MODEL, plainError } from './brain.js';
 import { describe } from './describe.js';
+import { vocabulary } from './vocabulary.js';
 import { VOICES } from './speech.js';
 import { Notebook, sessionId } from './notebook.js';
 import { Memory } from './memory.js';
@@ -25,7 +26,7 @@ import { Initiative, LEVELS, calm } from './initiative.js';
 
 export const HOME = process.env.CREW_HOME || join(homedir(), '.afk-crew');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-export const TALK_DEFAULTS = { model: DEFAULT_MODEL, voice: 'michael', takeoffCallouts: true, sayCopilot: true, talkative: 'normal', project: '', talkCommand: 'afk/crew/talk' };
+export const TALK_DEFAULTS = { model: DEFAULT_MODEL, voice: 'michael', takeoffCallouts: true, sayCopilot: true, keepSound: false, talkative: 'normal', project: '', talkCommand: 'afk/crew/talk' };
 const FIXED = ['Eighty knots', 'V 1', 'Rotate', 'Positive rate', 'Ten thousand feet, climbing', 'One thousand. Stable', 'Five hundred'];
 
 // "Stop", "abort the takeoff": a short order, not a question about stopping.
@@ -55,7 +56,7 @@ export class Crew {
     if (o.voice in VOICES) next.voice = o.voice;
     if (o.project === '' || sessionId(o.project)) next.project = o.project && sessionId(o.project);
     if (o.talkative in LEVELS) next.talkative = o.talkative;
-    for (const k of ['takeoffCallouts', 'sayCopilot']) if (typeof o[k] === 'boolean') next[k] = o[k];
+    for (const k of ['takeoffCallouts', 'sayCopilot', 'keepSound']) if (typeof o[k] === 'boolean') next[k] = o[k];
     if (/^[\w/.-]{3,100}$/.test(o.talkCommand ?? '')) next.talkCommand = o.talkCommand;
     mkdirSync(this.home, { recursive: true });
     writeFileSync(join(this.home, 'talk.json'), JSON.stringify(next, null, 2));
@@ -175,10 +176,26 @@ export class Crew {
   }
   hush() { this.turn++; this.abort?.abort(); this.queue = this.queue.filter(j => j.keep); this.quietAt = Date.now(); this.send('hush', {}); }
 
+  // Airports near us and on the route, looked up again after 50 km or a new plan.
+  #expected() {
+    const s = this.watch?.state() ?? {}, was = this.words;
+    if (was && was.plan === this.plan && (s.lat === undefined || (was.lat !== undefined && distanceKm(s, was) < 50))) return was.list;
+    this.words = { lat: s.lat, lon: s.lon, plan: this.plan, list: vocabulary({ lat: s.lat, lon: s.lon, codes: this.plan ? [this.plan.from, this.plan.to] : [] }) };
+    return this.words.list;
+  }
+
+  // For tuning, only when the captain switches it on, and only on this PC: 16 kHz mono sound next to what was understood.
+  #keep(pcm, text, t) {
+    const dir = join(this.home, 'recordings'), h = Buffer.alloc(44);
+    h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(16000, 24); h.writeUInt32LE(32000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
+    try { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${t}.wav`), Buffer.concat([h, pcm])); appendFileSync(join(dir, 'heard.jsonl'), `${JSON.stringify({ t, text })}\n`); } catch (e) { console.error(e.message); }
+  }
+
   async heard(pcm) {
     if (!this.speech) throw Object.assign(new Error('Speech is not installed yet: run npm run talk:setup'), { status: 409 });
     if (pcm.length < 16000 * 2 * 0.3) return { text: '' };
-    const t = Date.now(), text = await this.speech.hear(pcm);
+    const t = Date.now(), text = await this.speech.hear(pcm, pcm.length > 16000 * 2 * 1.6 ? this.#expected() : []);   // in a bare "yes" it would find words that aren't there
+    if (this.options.keepSound) this.#keep(pcm, text, t);
     if (!/[a-z0-9]/i.test(text)) { this.say('Say again, captain?'); return { text: '' }; }
     this.ask(text, t).catch(e => console.error(e.message));
     return { text, ms: Date.now() - t };

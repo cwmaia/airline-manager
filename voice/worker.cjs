@@ -2,15 +2,22 @@
 // wait for it. role "hear": Parakeet, sound to text. role "speak": Kokoro.
 const { parentPort, workerData } = require('node:worker_threads');
 const { join } = require('node:path');
+const { existsSync } = require('node:fs');
 const sherpa = require('sherpa-onnx-node');
 const { role, dir, threads } = workerData;
 
 let engine;
+const bpeVocab = join(dir, 'bpe.vocab'), guided = role === 'hear' && existsSync(bpeVocab);   // expected words need the model's word list
 if (role === 'hear') {
-  engine = new sherpa.OfflineRecognizer({
+  const config = {
     featConfig: { sampleRate: 16000, featureDim: 80 },
-    modelConfig: { transducer: { encoder: join(dir, 'encoder.int8.onnx'), decoder: join(dir, 'decoder.int8.onnx'), joiner: join(dir, 'joiner.int8.onnx') }, tokens: join(dir, 'tokens.txt'), numThreads: threads, provider: 'cpu', modelType: 'nemo_transducer' },
-  });
+    modelConfig: { transducer: { encoder: join(dir, 'encoder.int8.onnx'), decoder: join(dir, 'decoder.int8.onnx'), joiner: join(dir, 'joiner.int8.onnx') }, tokens: join(dir, 'tokens.txt'), numThreads: threads, provider: 'cpu', modelType: 'nemo_transducer', ...(guided ? { modelingUnit: 'bpe', bpeVocab } : {}) },
+  };
+  const search = { decodingMethod: 'modified_beam_search', maxActivePaths: 4, hotwordsScore: 2 };
+  engine = new sherpa.OfflineRecognizer({ ...config, ...(guided ? search : {}) });
+  // the plain way hears short words like "yes" better, the guided way hears names
+  let now = guided;
+  engine.expect = on => { if (on !== now) { engine.setConfig({ ...config, ...(on ? search : { decodingMethod: 'greedy_search' }) }); now = on; } };
 } else {
   engine = new sherpa.OfflineTts({
     model: { kokoro: { model: join(dir, 'model.onnx'), voices: join(dir, 'voices.bin'), tokens: join(dir, 'tokens.txt'), dataDir: join(dir, 'espeak-ng-data') }, numThreads: threads, provider: 'cpu' },
@@ -19,8 +26,10 @@ if (role === 'hear') {
 }
 
 const jobs = {
-  hear({ samples }) {
-    const s = engine.createStream();
+  hear({ samples, words }) {
+    const help = guided && Boolean(words?.length);
+    engine.expect(help);
+    const s = help ? engine.createStream(words.join('/')) : engine.createStream();
     s.acceptWaveform({ sampleRate: 16000, samples });
     engine.decode(s);
     return { text: engine.getResult(s).text.trim() };
