@@ -173,10 +173,11 @@ async function sendSound() {
   for (const b of sound) for (const v of b) pcm[i++] = Math.max(-1, Math.min(1, v)) * 32767;
   sound = [];
   if (n < 16000 * 0.8) return heard('Hold the button while you speak, and let go when you are done', true);  // half a second of it is from before the press
-  if (loudest < SILENT) return heard('No sound came from your microphone. Choose another one under Sound, or check its mute switch.', true);
+  const silent = loudest < SILENT;
+  if (silent) heard('No sound came from your microphone. Choose another one under Sound, or check its mute switch.', true);
   const r = await fetch('/api/talk/heard', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: pcm });
   const j = await r.json();
-  if (!r.ok) heard(j.error, true); else if (!j.text) heard("I heard sound but no words. Try again a little closer to the microphone.", true); else heard(`I heard: ${j.text}`);
+  if (!r.ok) heard(j.error, true); else if (!j.text) silent || heard("I heard sound but no words. Try again a little closer to the microphone.", true); else heard(`I heard: ${j.text}`);
 }
 const press = down => { if (down) { wake(); post('hush').catch(() => {}); } hold(down); };
 $('talk').onpointerdown = e => { $('talk').setPointerCapture(e.pointerId); press(true); };

@@ -305,6 +305,33 @@ test("the captain's request reaches the copilot program in the captain's own wor
   crew.close();
 });
 
+test('a request never goes silent', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'talk-')), said = [];
+  const client = fakeClient([use('tell_copilot', { request: 'Dim the cockpit lights' }), { text: '' }, { text: '' }]);
+  const crew = new Crew({ home: dir, makeBrain: o => new Brain({ ...o, client }), send: (type, d) => type === 'line' && said.push(d.text) });
+  crew.saveKey(`sk-ant-test-${'x'.repeat(30)}`);
+  await crew.ask('lower the cockpit lights');
+  assert.equal(said.at(-1), "I've passed that on.");
+  await crew.ask('hm');
+  assert.match(said.at(-1), /Say it another way/);
+  assert.equal(crew.open.size, 1);
+  crew.close();
+});
+
+test('the crew says when the copilot program does not answer', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'talk-')), sim = await fakeXPlane(), said = [], feed = o => appendFileSync(join(dir, 'copilot-feed.jsonl'), `${JSON.stringify(o)}\n`);
+  writeFileSync(process.env.CREW_SETTINGS, JSON.stringify({ xplane: { host: '127.0.0.1', port: sim.port, folder: dir } }));
+  const crew = new Crew({ home: dir, send: (type, d) => type === 'line' && said.push(d.text) });
+  t.after(() => { crew.close(); sim.close(); });
+  crew.initiative.level = 'quiet'; crew.run(); await wait(() => crew.watch);
+  crew.open.set('a', { t: Date.now() - 60_000, request: 'Dim the lights' });
+  await wait(() => said.includes('No answer from the copilot yet about this: Dim the lights'), 12000);
+  crew.open.set('b', { t: Date.now(), request: 'Dim the lights' }); crew.open.set('c', { t: Date.now(), request: 'Climb' });
+  feed({ id: 'b', text: 'The lights are down' });
+  await wait(() => said.includes('The lights are down'));
+  assert.deepEqual([...crew.open.keys()], ['c']);
+});
+
 test('stop goes straight to the copilot program, without Claude', async () => {
   for (const [text, yes] of [['Stop!', true], ['Abort the takeoff.', true], ['Reject, reject', true], ['Can we stop in time?', false], ["Don't stop", false], ['Stop talking please', false], ['Tell me how long we need to stop on that runway', false]]) assert.equal(isStop(text), yes, text);
   const dir = mkdtempSync(join(tmpdir(), 'talk-')), crew = new Crew({ home: dir });

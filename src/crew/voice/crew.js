@@ -28,6 +28,8 @@ const FIXED = ['Eighty knots', 'V 1', 'Rotate', 'Positive rate', 'Ten thousand f
 // "Stop", "abort the takeoff": a short order, not a question about stopping.
 export const isStop = text => /\b(stop|abort|reject)\b/i.test(text) && !text.includes('?') && text.trim().split(/\s+/).length <= 5 && !/\b(don'?t|not|talking|speaking)\b/i.test(text);
 
+const PATIENCE = 30_000;                                      // how long a request to the copilot may stay unanswered
+
 export class Crew {
   constructor({ home = HOME, speech = null, send = () => {}, fetchImpl = fetch, makeBrain = o => new Brain(o), exec } = {}) {
     Object.assign(this, { home, speech, send, fetchImpl, makeBrain });
@@ -39,7 +41,7 @@ export class Crew {
     this.initiative = new Initiative({ level: this.options.talkative });
     this.thinking = 0; this.quietAt = 0; this.holding = false;
     this.queue = []; this.copilot = []; this.plan = null; this.watch = null; this.turn = 0; this.closed = false; this.spent = 0;
-    this.feedPath = join(home, 'copilot-feed.jsonl'); this.requestPath = join(home, 'captain-requests.jsonl'); this.captainSaid = null;
+    this.feedPath = join(home, 'copilot-feed.jsonl'); this.requestPath = join(home, 'captain-requests.jsonl'); this.captainSaid = null; this.open = new Map();
     this.feedAt = existsSync(this.feedPath) ? statSync(this.feedPath).size : 0;
   }
 
@@ -156,7 +158,9 @@ export class Crew {
       this.copilotAt = Date.now();
       this.copilot = [...this.copilot, m.text.slice(0, 200)].slice(-4);
       // don't fall behind when it writes a lot
-      if (this.options.sayCopilot && this.queue.length < 2) this.say(m.text.slice(0, 200), { who: 'copilot program' });
+      const answer = this.open.size > 0;                      // the captain waits for this one, so it is never dropped
+      if (m.id && this.open.has(m.id)) this.open.delete(m.id); else if (!m.id) this.open.clear();
+      if (answer || (this.options.sayCopilot && this.queue.length < 2)) this.say(m.text.slice(0, 200), { who: 'copilot program', keep: answer });
     }
   }
 
@@ -166,13 +170,13 @@ export class Crew {
     if (down) this.hush();
     this.send('talk', { down });
   }
-  hush() { this.turn++; this.abort?.abort(); this.queue = []; this.quietAt = Date.now(); this.send('hush', {}); }
+  hush() { this.turn++; this.abort?.abort(); this.queue = this.queue.filter(j => j.keep); this.quietAt = Date.now(); this.send('hush', {}); }
 
   async heard(pcm) {
     if (!this.speech) throw Object.assign(new Error('Speech is not installed yet: run npm run talk:setup'), { status: 409 });
     if (pcm.length < 16000 * 2 * 0.3) return { text: '' };
     const t = Date.now(), text = await this.speech.hear(pcm);
-    if (!/[a-z0-9]/i.test(text)) return { text: '' };
+    if (!/[a-z0-9]/i.test(text)) { this.say('Say again, captain?'); return { text: '' }; }
     this.ask(text, t).catch(e => console.error(e.message));
     return { text, ms: Date.now() - t };
   }
@@ -215,6 +219,10 @@ export class Crew {
   // The crew starts talking itself, once nobody else is and a pause has passed.
   #speakUp(s) {
     const free = !this.holding && !this.thinking && !this.speakingNow && Date.now() > this.quietAt + 6000;
+    if (free && !(s.onGround && s.gsKt > 35)) for (const [id, r] of this.open) if (Date.now() - r.t > PATIENCE) {
+      this.open.delete(id);
+      return this.say(`No answer from the copilot yet about this: ${r.request}`);
+    }
     const copilot = Date.now() - (this.copilotAt ?? 0) < 10 * 60_000;
     const m = this.initiative.feed(s, this.plan, { free, copilot }) ?? (free && calm(s, this.plan) ? this.news.shift() : null);
     if (!m) return;
@@ -234,7 +242,7 @@ export class Crew {
     return this.#think(text, { startedAt });
   }
 
-  async #think(text, { startedAt, moment = false, fallback } = {}) {
+  async #think(text, { startedAt = Date.now(), moment = false, fallback } = {}) {
     const turn = this.turn, abort = this.abort = new AbortController();
     const key = this.#key();
     if (!key && !this.brain) return moment ? fallback && this.say(fallback) : this.say('I need an A P I key before I can talk. Please add it in the crew window.');
@@ -243,7 +251,8 @@ export class Crew {
     this.captainSaid = moment ? null : text;
     this.thinking++;
     try {
-      await this.brain.ask(text, describe(this.watch?.state(), { copilot: this.copilot }), s => { if (this.first?.turn === turn) this.first.thoughtMs ??= Date.now() - this.first.startedAt; if (turn === this.turn) this.say(s, { turn }); }, abort.signal, { moment });
+      const said = await this.brain.ask(text, describe(this.watch?.state(), { copilot: this.copilot }), s => { if (this.first?.turn === turn) this.first.thoughtMs ??= Date.now() - this.first.startedAt; if (turn === this.turn) this.say(s, { turn }); }, abort.signal, { moment });
+      if (!said && !moment && turn === this.turn) this.say([...this.open.values()].some(r => r.t >= startedAt) ? "I've passed that on." : "Sorry, I have no answer to that. Say it another way?", { turn });
     } catch (e) {
       console.error(e.message);
       const words = moment ? fallback : plainError(e);
@@ -255,8 +264,10 @@ export class Crew {
   // What the captain asked of the copilot program. `heard` is always the captain's
   // own words, so whoever acts on it doesn't depend on Claude's reading of them.
   #request(heard, request) {
+    const t = Date.now(), id = randomUUID().slice(0, 8);
     mkdirSync(this.home, { recursive: true });
-    appendFileSync(this.requestPath, `${JSON.stringify({ t: Date.now(), id: randomUUID().slice(0, 8), heard, request })}\n`);
+    appendFileSync(this.requestPath, `${JSON.stringify({ t, id, heard, request })}\n`);
+    this.open.set(id, { t, request });
   }
 
   #tools() {
@@ -295,8 +306,8 @@ export class Crew {
 
   // Sentences wait their turn. An urgent callout doesn't: its sound is ready
   // from the start, and the window plays it over anything else.
-  say(text, { urgent = false, who = 'crew', turn } = {}) {
-    const job = { text, urgent, who, turn };
+  say(text, { urgent = false, who = 'crew', turn, keep = false } = {}) {
+    const job = { text, urgent, who, turn, keep };
     this.send('line', { who, text });
     if (urgent) return void this.#voice(job);
     this.queue.push(job);

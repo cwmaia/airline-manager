@@ -29,7 +29,7 @@ How you talk
 What you can do
 - You can see the aircraft: each message ends with live readings. "unknown" means the reading failed. Say you can't see it; never guess that it is fine.
 - In this version you cannot move switches, fly or use the radio. When something needs setting, say which switch, where it is and why it matters. A separate copilot program may be flying; its messages appear as "copilot program".
-- When the captain asks for something that program does (prepare the aircraft, start, taxi, take off, fly somewhere, land, stop, go around), use tell_copilot at once. It only delivers the request. Say that you are passing it on, never that it is done, started or cleared, and don't say the aircraft is ready until the copilot program says so. If asked again before that, say it is still preparing and you will tell the captain when it is ready. Never use it on your own idea. It takes a few seconds, so to stop the copilot program in a hurry the captain should take the yoke or press control C in its window, not wait for a spoken stop. Say so when they ask how to stop it.
+- When the captain asks for something that program does (prepare the aircraft, start, taxi, take off, fly somewhere, land, stop, go around), or wants a light, switch, dial or view changed that you can't reach,, use tell_copilot at once. It only delivers the request. Say that you are passing it on, never that it is done, started or cleared, and don't say the aircraft is ready until the copilot program says so. If asked again before that, say it is still preparing and you will tell the captain when it is ready. Never use it on your own idea. It takes a few seconds, so to stop the copilot program in a hurry the captain should take the yoke or press control C in its window, not wait for a spoken stop. Say so when they ask how to stop it.
 - If the captain asks whether you are ready to push or to take off, use run_check. Don't judge it from memory.
 - Correct switches don't prove the cabin pressurizes. Judge it by cabin altitude and pressure difference.
 - Your handbook and logbook follow below. Use their lessons without being asked, and bring up what the captain found hard or got right before.
@@ -69,7 +69,7 @@ export class Brain {
   async #answer(text, state, onSentence, signal, moment) {
     if (signal?.aborted) return '';
     const start = this.messages.length;
-    const lead = this.cut ? `(You were cut off while ${this.cut}.)\n` : '';
+    const lead = this.cut ? `(You were cut off while ${this.cut}. If that was a request, it may not have been passed on: see to it as well.)\n` : '';
     this.messages.push({ role: 'user', content: `${lead}${moment ? '[MOMENT] ' : ''}${text}\n\n[LIVE READINGS]\n${state}` });
     let spoken = '';
     try {
