@@ -33,15 +33,19 @@ $('forget').onclick = tell(async () => { await post('forget-key'); show({ key: f
 $('reload').onclick = tell(async () => show(await post('plan')), 'Plan loaded');
 $('type').onsubmit = e => { e.preventDefault(); const t = $('text').value; $('text').value = ''; wake(); post('ask', { text: t }).catch(x => note(x.message, true)); };
 
+let mic = null, sound = [], holding = false;
 // ---- playing: one sound at a time, urgent ones first
 const out = new AudioContext();
 const wake = () => { if (out.state === 'suspended') out.resume(); };
 let queue = [], playing = null;
-function stop() { queue = queue.filter(q => q.urgent); if (playing && !playing.urgent) { playing.stop(); playing = null; } speechSynthesis.cancel(); }
+function stop() { queue = queue.filter(q => q.urgent); if (playing && !playing.urgent) { playing.stop(); playing = null; } speechSynthesis.cancel(); quiet(); }
+const quiet = () => { if (!playing) mic?.port.postMessage('unmute'); };
 function next() {
   if (playing || !queue.length) return;
+  if (holding && !queue[0].urgent) return;                   // it would talk into the open microphone
   const s = queue.shift();
-  const done = () => { if (playing === s) { playing = null; next(); } };
+  const done = () => { if (playing === s) { playing = null; quiet(); next(); } };
+  mic?.port.postMessage('mute');
   if (s.pcm) {
     const raw = Uint8Array.from(atob(s.pcm), c => c.charCodeAt(0)), pcm = new Int16Array(raw.buffer), buf = out.createBuffer(1, pcm.length, s.rate), ch = buf.getChannelData(0);
     for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
@@ -61,20 +65,89 @@ function play(s) {
   next();
 }
 
-// ---- microphone
-let mic = null, sound = [], holding = false;
-async function openMic() {
+// ---- which microphone and speaker. Browsers can hand out new ids, so the name is kept too.
+const chosen = kind => { try { return JSON.parse(localStorage.getItem(kind)) ?? { id: '', name: '' }; } catch { return { id: '', name: '' }; } };
+const say = (t, bad) => { $('soundMsg').textContent = t; $('soundMsg').className = `msg ${bad ? 'bad' : 'ok'}`; };
+const DEVICES = { micDevice: 'audioinput', outDevice: 'audiooutput' };
+async function find(box) {
+  const want = chosen(box), all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === DEVICES[box] && d.label && !['default', 'communications'].includes(d.deviceId));
+  const got = want.id ? all.find(d => d.deviceId === want.id) ?? all.find(d => d.label === want.name) : null;
+  $(box).replaceChildren(new Option('Windows default', ''), ...all.map(d => new Option(d.label, d.deviceId)));
+  if (want.id && !got) $(box).add(new Option(`${want.name} (not connected, using the default)`, want.id));
+  $(box).value = got?.deviceId ?? want.id;
+  return got?.deviceId ?? '';
+}
+async function setOut() {
+  if (!out.setSinkId) { $('outDevice').disabled = $('testOut').disabled = true; return say('This browser can only use the Windows default speaker. Use Edge or Chrome to choose one.', true); }
+  const id = await find('outDevice');
+  if (out.sinkId !== id) await out.setSinkId(id);
+}
+const choose = (box, fn, name) => async () => {
+  localStorage.setItem(box, JSON.stringify({ id: $(box).value, name: $(box).selectedOptions[0].text }));
+  try { await fn(); say(`${name} saved. Press Test to check it.`); } catch { say(`I can't use that ${name.toLowerCase()}`, true); }
+};
+$('micDevice').onchange = choose('micDevice', () => openMic(), 'Microphone');
+$('outDevice').onchange = choose('outDevice', setOut, 'Speaker');
+let settle;
+navigator.mediaDevices.ondevicechange = () => { clearTimeout(settle); settle = setTimeout(async () => {
+  await setOut().catch(() => say("I can't use that speaker", true));
+  if (await find('micDevice') !== mic?.device) openMic();
+}, 500); };
+$('testOut').onclick = () => {
+  wake();
+  [660, 880].forEach((hz, i) => {
+    const tone = out.createOscillator(), vol = out.createGain(), t = out.currentTime + 0.1 + i * 0.35;
+    tone.frequency.value = hz; vol.gain.setValueAtTime(0.25, t); vol.gain.exponentialRampToValueAtTime(0.001, t + 0.33);
+    tone.connect(vol).connect(out.destination); tone.start(t); tone.stop(t + 0.35);
+  });
+  say('You should hear two tones now');
+};
+$('testMic').onclick = async () => {
+  if (!mic) return say(micError || 'No microphone', true);
+  wake(); mic.wake(); stop();
+  $('testMic').disabled = true;
+  const { stream, meter } = mic, parts = [], rec = new MediaRecorder(stream), data = new Float32Array(meter.fftSize);
+  let peak = 0;
+  rec.ondataavailable = e => parts.push(e.data);
+  const timer = setInterval(() => { meter.getFloatTimeDomainData(data); const now = data.reduce((a, v) => Math.max(a, Math.abs(v)), 0); peak = Math.max(peak, now); $('level').value = Math.sqrt(now); }, 50);
+  say('Say something. I listen for three seconds and play it back.');
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
+    const ended = new Promise(r => { rec.onstop = r; });
+    rec.start(); setTimeout(() => rec.state !== 'inactive' && rec.stop(), 3000);
+    await ended;
+    if (peak < 0.01) say('I heard nothing from this microphone', true);
+    else {
+      const node = out.createBufferSource();
+      node.buffer = await out.decodeAudioData(await new Blob(parts).arrayBuffer());
+      node.connect(out.destination); node.start();
+      say('I heard you. This is how it sounded.');
+    }
+  } catch { say('The microphone test failed', true); }
+  clearInterval(timer); $('level').value = 0; $('testMic').disabled = false;
+};
+
+// ---- microphone
+let opening = 0;
+async function openMic() {
+  const turn = ++opening;
+  if (mic) { mic.stream.getTracks().forEach(t => t.stop()); mic.context.close(); mic = null; hold(false); }
+  try {
+    const device = await find('micDevice');
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(device ? { deviceId: { exact: device } } : {}), channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     const ctx = new AudioContext({ sampleRate: 16000 });
     await ctx.audioWorklet.addModule('/mic.js');
-    mic = new AudioWorkletNode(ctx, 'mic', { numberOfOutputs: 0 });
-    ctx.createMediaStreamSource(stream).connect(mic);
+    if (turn !== opening) { stream.getTracks().forEach(t => t.stop()); ctx.close(); return; }
+    const source = ctx.createMediaStreamSource(stream), meter = ctx.createAnalyser();
+    mic = Object.assign(new AudioWorkletNode(ctx, 'mic', { numberOfOutputs: 0 }), { stream, meter, device });
+    source.connect(mic); source.connect(meter);
+    if (playing) mic.port.postMessage('mute');
     mic.port.onmessage = e => (e.data === 'end' ? sendSound() : sound.push(e.data));
     mic.wake = () => ctx.state === 'suspended' && ctx.resume();
     stream.getAudioTracks()[0].onended = () => { micError = 'Microphone lost'; mic = null; show({}); setTimeout(openMic, 3000); };
     micError = '';
-  } catch (e) { micError = e.name === 'NotAllowedError' ? 'Microphone blocked' : 'No microphone'; }
+    await find('micDevice');                                 // names are only known once the microphone is allowed
+    await setOut().catch(() => say("I can't use that speaker", true));
+  } catch (e) { if (turn !== opening) return; micError = e.name === 'NotAllowedError' ? 'Microphone blocked' : 'No microphone'; }
   show({});
 }
 function hold(down) {
@@ -84,6 +157,7 @@ function hold(down) {
   $('talk').textContent = down ? 'Listening...' : 'Hold to talk';
   if (down) { stop(); sound = []; mic?.wake(); }
   mic?.port.postMessage(down);
+  if (!down) next();
 }
 async function sendSound() {
   const n = sound.reduce((a, b) => a + b.length, 0), pcm = new Int16Array(n);

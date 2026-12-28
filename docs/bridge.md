@@ -112,6 +112,8 @@ Once: `npm run talk:setup` installs the speech engine in `voice/` and two models
 - `src/crew/voice/notebook.js` links the app to the project. The notebook is a private git repository cloned to `~/.afk-crew/notebook` with `handbook.md`, `logbook.jsonl` and `answers/`; without it the handbook and logbook stay in `~/.afk-crew`. `ask_project` sends a question with `claude -p --cloud <session>` (the PC's own Claude Code login) and the answer comes back as `answers/<id>.md`.
 - Another program can have lines spoken by appending `{"t": <ms>, "text": "..."}` lines to `~/.afk-crew/copilot-feed.jsonl`.
 
+The Sound section of the window picks the microphone and the speaker separately, with a test for each, and remembers them on the PC. If a chosen device is unplugged, the Windows default is used until it comes back. So that the crew does not hear itself through speakers, only urgent callouts are spoken while the talk button is held.
+
 ### Airliners: Boeing 737-800 and Airbus A330-300
 
 `scripts/xplane-jet.mjs` flies X-Plane's own two airliners from a SimBrief plan, and also the freeware Zibo 737-800X, which has its own buttons and flight computer (`zibo.js`; no files of the add-on are kept here).
