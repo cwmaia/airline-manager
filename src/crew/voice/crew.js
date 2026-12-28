@@ -14,10 +14,11 @@ import { pushCheck, takeoffCheck, cabinCheck, stableCheck, summary } from './che
 import { Brain, MODELS, DEFAULT_MODEL, plainError } from './brain.js';
 import { describe } from './describe.js';
 import { VOICES } from './speech.js';
+import { Initiative, LEVELS } from './initiative.js';
 
 export const HOME = process.env.CREW_HOME || join(homedir(), '.afk-crew');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-export const TALK_DEFAULTS = { model: DEFAULT_MODEL, voice: 'michael', takeoffCallouts: true, sayCopilot: true, talkCommand: 'afk/crew/talk' };
+export const TALK_DEFAULTS = { model: DEFAULT_MODEL, voice: 'michael', takeoffCallouts: true, sayCopilot: true, talkative: 'normal', talkCommand: 'afk/crew/talk' };
 const FIXED = ['Eighty knots', 'V 1', 'Rotate', 'Positive rate', 'Ten thousand feet, climbing', 'One thousand. Stable', 'Five hundred'];
 
 export class Crew {
@@ -25,6 +26,8 @@ export class Crew {
     Object.assign(this, { home, speech, send, fetchImpl, makeBrain });
     this.options = this.#load();
     this.callouts = new Callouts({ takeoff: this.options.takeoffCallouts });
+    this.initiative = new Initiative({ level: this.options.talkative });
+    this.thinking = 0; this.quietAt = 0; this.holding = false;
     this.queue = []; this.copilot = []; this.plan = null; this.watch = null; this.turn = 0; this.closed = false; this.spent = 0;
     this.feedPath = join(home, 'copilot-feed.jsonl');
     this.feedAt = existsSync(this.feedPath) ? statSync(this.feedPath).size : 0;
@@ -36,6 +39,7 @@ export class Crew {
     const next = { ...this.options };
     if (MODELS[o.model]) next.model = o.model;
     if (o.voice in VOICES) next.voice = o.voice;
+    if (o.talkative in LEVELS) next.talkative = o.talkative;
     for (const k of ['takeoffCallouts', 'sayCopilot']) if (typeof o[k] === 'boolean') next[k] = o[k];
     if (/^[\w/.-]{3,100}$/.test(o.talkCommand ?? '')) next.talkCommand = o.talkCommand;
     mkdirSync(this.home, { recursive: true });
@@ -43,7 +47,7 @@ export class Crew {
     if (next.model !== this.options.model) this.#dropBrain();
     if (next.talkCommand !== this.options.talkCommand) this.client?.close();
     const newVoice = next.voice !== this.options.voice;
-    this.options = next; this.callouts.takeoff = next.takeoffCallouts;
+    this.options = next; this.callouts.takeoff = next.takeoffCallouts; this.initiative.level = next.talkative;
     if (newVoice) this.prepareCallouts();
     return next;
   }
@@ -84,14 +88,14 @@ export class Crew {
     const client = this.client = new XPlaneClient(`http://${host}:${port}`);
     await client.connect();
     const watch = await new Watch(client, { ptt: this.options.talkCommand, onTalk: down => this.talk(down) }).start();
-    this.watch = watch;
+    this.watch = watch; this.holding = false;
     // same aircraft after a lost connection: carry on, don't repeat callouts
-    if (watch.path !== this.lastPath) { this.callouts.reset(); this.lastPath = watch.path; this.retries = 3; }
+    if (watch.path !== this.lastPath) { this.callouts.reset(); this.initiative.reset(); this.lastPath = watch.path; this.retries = 3; }
     this.send('status', this.status());
     try {
       for (let i = 0; !this.closed && client.ws; i++) {
         for (const c of this.callouts.feed(watch.state(), this.plan)) this.say(c.text, { urgent: c.priority > 1, who: 'callout' });
-        if (i % 10 === 0) this.#readFeed();
+        if (i % 10 === 0) { this.#readFeed(); this.#speakUp(watch.state()); }
         // another aircraft was loaded, or its plugins were still starting: look again
         if (i % 50 === 49) {
           const path = decodeBytes(await client.get('sim/aircraft/view/acf_relative_path'));
@@ -129,10 +133,11 @@ export class Crew {
 
   // ---- talking
   talk(down) {
+    this.holding = down;
     if (down) this.hush();
     this.send('talk', { down });
   }
-  hush() { this.turn++; this.abort?.abort(); this.queue = []; this.send('hush', {}); }
+  hush() { this.turn++; this.abort?.abort(); this.queue = []; this.quietAt = Date.now(); this.send('hush', {}); }
 
   async heard(pcm) {
     if (!this.speech) throw Object.assign(new Error('Speech is not installed yet: run npm run talk:setup'), { status: 409 });
@@ -143,20 +148,36 @@ export class Crew {
     return { text, ms: Date.now() - t };
   }
 
-  async ask(text, startedAt = Date.now()) {
+  // The crew starts talking itself, once nobody else is and a pause has passed.
+  #speakUp(s) {
+    const free = !this.holding && !this.thinking && !this.speakingNow && Date.now() > this.quietAt + 6000;
+    const m = this.initiative.feed(s, this.plan, { free });
+    if (!m) return;
+    if (m.items) this.send('check', { check: m.check, items: m.items });
+    if (m.say) return this.say(m.say);
+    this.#think(m.brief, { moment: true, fallback: m.fallback }).catch(e => console.error(e.message));
+  }
+
+  ask(text, startedAt = Date.now()) {
     this.hush();
-    const turn = this.turn, abort = this.abort = new AbortController();
     this.send('line', { who: 'you', text });
+    return this.#think(text, { startedAt });
+  }
+
+  async #think(text, { startedAt, moment = false, fallback } = {}) {
+    const turn = this.turn, abort = this.abort = new AbortController();
     const key = this.#key();
-    if (!key && !this.brain) return this.say('I need an A P I key before I can talk. Please add it in the crew window.');
+    if (!key && !this.brain) return moment ? fallback && this.say(fallback) : this.say('I need an A P I key before I can talk. Please add it in the crew window.');
     this.brain ??= this.makeBrain({ apiKey: key, model: this.options.model, tools: this.#tools() });
-    this.first = { turn, startedAt };
+    if (!moment) this.first = { turn, startedAt };
+    this.thinking++;
     try {
-      await this.brain.ask(text, describe(this.watch?.state(), { copilot: this.copilot }), s => { if (turn === this.turn) this.say(s, { turn }); }, abort.signal);
+      await this.brain.ask(text, describe(this.watch?.state(), { copilot: this.copilot }), s => { if (turn === this.turn) this.say(s, { turn }); }, abort.signal, { moment });
     } catch (e) {
       console.error(e.message);
-      if (turn === this.turn) this.say(plainError(e), { turn });
-    }
+      const words = moment ? fallback : plainError(e);
+      if (turn === this.turn && words) this.say(words, { turn });
+    } finally { this.thinking--; }
     this.send('status', this.status());
   }
 
@@ -170,6 +191,7 @@ export class Crew {
         if (check === 'approach') return stableCheck(s).say;
         const items = (check === 'push' ? pushCheck : takeoffCheck)(s, this.plan);
         this.send('check', { check, items });
+        this.initiative.track(check, items);
         return `${this.plan ? '' : 'No flight plan loaded, so the altitudes could not be compared.\n'}${summary(items, 'Everything passes.')}\n${items.map(i => `${i.ok === null ? 'UNKNOWN' : i.ok ? 'OK' : 'NOT OK'} ${i.id}: ${i.say}${i.fix ? ` -> ${i.fix}` : ''}`).join('\n')}`;
       },
       read_flight_computer: async () => {
@@ -201,6 +223,9 @@ export class Crew {
     if (job.turn !== undefined && job.turn !== this.turn) return;                // cut off meanwhile
     const ms = this.first && job.turn === this.first.turn ? Date.now() - this.first.startedAt : undefined;
     if (ms !== undefined) this.first = null;
+    // the window plays one after another, so count how long it will be talking
+    const secs = sound ? Buffer.byteLength(sound.pcm, 'base64') / 2 / sound.rate : job.text.length / 14;
+    this.quietAt = Math.max(this.quietAt, Date.now()) + secs * 1000;
     this.send('sound', { text: job.text, urgent: job.urgent, ms, ...(sound ?? {}) });
   }
   async prepareCallouts() { if (this.speech) for (const t of FIXED) await this.speech.speak(t, { voice: this.options.voice, keep: true }).catch(() => {}); }

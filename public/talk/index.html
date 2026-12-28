@@ -23,7 +23,7 @@
 </style>
 </head>
 <body>
-<header class="hero"><div class="t"><h1>Crew</h1><p>Your first officer. Watches and talks, touches nothing.</p></div></header>
+<header class="hero"><div class="t"><h1>Crew</h1><p>Your first officer. Watches, speaks up and answers. Touches nothing.</p></div></header>
 <main>
   <section aria-label="Talk">
     <div class="pills" id="pills" role="status"></div>
@@ -44,6 +44,7 @@
     <div class="grid2" style="margin-top:14px">
       <label>Claude model<select id="model"></select></label>
       <label>Voice<select id="voice"></select></label>
+      <label>How much I speak up<select id="talkative"><option value="quiet">Quiet: only what matters</option><option value="normal">Normal</option><option value="chatty">Chatty</option></select></label>
       <label>Talk command in X-Plane<input id="talkCommand" maxlength="100"></label>
     </div>
     <div class="acts">

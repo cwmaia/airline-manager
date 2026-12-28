@@ -107,6 +107,7 @@ Once: `npm run talk:setup` installs the speech engine in `voice/` and two models
 - `src/bridge/xplane/watch.js` turns dataref names into plain values. A value that can't be read is left out.
 - `src/crew/voice/checks.js` holds the checks as plain functions: `pushCheck(state, plan)`, `takeoffCheck`, `cabinCheck(state, fieldFt)`, `stableCheck`. Items are `{ id, ok, say, fix }` where `ok` is `true`, `false` or `null` for "couldn't be checked"; never treat `null` as a pass.
 - `src/crew/voice/callouts.js` makes the spoken callouts from fixed rules, so they work without Claude or the internet.
+- `src/crew/voice/initiative.js` decides when the crew speaks up unasked. Fixed rules pick the moment and the tasks, and watch until each task is done; Claude finds the words. Nothing during takeoff, landing or below 3,000 ft above the ground.
 - Another program can have lines spoken by appending `{"t": <ms>, "text": "..."}` lines to `~/.afk-crew/copilot-feed.jsonl`.
 
 ### Airliners: Boeing 737-800 and Airbus A330-300

@@ -9,9 +9,11 @@ const home = mkdtempSync(join(tmpdir(), 'talk-'));
 process.env.CREW_SETTINGS = join(home, 'settings.json');
 const { pushCheck, takeoffCheck, cabinCheck, stableCheck, summary } = await import('../src/crew/voice/checks.js');
 const { Callouts } = await import('../src/crew/voice/callouts.js');
+const { Initiative } = await import('../src/crew/voice/initiative.js');
 const { sentences, speakable } = await import('../src/crew/voice/words.js');
 const { Brain, TOOLS } = await import('../src/crew/voice/brain.js');
 const { describe } = await import('../src/crew/voice/describe.js');
+const { Crew } = await import('../src/crew/voice/crew.js');
 const { createTalkServer } = await import('../src/crew/voice/server.js');
 const { fakeXPlane } = await import('./helpers/fake-xplane.js');
 
@@ -108,6 +110,63 @@ test('an unstable approach says why, and a freeze or restored flight stays quiet
   assert.equal(stableCheck({}).ok, null);
 });
 
+// Runs the rules once a second; returns what was started, with the time.
+function talkative(ini, legs, start, plan) {
+  let s = { ...GOOD, simTime: 0, gsKt: 0, vsFpm: 0, altFt: 477, aglFt: 0, onGround: true, engines: [false, false], beacon: false, lat: 44.88, lon: -63.51, ...start };
+  const out = []; let now = 1e6;
+  for (const { secs, ...to } of legs) {
+    const from = s;
+    for (let i = 1; i <= secs; i++) {
+      s = { ...from, simTime: from.simTime + i };
+      for (const [n, v] of Object.entries(to)) s[n] = typeof v === 'number' && typeof from[n] === 'number' ? from[n] + (v - from[n]) * i / secs : v;
+      const m = ini.feed(s, plan, { now: now += 1000 });
+      if (m) out.push({ ...m, s });
+    }
+  }
+  return out;
+}
+const TRIP = { ...PLAN, arrRunway: { id: '05' }, waypoints: [{ elev: 477, lat: 44.88, lon: -63.51 }, { elev: 569, lat: 43.68, lon: -79.63 }] };
+
+test('the crew hands over a task, reminds, and says thank you when it is done', () => {
+  const open = { ...shut, aft_Cargo: 1 };
+  const out = talkative(new Initiative(), [{ secs: 10 }, { secs: 200, beacon: true, doors: open }, { secs: 5, doors: shut }], {}, TRIP);
+  assert.match(out[0].brief, /at the gate/);
+  assert.match(out[1].brief, /aft cargo door open \(Close the aft cargo door\).*Ask the captain/);
+  assert.match(out[1].fallback, /Captain.*Close the aft cargo door/);
+  assert.match(out[2].brief, /still open: Close the aft cargo door/);
+  assert.equal(out[3].say, 'Thank you. All doors closed. That was the last one.');
+  assert.equal(out.length, 4);
+});
+
+const FLIGHT = [
+  { secs: 10 }, { secs: 60, beacon: true }, { secs: 60, engines: [true, true] }, { secs: 90, gsKt: 15 }, { secs: 30, gsKt: 145 }, { secs: 1, onGround: false, vsFpm: 2000 },
+  { secs: 900, altFt: 36000, aglFt: 35500, gsKt: 440, lon: -66 }, { secs: 5, vsFpm: 0 }, { secs: 4800, lon: -77 }, { secs: 5, vsFpm: -2000 }, { secs: 1500, altFt: 700, aglFt: 130, gsKt: 145, lon: -79.6 },
+  { secs: 1, onGround: true, aglFt: 0 }, { secs: 40, gsKt: 15, vsFpm: 0 }, { secs: 60, gsKt: 0 }, { secs: 60, engines: [false, false] },
+];
+const AGAIN = [...FLIGHT, { secs: 30, beacon: false }, { secs: 30, beacon: true }];
+test('it speaks up through a whole flight, but never in the takeoff or landing', () => {
+  const out = talkative(new Initiative(), FLIGHT, {}, TRIP), briefs = out.map(m => m.brief);
+  const order = [/at the gate/, /beacon is on/, /engines are running/, /through ten thousand/, /levelled off/, /descent starts soon.*CYYZ.*runway 05/, /below ten thousand/, /have landed.*2000 feet per minute/, /engines off/];
+  let i = 0;
+  for (const b of briefs) if (order[i]?.test(b)) i++;
+  assert.equal(i, order.length, briefs.join('\n'));
+  assert.equal(briefs.filter(b => /quiet for a while/.test(b)).length, 3);
+  for (const { s } of out) assert.ok(s.onGround ? s.gsKt <= 35 : s.aglFt >= 3000);
+  assert.match(talkative(new Initiative(), AGAIN, {}, TRIP).at(-1).brief, /beacon is on/);
+  const quiet = talkative(new Initiative({ level: 'quiet' }), FLIGHT, {}, TRIP).map(m => m.brief);
+  assert.equal(quiet.length, 3);
+  assert.ok(!quiet.some(b => /quiet for a while|at the gate/.test(b)));
+});
+
+test('it waits until nobody is talking, and drops what is out of date', () => {
+  const ini = new Initiative(), s = { ...GOOD, simTime: 0, gsKt: 0, vsFpm: 0, altFt: 477, aglFt: 0, onGround: true, engines: [false, false], beacon: false };
+  for (let t = 0; t < 20; t++) assert.equal(ini.feed({ ...s, simTime: t }, TRIP, { free: false, now: t * 1000 }), null);
+  assert.match(ini.feed({ ...s, simTime: 21 }, TRIP, { now: 21000 }).brief, /at the gate/);
+  const late = new Initiative();
+  for (let t = 0; t < 20; t++) late.feed({ ...s, simTime: t }, TRIP, { free: false, now: t * 1000 });
+  assert.equal(late.feed({ ...s, simTime: 400 }, TRIP, { now: 400000 }), null);
+});
+
 test('answers are split into sentences and made easy to say', () => {
   assert.deepEqual(sentences('Not yet. The door is open. Clo'), [['Not yet.', 'The door is open.'], 'Clo']);
   assert.deepEqual(sentences('Trim 5.2 units'), [[], 'Trim 5.2 units']);
@@ -140,6 +199,31 @@ test('Claude has only looking tools, and bad tool input is refused', async () =>
   assert.deepEqual(ran, ['push']);
   assert.equal(b.messages[6].content[0].is_error, true);
   assert.ok(Math.abs(b.cost - 4 * (100 * 2 + 1000 * 0.1 + 50 * 10) / 1e6) < 1e-9);
+});
+
+test('a moment is marked, so Claude does not take it for the captain', async () => {
+  const client = fakeClient([{ text: 'Captain, could you close the aft cargo door?' }]);
+  const heard = [];
+  await new Brain({ client, tools: {} }).ask('The beacon is on.', 'S', t => heard.push(t), undefined, { moment: true });
+  assert.match(client.asked[0].messages[0].content, /^\[MOMENT\] The beacon is on/);
+  assert.deepEqual(heard, ['Captain, could you close the aft cargo door?']);
+});
+
+test('without a key the crew still speaks up, from fixed words', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'talk-')), sim = await fakeXPlane({ values: { '737u/doors/aft_Cargo': 1 } });
+  writeFileSync(process.env.CREW_SETTINGS, JSON.stringify({ xplane: { host: '127.0.0.1', port: sim.port, folder: dir } }));
+  const lines = [], crew = new Crew({ home: dir, send: (type, d) => type === 'line' && lines.push(d.text) });
+  crew.options.talkative = crew.initiative.level = 'quiet';
+  t.after(() => { crew.close(); sim.close(); });
+  crew.run();
+  await wait(() => crew.watch);
+  // X-Plane's clock runs on while the beacon is on
+  const clock = setInterval(() => sim.set({ 'sim/time/total_running_time_sec': 100 + (Date.now() % 1e6) / 100 }), 200);
+  t.after(() => clearInterval(clock));
+  await wait(() => lines.some(l => /Captain, before we go: Close the aft cargo door/.test(l)), 8000);
+  sim.set({ '737u/doors/aft_Cargo': 0 });
+  await wait(() => lines.some(l => /^Thank you\. All doors closed/.test(l)), 4000);
+  assert.deepEqual(sim.writes, []);
 });
 
 test('interrupting an answer keeps the conversation valid', async () => {

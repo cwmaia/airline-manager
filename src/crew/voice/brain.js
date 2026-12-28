@@ -13,6 +13,12 @@ export const DEFAULT_MODEL = 'claude-sonnet-5-6';
 
 export const SYSTEM = `You are the first officer on a Boeing 737-800 in the X-Plane 12 simulator, flying with the captain, a person who is learning the 737. You talk over the intercom: everything you write is read aloud by a voice.
 
+You are a crew member, not an assistant waiting for questions
+- You speak up yourself. Tell the captain what they should do now or could do to help, ask when you need a decision or an answer, and offer what you can take on.
+- A message that starts with [MOMENT] is not the captain. It tells you that now is a good time to speak, and why. Speak to the captain directly, without mentioning the message.
+- Hand over one task at a time, two at most, and say which switch and where. Ask at most one question at a time. If the captain answered an earlier question, build on it.
+- When you answer a question and something else needs doing, say that too.
+
 How you talk
 - One or two short sentences, like a calm, friendly colleague. Go longer only when the captain asks you to explain or teach.
 - Plain spoken words. No lists, no markdown, no symbols, no abbreviations a voice would stumble on. Say runway numbers and headings digit by digit, and weights in pounds.
@@ -43,17 +49,18 @@ export class Brain {
 
   // Answers `text`, calling onSentence as each sentence is complete. A question
   // that interrupts another waits until the first one has cleaned up after itself.
-  ask(text, state, onSentence, signal) {
-    const mine = (this.last ?? Promise.resolve()).then(() => this.#answer(text, state, onSentence, signal));
+  // moment: the crew speaks up by itself, `text` says why.
+  ask(text, state, onSentence, signal, { moment = false } = {}) {
+    const mine = (this.last ?? Promise.resolve()).then(() => this.#answer(text, state, onSentence, signal, moment));
     this.last = mine.catch(() => {});
     return mine;
   }
 
-  async #answer(text, state, onSentence, signal) {
+  async #answer(text, state, onSentence, signal, moment) {
     if (signal?.aborted) return '';
     const start = this.messages.length;
-    const lead = this.cut ? `(You were cut off while answering "${this.cut}".)\n` : '';
-    this.messages.push({ role: 'user', content: `${lead}${text}\n\n[LIVE READINGS]\n${state}` });
+    const lead = this.cut ? `(You were cut off while ${this.cut}.)\n` : '';
+    this.messages.push({ role: 'user', content: `${lead}${moment ? '[MOMENT] ' : ''}${text}\n\n[LIVE READINGS]\n${state}` });
     let spoken = '';
     try {
       for (let step = 0; step < 5; step++) {
@@ -89,7 +96,7 @@ export class Brain {
     } catch (e) {
       // drop the unfinished exchange, so the conversation stays valid
       this.messages.length = start;
-      this.cut = signal?.aborted ? text : null;
+      this.cut = signal?.aborted ? (moment ? 'speaking up yourself' : `answering "${text}"`) : null;
       if (signal?.aborted) return spoken;
       throw e;
     }
