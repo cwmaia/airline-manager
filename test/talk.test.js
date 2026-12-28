@@ -18,7 +18,7 @@ const { Initiative } = await import('../src/crew/voice/initiative.js');
 const { sentences, speakable } = await import('../src/crew/voice/words.js');
 const { Brain, TOOLS } = await import('../src/crew/voice/brain.js');
 const { describe } = await import('../src/crew/voice/describe.js');
-const { run, sessionId } = await import('../src/crew/voice/notebook.js');
+const { Notebook, run, sessionId } = await import('../src/crew/voice/notebook.js');
 const { Memory } = await import('../src/crew/voice/memory.js');
 const { Crew, isStop } = await import('../src/crew/voice/crew.js');
 const { hearOrder, hearOrders, makeOrder, yesOrNo } = await import('../src/crew/voice/orders.js');
@@ -682,4 +682,15 @@ test('voice only: a radio to the flying program and the project, with nothing of
   await crew.ask('And the weather at home?'); assert.equal(said.pop(), 'That did not get through to Claude.');
   line.state(true, 'final'); await wait(() => crew.flyer.flying); line.close(); await wait(() => said.length === 3);
   assert.equal(said[2], 'The flying program has stopped.');
+});
+
+test('a line written during a sync does not stop it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'talk-')), far = join(dir, 'far.git'), book = join(dir, 'notebook'), git = (...a) => run('git', a, { cwd: book });
+  await run('git', ['init', '-q', '--bare', '-b', 'main', far]); await run('git', ['clone', '-q', far, book]);
+  writeFileSync(join(book, 'conversation.jsonl'), '1\n');
+  await git('add', '.'); await git('-c', 'user.name=a', '-c', 'user.email=a@b', 'commit', '-qm', 'a'); await git('push', '-q', '-u', 'origin', 'HEAD:main');
+  let late = 1;
+  const notes = new Notebook(book, { exec: (cmd, args, o) => { if (args.includes('pull') && late-- > 0) writeFileSync(join(book, 'conversation.jsonl'), '1\n2\n'); return run(cmd, args, o); } });
+  assert.equal(await notes.sync(), true);
+  assert.equal(await run('git', ['show', 'main:conversation.jsonl'], { cwd: far }), '1\n2\n');
 });

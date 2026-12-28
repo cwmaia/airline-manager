@@ -38,14 +38,18 @@ export class Notebook {
   }
   async #sync() {
     if (!this.linked) return false;
+    // a line written while git works stops the pull: write that one down too and go again
+    for (let i = 0; ; i++) try { await this.#commitAndPull(); break; } catch (e) { if (i === 2 || !/unstaged changes/i.test(e.message)) throw e; }
+    if ((await this.#git('rev-list', '--count', '@{u}..HEAD')).trim() !== '0') await this.#git('push', '--quiet');
+    return true;
+  }
+  async #commitAndPull() {
     const files = OURS.filter(f => existsSync(join(this.dir, f)));
     if (files.length) {
       await this.#git('add', '--', ...files);
       if ((await this.#git('status', '--porcelain', '--', ...files)).trim()) await this.#git('-c', 'user.name=Crew app', '-c', 'user.email=crew@localhost', 'commit', '-m', 'Cockpit notes', '--', ...files);
     }
     await this.#git('-c', 'user.name=Crew app', '-c', 'user.email=crew@localhost', 'pull', '--rebase', '--quiet');
-    if ((await this.#git('rev-list', '--count', '@{u}..HEAD')).trim() !== '0') await this.#git('push', '--quiet');
-    return true;
   }
 
   // Sends a question into the project. The answer arrives later through answers().
