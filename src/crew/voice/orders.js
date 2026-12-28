@@ -5,13 +5,11 @@ const refuse = m => { throw new Error(m); };
 const digits = n => String(n).split('').join(' ');
 const spoken = rwy => `${rwy.replace(/\D/g, '').split('').join(' ')}${{ L: ' left', R: ' right', C: ' centre' }[rwy.slice(-1)] ?? ''}`;
 const number = (v, lo, hi, what) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n >= lo && n <= hi ? n : refuse(`${what} must be between ${lo} and ${hi}`); };
-const place = o => {
-  const airport = o.airport === undefined ? undefined : String(o.airport).toUpperCase(), runway = o.runway === undefined ? undefined : String(o.runway).toUpperCase().replace(/^(\d)(?!\d)/, '0$1');
-  if (airport !== undefined && !/^[A-Z][A-Z0-9]{2,3}$/.test(airport)) refuse('Give the airport by its code');
-  if (runway !== undefined && !/^(0[1-9]|[12]\d|3[0-6])[LRC]?$/.test(runway)) refuse('There is no such runway number');
-  if (!airport && !runway) refuse('Say which airport or runway');
-  return { ...(airport ? { airport } : {}), ...(runway ? { runway } : {}) };
-};
+const airport = v => { const a = String(v).toUpperCase(); return /^[A-Z][A-Z0-9]{3}$/.test(a) ? a : refuse('Give the airport by its four letter code'); };
+const runway = v => { const r = String(v).toUpperCase().replace(/^(\d)(?!\d)/, '0$1'); return /^(0[1-9]|[12]\d|3[0-6])[LRC]?$/.test(r) ? r : refuse('There is no such runway number'); };
+const some = (o, kinds) => Object.fromEntries(Object.entries(kinds).filter(([k]) => o[k] !== undefined && o[k] !== '').map(([k, f]) => [k, f(o[k])]));
+const TRIP = { from: airport, to: airport, dep: runway, arr: runway };       // left out: the last prepared trip, or the SimBrief plan
+const trip = o => (o.to ? ` for ${digits(o.to)}${o.arr ? `, landing on runway ${spoken(o.arr)}` : ''}` : '');
 const where = o => [o.airport && (o.name ?? digits(o.airport)), o.runway && `runway ${spoken(o.runway)}`].filter(Boolean).join(', ');
 
 // make: checks the values. ask: read back and wait for a yes. now: never waits for anything.
@@ -23,11 +21,10 @@ export const ORDERS = {
   altitude: { make: o => ({ to: Math.round(number(o.to, 1000, 41000, 'The altitude') / 100) * 100 }), read: o => `${o.to} feet` },
   speed: { make: o => ({ to: number(o.to, 110, 340, 'The speed') }), read: o => `${o.to} knots` },
   resume: { make: () => ({}), read: () => 'Back to the planned route' },
-  prepare: { make: () => ({}) },
-  takeoff: { make: () => ({}), ask: () => 'Take off now?' },
-  land: { make: o => ({ ...place(o), ...(o.name ? { name: String(o.name).slice(0, 40) } : {}) }), ask: o => `Land at ${where(o)}?` },
+  prepare: { make: o => some(o, TRIP) },
+  takeoff: { make: o => some(o, TRIP), ask: o => `Take off now${trip(o)}?` },
+  land: { make: o => ({ ...some(o, { airport, name: v => String(v).slice(0, 40) }), runway: runway(o.runway ?? refuse('Say which runway to land on')) }), ask: o => `Land at ${where(o)}?` },
   taxi: { make: o => ({ to: String(o.to ?? '').slice(0, 40) || refuse('Say where to taxi') }), ask: o => `Taxi to ${o.to}?` },
-  engines: { make: o => ({ to: ['start', 'shutdown'].includes(o.to) ? o.to : refuse('Say start or shut down') }), ask: o => (o.to === 'start' ? 'Start the engines?' : 'Shut down the engines?') },
   status: { make: () => ({}) },
   stop: { make: () => ({}), now: true },
   go_around: { make: () => ({}), now: true },

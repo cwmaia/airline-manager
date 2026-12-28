@@ -3,7 +3,7 @@
 // out as a message to the project's cloud session, answers come back as files.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const SESSION = /^(?:https:\/\/claude\.ai\/code\/)?((?:session|cse)_[A-Za-z0-9]{10,60})$/;
@@ -23,12 +23,14 @@ export function run(cmd, args, { cwd, input = '', timeout = 60_000 } = {}) {
   });
 }
 
+const OURS = ['logbook.jsonl', 'conversation.jsonl'];             // the only files this app writes
+
 export class Notebook {
-  constructor(dir, { exec = run } = {}) { this.dir = dir; this.exec = exec; this.waiting = new Map(); this.busy = Promise.resolve(); }
+  constructor(dir, { exec = run } = {}) { this.dir = dir; this.exec = exec; this.waiting = new Map(); this.busy = Promise.resolve(); this.told = new Set(this.#messages()); }
   get linked() { return existsSync(join(this.dir, '.git')); }
   #git(...args) { return this.exec('git', args, { cwd: this.dir }); }
 
-  // Brings both sides up to date, one sync at a time. The app only writes the logbook, so the two never edit the same file.
+  // Brings both sides up to date, one sync at a time. The app only writes the logbook and the conversation, so the two never edit the same file.
   sync() {
     const now = this.busy.then(() => this.#sync());
     this.busy = now.catch(() => {});
@@ -36,9 +38,10 @@ export class Notebook {
   }
   async #sync() {
     if (!this.linked) return false;
-    if (existsSync(join(this.dir, 'logbook.jsonl'))) {
-      await this.#git('add', '--', 'logbook.jsonl');
-      if ((await this.#git('status', '--porcelain', '--', 'logbook.jsonl')).trim()) await this.#git('-c', 'user.name=Crew app', '-c', 'user.email=crew@localhost', 'commit', '-m', 'Logbook', '--', 'logbook.jsonl');
+    const files = OURS.filter(f => existsSync(join(this.dir, f)));
+    if (files.length) {
+      await this.#git('add', '--', ...files);
+      if ((await this.#git('status', '--porcelain', '--', ...files)).trim()) await this.#git('-c', 'user.name=Crew app', '-c', 'user.email=crew@localhost', 'commit', '-m', 'Cockpit notes', '--', ...files);
     }
     await this.#git('-c', 'user.name=Crew app', '-c', 'user.email=crew@localhost', 'pull', '--rebase', '--quiet');
     if ((await this.#git('rev-list', '--count', '@{u}..HEAD')).trim() !== '0') await this.#git('push', '--quiet');
@@ -55,6 +58,17 @@ export class Notebook {
     await this.exec('claude', ['-p', '--cloud', to, '--output-format', 'json'], { input: message });
     this.waiting.set(id, { question, at: now });
     return id;
+  }
+
+  // What was said in the cockpit, so the project knows it and the captain never has to repeat it.
+  record(who, text, now = Date.now()) { if (this.linked) appendFileSync(join(this.dir, 'conversation.jsonl'), `${JSON.stringify({ t: now, who, text })}\n`); }
+
+  // What the project wants to tell the captain: one file in say/ per message, spoken once.
+  #messages() { try { return readdirSync(join(this.dir, 'say')).filter(f => f.endsWith('.md')).sort(); } catch { return []; } }
+  messages() {
+    const out = [];
+    for (const f of this.#messages()) if (!this.told.has(f)) { const text = readFileSync(join(this.dir, 'say', f), 'utf8').trim(); this.told.add(f); if (text) out.push(text.slice(0, 2000)); }
+    return out;
   }
 
   // Answers that have arrived since the last look.

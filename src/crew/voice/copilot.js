@@ -15,6 +15,8 @@ export const launch = () => { spawn(process.execPath, [SCRIPT, '--serve'], { det
 
 export class Copilot {
   constructor({ path = PIPE, start = launch, onEvent = () => {}, patience = 3000 } = {}) { Object.assign(this, { path, start, onEvent, patience }); this.jobs = new Map(); this.next = 1; this.flying = false; this.phase = null; this.socket = null; }
+  // at work from getting ready until it lets go: nothing else may move flaps, gear or dials then
+  get busy() { return this.flying || !['idle', null].includes(this.phase); }
   get linked() { return Boolean(this.socket); }
 
   #open() {
@@ -27,8 +29,8 @@ export class Copilot {
       s.on('data', d => { const lines = (rest + d).split('\n'); rest = lines.pop(); for (const l of lines) this.#read(l); });
       s.on('close', () => {
         if (this.socket !== s) return;
-        const was = this.flying;
-        this.socket = null; this.flying = false;
+        const was = this.busy;
+        this.socket = null; this.flying = false; this.phase = null;
         for (const j of this.jobs.values()) j({ ok: false, say: 'I lost the flying program before it answered' });
         this.jobs.clear();
         this.onEvent({ event: 'lost', flying: was });

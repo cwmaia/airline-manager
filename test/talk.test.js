@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { createServer } from 'node:net';
 import { mkdtempSync, writeFileSync, appendFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,6 +23,7 @@ const { Crew, isStop } = await import('../src/crew/voice/crew.js');
 const { hearOrder, makeOrder, yesOrNo } = await import('../src/crew/voice/orders.js');
 const { Copilot } = await import('../src/crew/voice/copilot.js');
 const { Hands } = await import('../src/bridge/xplane/hands.js');
+const { serve } = await import('../src/bridge/xplane/desk.js');
 const { profileFor } = await import('../src/bridge/xplane/aircraft.js');
 const { createTalkServer } = await import('../src/crew/voice/server.js');
 const { fakeXPlane } = await import('./helpers/fake-xplane.js');
@@ -273,7 +275,7 @@ test('a question goes to the project and its answer is spoken when it arrives', 
   git(other, 'add', '.'); git(other, 'commit', '-qm', 'a'); git(other, 'push', '-q', 'origin', 'HEAD:main'); git(dir, 'clone', '-q', far, book);
   const sim = await fakeXPlane(), sent = [], lines = [];
   writeFileSync(process.env.CREW_SETTINGS, JSON.stringify({ xplane: { host: '127.0.0.1', port: sim.port, folder: dir } }));
-  const client = fakeClient([use('ask_project', { question: 'Why did the cabin not pressurize?' }), { text: 'Let me ask, one moment.' }, { text: 'About the cabin: both cargo doors were open.' }]);
+  const client = fakeClient([use('ask_project', { question: 'Why did the cabin not pressurize?' }), { text: 'Let me ask, one moment.' }, { text: 'About the cabin: both cargo doors were open.' }, { text: 'By the way, the new landing code is ready.' }]);
   const exec = async (cmd, args, o) => { if (cmd !== 'claude') return run(cmd, args, o); sent.push({ args, input: o.input }); return '{"ok":true}'; };
   const crew = new Crew({ home: dir, exec, makeBrain: o => new Brain({ ...o, client }), send: (type, d) => type === 'line' && lines.push(d.text) });
   t.after(() => { crew.close(); sim.close(); });
@@ -287,10 +289,14 @@ test('a question goes to the project and its answer is spoken when it arrives', 
   const id = sent[0].input.match(/question (\w+)\]/)[1];
   assert.match(client.asked[0].system, /Carry on teaching pressurization/);
   await wait(() => { git(other, 'pull', '-q', 'origin', 'main'); return existsSync(join(other, 'logbook.jsonl')); }, 6000);
+  assert.match(readFileSync(join(other, 'conversation.jsonl'), 'utf8'), /"who":"captain","text":"Ask the project why/);
+  mkdirSync(join(other, 'say')); writeFileSync(join(other, 'say', '1.md'), 'The new landing code is ready.');
   mkdirSync(join(other, 'answers')); writeFileSync(join(other, 'answers', `${id}.md`), 'Both cargo doors were open.');
   git(other, 'add', '.'); git(other, 'commit', '-qm', 'b'); git(other, 'push', '-q', 'origin', 'HEAD:main');
   await wait(() => lines.includes('About the cabin: both cargo doors were open.'), 12000);
   assert.match(client.asked.at(-1).messages.at(-1).content, /\[MOMENT\] The project answered.*Both cargo doors were open/);
+  assert.match(crew.news[0].brief, /from the project.*The new landing code is ready/);
+  assert.equal(crew.notebook.messages().length, 0);
 });
 
 // A stand-in for the flying program at the other end of the pipe.
@@ -324,6 +330,8 @@ test('plain orders are understood without Claude, doubtful ones are not', () => 
   assert.throws(() => hearOrder('Heading 400'), /between 0 and 360/);
   assert.throws(() => hearOrder('Climb to 90000 feet'), /between 1000 and 41000/);
   assert.throws(() => makeOrder({ do: 'position' }), /no such order/); assert.throws(() => makeOrder({ do: 'constructor' }), /no such order/);
+  assert.throws(() => makeOrder({ do: 'land', airport: 'BIKF' }), /which runway/i);
+  assert.deepEqual(makeOrder({ do: 'takeoff', from: 'bikf', to: 'birk', dep: '19', arr: '1' }), { do: 'takeoff', from: 'BIKF', to: 'BIRK', dep: '19', arr: '01' });
   assert.deepEqual(makeOrder({ do: 'land', airport: 'bikf', runway: '1', name: 'Keflavik' }), { do: 'land', airport: 'BIKF', runway: '01', name: 'Keflavik' });
   assert.equal(yesOrNo('Yes, please.'), true); assert.equal(yesOrNo('No, wait'), false); assert.equal(yesOrNo('Yes but to Keflavik'), null);
 });
@@ -338,8 +346,8 @@ test('small orders are done at once, big ones wait for a yes', async t => {
   await crew.ask('No'); await crew.ask('Yes'.replace('Yes', 'go around')); assert.equal(sim.got.at(-1).do, 'go_around'); assert.equal(sim.got.length, 2);
   await crew.ask('Cleared for takeoff'); await crew.ask('Affirmative'); assert.equal(sim.got.at(-1).do, 'takeoff');
   // when I have just reported ready, the words themselves are the yes
-  sim.news({ event: 'state', flying: false, phase: 'ready', say: 'Ready for takeoff' }); await wait(() => flyer.phase === 'ready');
-  await crew.ask('Cleared for takeoff'); assert.equal(sim.got.length, 4); assert.ok(said.includes('Ready for takeoff'));
+  sim.news({ event: 'done', job: 'check', ok: true }); await wait(() => crew.readyAt);
+  await crew.ask('Cleared for takeoff'); assert.equal(sim.got.length, 4); assert.ok(said.some(x => /^We are ready/.test(x)));
   await crew.ask('Stop!'); assert.equal(sim.got.at(-1).do, 'stop');
   // the program may refuse, and the reason is spoken
   sim.news({ event: 'state', flying: true }); await wait(() => flyer.flying);
@@ -392,6 +400,20 @@ test('hands move only what is safe, and read it back', async () => {
   assert.match((await go({ do: 'altitude', to: 1000 })).say, /above the ground/); assert.equal((await go({ do: 'altitude', to: 8000 })).say, 'Climbing');
   assert.equal((await go({ do: 'speed', to: 300 })).ok, false); assert.equal((await go({ do: 'speed', to: 200 })).ok, true);
   assert.match((await go({ do: 'lights', light: 'taxi', to: 'on' }, { ...s, paused: true })).say, /paused/);
+});
+
+test('the crew and the real order desk understand each other', async t => {
+  const path = join(mkdtempSync(join(tmpdir(), 'desk-')), 's'), jobs = [];
+  const { server } = await serve(path, { other: () => null, start: args => { const c = Object.assign(new EventEmitter(), { args, connected: true, got: [], send(m) { c.got.push(m); if (m.do !== 'mine') c.emit('message', { id: m.id, ok: true, say: 'Turning.' }); } }); jobs.push(c); return c; } });
+  const flyer = new Copilot({ path, start: () => {} }), { crew, said } = await crewWith({ flyer });
+  t.after(() => { crew.close(); server.close(); });
+  await flyer.join(); await wait(() => flyer.phase === 'idle'); assert.equal(flyer.busy, false);
+  crew.readyAt = Date.now();
+  await crew.ask('Cleared for takeoff'); assert.equal(jobs.length, 1); assert.match(said.at(-1), /we go in 20 seconds/);
+  await wait(() => flyer.busy);
+  await crew.ask('Flaps five'); assert.match(said.at(-1), /set the flaps myself/);
+  jobs[0].emit('message', { event: 'state', flying: true, phase: 'cruise' }); await wait(() => flyer.flying);
+  await crew.ask('Heading two seven zero'); assert.equal(jobs[0].got.at(-1).value, 270); assert.equal(said.at(-1), 'Heading 2 7 0. Turning.');
 });
 
 test('"stop" is an order, a question about stopping is not', () => {

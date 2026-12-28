@@ -184,14 +184,15 @@ export class Crew {
     return { text, ms: Date.now() - t };
   }
 
-  // Keeps the shared notebook up to date: often while a question is out, otherwise once a minute.
+  // Keeps the shared notebook up to date: often while a question is out, every 15 seconds in flight, otherwise once a minute.
   async #share() {
     if (!this.notebook.linked) return;
     while (!this.closed) {
       try { await this.notebook.sync(); this.shareError = null; } catch (e) { if (this.shareError !== e.message) console.error(this.shareError = e.message); }
       for (const a of this.notebook.answers()) this.news.push({ brief: `The project answered the question "${a.question}". Tell the captain, starting with what it is about. The answer: ${a.text}`, fallback: `The project answered: ${a.text}` });
+      for (const text of this.notebook.messages()) this.news.push({ brief: `This comes from the project, from yourself in the longer conversation. Tell the captain now, as your own words: ${text}`, fallback: text });
       for (const q of this.notebook.overdue(10 * 60_000)) this.news.push({ brief: `The project has not answered "${q.question}" yet after ten minutes. Tell the captain in one sentence; the answer will come when it is ready.`, fallback: 'No answer from the project yet.' });
-      for (let i = 0; i < (this.notebook.waiting.size ? 5 : 60) && !this.closed; i++) await sleep(this.tick ?? 1000);
+      for (let i = 0; i < (this.notebook.waiting.size ? 5 : this.watch?.state().onGround === false || this.flyer.busy ? 15 : 60) && !this.closed; i++) await sleep(this.tick ?? 1000);
     }
   }
 
@@ -222,7 +223,7 @@ export class Crew {
   // The crew starts talking itself, once nobody else is and a pause has passed.
   #speakUp(s) {
     const free = !this.holding && !this.thinking && !this.speakingNow && Date.now() > this.quietAt + 6000;
-    const copilot = this.flyer.flying || Date.now() - (this.copilotAt ?? 0) < 10 * 60_000;
+    const copilot = this.flyer.busy || Date.now() - (this.copilotAt ?? 0) < 10 * 60_000;
     const m = this.initiative.feed(s, this.plan, { free, copilot }) ?? (free && calm(s, this.plan) ? this.news.shift() : null);
     if (!m) return;
     if (m.items) { this.#note(m.items); this.send('check', { check: m.check, items: m.items }); }
@@ -233,6 +234,7 @@ export class Crew {
   async ask(text, startedAt = Date.now()) {
     this.hush();
     this.send('line', { who: 'you', text });
+    this.notebook.record('captain', text);
     if (await this.#direct(text)) return;
     return this.#think(text, { startedAt });
   }
@@ -246,7 +248,7 @@ export class Crew {
     this.captainSaid = moment ? null : text;
     this.thinking++;
     try {
-      const said = await this.brain.ask(text, describe(this.watch?.state(), { copilot: this.copilot, flying: this.flyer.flying ? this.flyer.phase ?? true : false }), s => { if (this.first?.turn === turn) this.first.thoughtMs ??= Date.now() - this.first.startedAt; if (turn === this.turn) this.say(s, { turn }); }, abort.signal, { moment });
+      const said = await this.brain.ask(text, describe(this.watch?.state(), { copilot: this.copilot, flying: this.flyer.busy ? this.flyer.phase ?? true : false }), s => { if (this.first?.turn === turn) this.first.thoughtMs ??= Date.now() - this.first.startedAt; if (turn === this.turn) this.say(s, { turn }); }, abort.signal, { moment });
       if (!said && !moment && turn === this.turn) this.say(this.pending ? question(this.pending.o) : "Sorry, I have no answer to that. Say it another way?", { turn });
     } catch (e) {
       console.error(e.message);
@@ -264,13 +266,15 @@ export class Crew {
     // a flying program that only writes the feed file can't be steered from here, and I must not fight it
     const deaf = !this.flyer.linked && Date.now() - (this.copilotAt ?? 0) < 2 * 60_000;
     try {
-      if (deaf && o.do !== 'lights') r = { ok: false, say: "The flying program that's running now doesn't take orders from me. Press control C in its window to stop it" };
+      if (deaf && o.do === 'my_controls') r = await this.flyer.order(o);            // the desk can end it
+      else if (deaf && o.do !== 'lights') r = { ok: false, say: "The flying program that's running now doesn't take orders from me. Say my controls to end it" };
       else if (now && !this.flyer.linked) r = { ok: false, say: o.do === 'my_controls' ? 'You have the controls already' : "I'm not flying, so that one is yours" };
-      else if (Hands.can.includes(o.do) && (o.do === 'lights' || !this.flyer.flying)) r = this.hands ? await this.hands.do(o, s) : { ok: false, say: this.watch ? 'I can only do that in the Zibo' : "X-Plane isn't connected" };
+      else if (Hands.can.includes(o.do) && (o.do === 'lights' || !this.flyer.busy)) r = this.hands ? await this.hands.do(o, s) : { ok: false, say: this.watch ? 'I can only do that in the Zibo' : "X-Plane isn't connected" };
       else r = await this.flyer.order(o);
     } catch (e) { console.error(e.message); r = { ok: false, say: "That didn't work, X-Plane refused it" }; }
     this.#happened(`${o.do} ${Object.entries(o).filter(([k]) => k !== 'do').map(([, v]) => v).join(' ')}: ${r.ok ? 'done' : 'NOT done'}, ${r.say}`);
     const back = readBack(o);
+    this.lastAnswer = r.say; setTimeout(() => { this.lastAnswer = null; }, 3000).unref();   // the program may say it once more
     return { ok: Boolean(r.ok), say: r.ok && back ? `${back}. ${r.say ?? ''}`.trim() : r.say ?? (r.ok ? 'Done' : "That didn't work") };
   }
   // An order that needs a yes waits here for the captain's next words.
@@ -291,7 +295,8 @@ export class Crew {
     try { o ??= hearOrder(text); } catch (e) { this.say(`${e.message}.`); return true; }
     if (!o) return false;
     // "cleared for takeoff", when I have just said that we are ready, is the yes itself
-    if (question(o) && !answer && !(o.do === 'takeoff' && this.flyer.phase === 'ready')) { this.say(this.#propose(o)); return true; }
+    if (question(o) && !answer && !(o.do === 'takeoff' && Date.now() - (this.readyAt ?? 0) < 5 * 60_000)) { this.say(this.#propose(o)); return true; }
+    if (o.do === 'takeoff') this.readyAt = 0;
     const turn = this.turn, r = await this.#carryOut(o);
     this.say(r.say, { urgent: Boolean(ORDERS[o.do].now), turn: ORDERS[o.do].now ? undefined : turn, keep: true });
     return true;
@@ -300,7 +305,9 @@ export class Crew {
   #news(m) {
     if (m.event === 'lost') {
       if (m.flying) this.say("I've lost touch with the flying program. Watch the autopilot, and take the controls if something looks wrong.", { urgent: true });
-    } else if (typeof m.say === 'string' && m.say) {
+    } else if (m.event === 'done') {
+      if (m.job === 'check' && m.ok) { this.readyAt = Date.now(); this.say('We are ready. Say cleared for takeoff when you are.', { keep: true }); }
+    } else if (typeof m.say === 'string' && m.say && !this.lastAnswer?.startsWith(m.say.replace(/\.$/, ''))) {
       this.#happened(m.say);
       if (this.options.sayCopilot || m.important) this.say(m.say.slice(0, 200), { keep: true });
     }
@@ -336,7 +343,7 @@ export class Crew {
         return `${r.ok ? 'Done' : 'NOT done'}: ${r.say}`;
       },
       ask_project: async ({ question }) => {
-        await this.notebook.ask(this.options.project, question, describe(this.watch?.state(), { copilot: this.copilot, flying: this.flyer.flying ? this.flyer.phase ?? true : false }));
+        await this.notebook.ask(this.options.project, question, describe(this.watch?.state(), { copilot: this.copilot, flying: this.flyer.busy ? this.flyer.phase ?? true : false }));
         return 'Sent. The answer comes later and you will be told when it is there.';
       },
       read_flight_plan: () => (this.plan ? `${briefing(this.plan)}\nRoute: ${this.plan.route}\nElevations: ${this.plan.from} ${this.plan.waypoints[0].elev} ft, ${this.plan.to} ${this.plan.waypoints.at(-1).elev} ft` : this.planNote ?? 'No SimBrief plan is loaded.'),
@@ -348,6 +355,7 @@ export class Crew {
   say(text, { urgent = false, who = 'crew', turn, keep = false } = {}) {
     const job = { text, urgent, who, turn, keep };
     this.send('line', { who, text });
+    if (who === 'crew') this.notebook.record('claude', text);
     if (urgent) return void this.#voice(job);
     this.queue.push(job);
     this.#speakQueue();
