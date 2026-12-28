@@ -98,6 +98,17 @@ Speed follows the game clock, so at `TIME_SCALE=2` the C172 flies at twice its s
 
 `npm run crew` starts the crew room on http://localhost:8090 (127.0.0.1 only). Settings (SimBrief username or pilot ID, career service, X-Plane folder and web API, aircraft) are saved in `~/.afk-crew/settings.json` (override with `CREW_SETTINGS`); no passwords are stored. "Fetch latest SimBrief plan" downloads the OFP as JSON, and "Send to X-Plane" writes `Output/FMS plans/<FROM><TO>.fms` and sets fuel and payload, only while the aircraft is parked.
 
+### Talking crew
+
+`npm run talk` (or double-click `talk.cmd`) starts a first officer for the Zibo 737 who listens, answers and calls out, in a window on http://localhost:8091 (127.0.0.1 only). It reads X-Plane's web API and has no write path: Claude's tools can run a checklist, read the flight computer screen and read the SimBrief plan, nothing else.
+
+Once: `npm run talk:setup` installs the speech engine in `voice/` and two models (about 800 MB, checksums pinned) in `~/.afk-crew/models`. For a talk button in X-Plane, copy `voice/afk-crew.lua` into FlyWithLua's `Scripts` folder and bind "Talk to the crew (hold)". The Anthropic API key is entered in the window and kept in `~/.afk-crew/claude-key`; the page never gets it back.
+
+- `src/bridge/xplane/watch.js` turns dataref names into plain values. A value that can't be read is left out.
+- `src/crew/voice/checks.js` holds the checks as plain functions: `pushCheck(state, plan)`, `takeoffCheck`, `cabinCheck(state, fieldFt)`, `stableCheck`. Items are `{ id, ok, say, fix }` where `ok` is `true`, `false` or `null` for "couldn't be checked"; never treat `null` as a pass.
+- `src/crew/voice/callouts.js` makes the spoken callouts from fixed rules, so they work without Claude or the internet.
+- Another program can have lines spoken by appending `{"t": <ms>, "text": "..."}` lines to `~/.afk-crew/copilot-feed.jsonl`.
+
 ### Airliners: Boeing 737-800 and Airbus A330-300
 
 `scripts/xplane-jet.mjs` flies X-Plane's own two airliners from a SimBrief plan, and also the freeware Zibo 737-800X, which has its own buttons and flight computer (`zibo.js`; no files of the add-on are kept here).

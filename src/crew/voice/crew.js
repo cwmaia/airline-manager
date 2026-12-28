@@ -1,0 +1,209 @@
+// The talking crew: joins X-Plane, the fixed callouts, hearing, Claude and the
+// voice. It watches and talks; it has no way to move a control.
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, openSync, readSync, closeSync, unlinkSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { XPlaneClient } from '../../bridge/xplane/webapi.js';
+import { Watch } from '../../bridge/xplane/watch.js';
+import { decodeBytes } from '../../bridge/xplane/aircraft.js';
+import { Fmc } from '../../bridge/xplane/fmc.js';
+import { loadSettings } from '../settings.js';
+import { fetchLatestOfp, ofpToPlan, briefing } from '../simbrief.js';
+import { Callouts } from './callouts.js';
+import { pushCheck, takeoffCheck, cabinCheck, stableCheck, summary } from './checks.js';
+import { Brain, MODELS, DEFAULT_MODEL, plainError } from './brain.js';
+import { describe } from './describe.js';
+import { VOICES } from './speech.js';
+
+export const HOME = process.env.CREW_HOME || join(homedir(), '.afk-crew');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+export const TALK_DEFAULTS = { model: DEFAULT_MODEL, voice: 'michael', takeoffCallouts: true, sayCopilot: true, talkCommand: 'afk/crew/talk' };
+const FIXED = ['Eighty knots', 'V 1', 'Rotate', 'Positive rate', 'Ten thousand feet, climbing', 'One thousand. Stable', 'Five hundred'];
+
+export class Crew {
+  constructor({ home = HOME, speech = null, send = () => {}, fetchImpl = fetch, makeBrain = o => new Brain(o) } = {}) {
+    Object.assign(this, { home, speech, send, fetchImpl, makeBrain });
+    this.options = this.#load();
+    this.callouts = new Callouts({ takeoff: this.options.takeoffCallouts });
+    this.queue = []; this.copilot = []; this.plan = null; this.watch = null; this.turn = 0; this.closed = false; this.spent = 0;
+    this.feedPath = join(home, 'copilot-feed.jsonl');
+    this.feedAt = existsSync(this.feedPath) ? statSync(this.feedPath).size : 0;
+  }
+
+  // ---- settings and key
+  #load() { try { return { ...TALK_DEFAULTS, ...JSON.parse(readFileSync(join(this.home, 'talk.json'), 'utf8')) }; } catch { return { ...TALK_DEFAULTS }; } }
+  saveOptions(o) {
+    const next = { ...this.options };
+    if (MODELS[o.model]) next.model = o.model;
+    if (o.voice in VOICES) next.voice = o.voice;
+    for (const k of ['takeoffCallouts', 'sayCopilot']) if (typeof o[k] === 'boolean') next[k] = o[k];
+    if (/^[\w/.-]{3,100}$/.test(o.talkCommand ?? '')) next.talkCommand = o.talkCommand;
+    mkdirSync(this.home, { recursive: true });
+    writeFileSync(join(this.home, 'talk.json'), JSON.stringify(next, null, 2));
+    if (next.model !== this.options.model) this.#dropBrain();
+    if (next.talkCommand !== this.options.talkCommand) this.client?.close();
+    const newVoice = next.voice !== this.options.voice;
+    this.options = next; this.callouts.takeoff = next.takeoffCallouts;
+    if (newVoice) this.prepareCallouts();
+    return next;
+  }
+  get keyPath() { return join(this.home, 'claude-key'); }
+  #key() { try { return readFileSync(this.keyPath, 'utf8').trim(); } catch { return ''; } }
+  hasKey() { return Boolean(this.#key()); }
+  saveKey(key) {
+    const k = String(key ?? '').trim();
+    if (!/^sk-ant-[\w-]{20,}$/.test(k)) throw Object.assign(new Error('That does not look like an Anthropic API key (it starts with sk-ant-)'), { status: 400 });
+    mkdirSync(this.home, { recursive: true });
+    writeFileSync(this.keyPath, k, { mode: 0o600 });
+    this.#dropBrain();
+  }
+  forgetKey() { if (existsSync(this.keyPath)) unlinkSync(this.keyPath); this.#dropBrain(); }
+  #dropBrain() { this.spent += this.brain?.cost ?? 0; this.brain = null; }
+
+  status() {
+    return {
+      xplane: Boolean(this.watch), aircraft: this.watch?.aircraft ?? null, known: this.watch?.profile?.id === 'zibo738',
+      unread: this.watch?.missing.length ?? 0, talkButton: Boolean(this.watch?.talkReady), speech: Boolean(this.speech), key: this.hasKey(),
+      plan: this.plan ? briefing(this.plan) : null, cost: this.spent + (this.brain?.cost ?? 0), options: this.options,
+    };
+  }
+
+  // ---- X-Plane
+  async run() {
+    this.prepareCallouts();
+    this.loadPlan().catch(() => {});
+    while (!this.closed) {
+      try { await this.#fly(); } catch (e) { this.why = e.message; }
+      this.watch = null;
+      this.send('status', this.status());
+      await sleep(3000);
+    }
+  }
+  async #fly() {
+    const { host, port } = loadSettings().xplane;
+    const client = this.client = new XPlaneClient(`http://${host}:${port}`);
+    await client.connect();
+    const watch = await new Watch(client, { ptt: this.options.talkCommand, onTalk: down => this.talk(down) }).start();
+    this.watch = watch;
+    // same aircraft after a lost connection: carry on, don't repeat callouts
+    if (watch.path !== this.lastPath) { this.callouts.reset(); this.lastPath = watch.path; this.retries = 3; }
+    this.send('status', this.status());
+    try {
+      for (let i = 0; !this.closed && client.ws; i++) {
+        for (const c of this.callouts.feed(watch.state(), this.plan)) this.say(c.text, { urgent: c.priority > 1, who: 'callout' });
+        if (i % 10 === 0) this.#readFeed();
+        // another aircraft was loaded, or its plugins were still starting: look again
+        if (i % 50 === 49) {
+          const path = decodeBytes(await client.get('sim/aircraft/view/acf_relative_path'));
+          if (path !== watch.path || ((!watch.talkReady || (watch.profile && watch.missing.length)) && this.retries-- > 0)) return;
+        }
+        await sleep(100);
+      }
+    } finally { client.close(); }
+  }
+  async loadPlan() {
+    const plan = ofpToPlan(await fetchLatestOfp(loadSettings().simbrief, this.fetchImpl));
+    this.plan = plan;
+    this.send('status', this.status());
+    return plan;
+  }
+
+  // Lines the copilot program writes about what it is doing.
+  #readFeed() {
+    if (!existsSync(this.feedPath)) return;
+    const size = statSync(this.feedPath).size;
+    if (size < this.feedAt) this.feedAt = 0;
+    if (size === this.feedAt) return;
+    const buf = Buffer.alloc(Math.min(size - this.feedAt, 65536)), fd = openSync(this.feedPath, 'r');
+    try { readSync(fd, buf, 0, buf.length, this.feedAt); } finally { closeSync(fd); }
+    const end = buf.lastIndexOf(10) + 1;                    // keep a half-written line for next time
+    this.feedAt += end || (buf.length === 65536 ? buf.length : 0);
+    for (const line of buf.subarray(0, end).toString('utf8').split('\n')) {
+      let m; try { m = JSON.parse(line); } catch { continue; }
+      if (typeof m.text !== 'string' || !m.text) continue;
+      this.copilot = [...this.copilot, m.text.slice(0, 200)].slice(-4);
+      // don't fall behind when it writes a lot
+      if (this.options.sayCopilot && this.queue.length < 2) this.say(m.text.slice(0, 200), { who: 'copilot program' });
+    }
+  }
+
+  // ---- talking
+  talk(down) {
+    if (down) this.hush();
+    this.send('talk', { down });
+  }
+  hush() { this.turn++; this.abort?.abort(); this.queue = []; this.send('hush', {}); }
+
+  async heard(pcm) {
+    if (!this.speech) throw Object.assign(new Error('Speech is not installed yet: run npm run talk:setup'), { status: 409 });
+    if (pcm.length < 16000 * 2 * 0.3) return { text: '' };
+    const t = Date.now(), text = await this.speech.hear(pcm);
+    if (!/[a-z0-9]/i.test(text)) return { text: '' };
+    this.ask(text, t).catch(e => console.error(e.message));
+    return { text, ms: Date.now() - t };
+  }
+
+  async ask(text, startedAt = Date.now()) {
+    this.hush();
+    const turn = this.turn, abort = this.abort = new AbortController();
+    this.send('line', { who: 'you', text });
+    const key = this.#key();
+    if (!key && !this.brain) return this.say('I need an A P I key before I can talk. Please add it in the crew window.');
+    this.brain ??= this.makeBrain({ apiKey: key, model: this.options.model, tools: this.#tools() });
+    this.first = { turn, startedAt };
+    try {
+      await this.brain.ask(text, describe(this.watch?.state(), { copilot: this.copilot }), s => { if (turn === this.turn) this.say(s, { turn }); }, abort.signal);
+    } catch (e) {
+      console.error(e.message);
+      if (turn === this.turn) this.say(plainError(e), { turn });
+    }
+    this.send('status', this.status());
+  }
+
+  #tools() {
+    const live = () => { if (!this.watch) throw new Error('X-Plane is not connected'); return this.watch.state(); };
+    return {
+      run_check: ({ check }) => {
+        const s = live();
+        if (!s.known) return 'No checklist for this aircraft yet, only for the Zibo 737.';
+        if (check === 'cabin') return cabinCheck(s, this.plan?.waypoints[0].elev).say;
+        if (check === 'approach') return stableCheck(s).say;
+        const items = (check === 'push' ? pushCheck : takeoffCheck)(s, this.plan);
+        this.send('check', { check, items });
+        return `${this.plan ? '' : 'No flight plan loaded, so the altitudes could not be compared.\n'}${summary(items, 'Everything passes.')}\n${items.map(i => `${i.ok === null ? 'UNKNOWN' : i.ok ? 'OK' : 'NOT OK'} ${i.id}: ${i.say}${i.fix ? ` -> ${i.fix}` : ''}`).join('\n')}`;
+      },
+      read_flight_computer: async () => {
+        live();
+        const style = this.watch.profile?.fmc;
+        if (!style) return 'This aircraft has no flight computer I can read.';
+        return (await new Fmc(this.watch.x, style).screen()).join('\n');
+      },
+      read_flight_plan: () => (this.plan ? `${briefing(this.plan)}\nRoute: ${this.plan.route}\nElevations: ${this.plan.from} ${this.plan.waypoints[0].elev} ft, ${this.plan.to} ${this.plan.waypoints.at(-1).elev} ft` : 'No SimBrief plan is loaded.'),
+    };
+  }
+
+  // Sentences wait their turn. An urgent callout doesn't: its sound is ready
+  // from the start, and the window plays it over anything else.
+  say(text, { urgent = false, who = 'crew', turn } = {}) {
+    const job = { text, urgent, who, turn };
+    this.send('line', { who, text });
+    if (urgent) return void this.#voice(job);
+    this.queue.push(job);
+    this.#speakQueue();
+  }
+  async #speakQueue() {
+    if (this.speakingNow) return;
+    this.speakingNow = true;
+    try { while (this.queue.length) await this.#voice(this.queue.shift()); } finally { this.speakingNow = false; }
+  }
+  async #voice(job) {
+    const sound = this.speech && await this.speech.speak(job.text, { voice: this.options.voice, keep: FIXED.includes(job.text) }).catch(e => (console.error(e.message), null));
+    if (job.turn !== undefined && job.turn !== this.turn) return;                // cut off meanwhile
+    const ms = this.first && job.turn === this.first.turn ? Date.now() - this.first.startedAt : undefined;
+    if (ms !== undefined) this.first = null;
+    this.send('sound', { text: job.text, urgent: job.urgent, ms, ...(sound ?? {}) });
+  }
+  async prepareCallouts() { if (this.speech) for (const t of FIXED) await this.speech.speak(t, { voice: this.options.voice, keep: true }).catch(() => {}); }
+
+  close() { this.closed = true; this.client?.close(); this.abort?.abort(); }
+}
