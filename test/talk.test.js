@@ -580,6 +580,7 @@ test('the same crew flies in Flight Simulator, through the program that flies th
   await crew.ask('Climb to 13000 feet'); assert.match(said.at(-1), /did not work: no power/);
   await wait(() => crew.watch.state().paused === true);                                 // the simulator's clock stands still
   await crew.ask('You have the controls'); assert.match(said.at(-1), /can't do that/);        // only what this program can do
+  line.hello({ aircraft: 'Cessna 172', can: ['heading', 'altitude', 'resume'] }); await wait(() => crew.watch.can.includes('resume'));   // a new list, without joining again
   clearInterval(beat); line.state(true, 'cruise'); await wait(() => crew.flyer.flying);
   await wait(() => crew.watch.state().altFt === undefined, 5000);                       // old readings are not shown as now
   line.close(); await wait(() => said.some(x => /lost touch/.test(x))); await wait(() => !crew.watch);
