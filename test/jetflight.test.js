@@ -78,7 +78,7 @@ class FakeJet {
       const g = onLeg(this.arr, this.arr.far, s), toStation = 1.6 - g.along;
       const inRange = -g.along < 25 && g.along < 0.2;
       this.locHdef = inRange ? Math.atan2(g.right, toStation) * 180 / Math.PI : 9;
-      this.gsDef = inRange ? (3 - Math.atan2((this.alt - this.elevFt) / 6076, 0.16 - g.along) * 180 / Math.PI) / 0.28 : 9;
+      this.gsDef = inRange ? ((this.slope ?? 3) - Math.atan2((this.alt - this.elevFt) / 6076, 0.16 - g.along) * 180 / Math.PI) / 0.28 : 9;
       const c = bearingDeg(this.arr, this.arr.far);
       if (a.apr && a.loc === 1 && Math.abs(this.locHdef) < 1.5) { a.loc = 2; a.hdg = a.gpss = 0; }
       if (!this.deadGs && a.apr && a.loc === 2 && a.gs === 1 && Math.abs(this.gsDef) < 0.3) { a.gs = 2; a.alt = a.vs = a.flc = 0; }
@@ -94,7 +94,7 @@ class FakeJet {
       }
       bankT = trk !== undefined ? clamp(wrap(trk - s.trk) * 1.2, -25, 25) : a.hdg ? clamp(wrap(this.d.heading - this.hdg) * 1.2, -25, 25) : 0;
       if ((a.vs || a.flc) && Math.abs(this.alt - this.d.altitude) < Math.max(60, Math.abs(s.vs) / 8)) { a.vs = a.flc = 0; a.alt = 2; this.hold = this.d.altitude; }
-      const vsT = a.gs === 2 ? -Math.tan(3 * Math.PI / 180) * s.gs * 101.27 - this.gsDef * -250 * 1 : a.alt ? clamp((this.hold - this.alt) * 5, -1200, 1200) : a.vs ? this.d.vs : null;
+      const vsT = a.gs === 2 ? -Math.tan((this.slope ?? 3) * Math.PI / 180) * s.gs * 101.27 - this.gsDef * -250 * 1 : a.alt ? clamp((this.hold - this.alt) * 5, -1200, 1200) : a.vs ? this.d.vs : null;
       this.pc ??= s.pitch;
       if (vsT !== null) this.pc += clamp((vsT - s.vs) * 0.0015, -1.5, 1.5) * dt;
       else if (a.flc) this.pc += clamp((s.ias - this.d.speed) * 0.08 + (s.ias - (this.li ?? s.ias)) / dt * 0.5, -1.5, 1.5) * dt;   // pulls as hard as it takes
@@ -159,7 +159,7 @@ class FakeJet {
 const runway = (id, lat, lon, course, nm = 1.6) => { const e = { id, lat, lon, displacedM: 0 }; return { ...e, far: offsetNm(e, course, nm) }; };
 
 // Flies a whole trip and returns what happened.
-function fly({ arrNm = 1.6, id = 'b738', depCourse = 119, arrCourse = 160, legsNm = 200, routeBrg = 180, massKg, cruiseFt = 33000, ils = true, wind, broken, setup, each, maxMin = 90 } = {}) {
+function fly({ glideDeg, arrNm = 1.6, id = 'b738', depCourse = 119, arrCourse = 160, legsNm = 200, routeBrg = 180, massKg, cruiseFt = 33000, ils = true, wind, broken, setup, each, maxMin = 90 } = {}) {
   const p = profile(id); massKg ??= id === 'a333' ? 190000 : 64000;
   const dep = runway('12', -5.76, -35.38, depCourse, 1.9);
   const far = offsetNm(dep, routeBrg, legsNm);
@@ -168,7 +168,7 @@ function fly({ arrNm = 1.6, id = 'b738', depCourse = 119, arrCourse = 160, legsN
   const plan = { from: 'SBSG', to: 'SBXX', cruiseFt, waypoints: [{ ident: 'SBSG', ...dep }, mid(0.2), mid(0.5), mid(0.75), { ident: 'SBXX', ...arr }] };
   const jet = new FakeJet({ p, dep, arr, elevFt: 200, massKg, wind, broken });
   jet.fmsLegs = plan.waypoints;
-  const flight = new JetFlight({ profile: p, plan, dep, arr, arrElevFt: 200, crew: jet.crew(), massKg, ils: ils ? { ident: 'ITST', freq: 11030, hasGlideslope: true } : null });
+  const flight = new JetFlight({ profile: p, plan, dep, arr, arrElevFt: 200, crew: jet.crew(), massKg, ils: ils ? { ident: 'ITST', freq: 11030, hasGlideslope: true, glideDeg } : null });
   setup?.(jet, flight);
   const dt = 0.05; let maxAlt = 0, n = 0;
   while (flight.phase !== 'done' && jet.t < maxMin * 60) {
@@ -467,6 +467,8 @@ test('localizer rows give frequency and both courses', async () => {
   mkdirSync(join(dir, 'Custom Data'));
   writeFileSync(join(dir, 'Custom Data', 'earth_nav.dat'), `I\n1200 Version\n${row}\n99\n`);
   assert.equal((await findIls(dir, 'SBJP', '16')).ident, 'IJPA');
+  writeFileSync(join(dir, 'Custom Data', 'earth_nav.dat'), `I\n1200 Version\n${row}\n 6 -7.14 -34.95 217 11030 10 350160.500 IJPA SBJP SB 16 GS\n99\n`);
+  assert.equal((await findIls(dir, 'SBJP', '16')).glideDeg, 3.5);
   assert.equal(await findIls(dir, 'SBJP', '34'), null);
 });
 
@@ -697,4 +699,10 @@ test('a hop to the next airport, 20 miles away: low, slow and on the runway', ()
     goodLanding({ jet, flight, arr, text });
     if (process.env.HOP) console.log(dc, ac, (jet.t / 60).toFixed(1), 'min', flight.touchdownFpm, text);
   }
+});
+
+test('a steep 3.5 degree glideslope onto a short runway', () => {
+  const r = fly({ id: 'zibo738', arrNm: 1561 / 1852, massKg: 50000, legsNm: 120, cruiseFt: 9000, setup: jet => { jet.slope = 3.5; }, glideDeg: 3.5 });
+  assert.match(r.text, /Glideslope captured/); assert.match(r.text, /500, stable/); assert.equal(r.flight.goArounds, 0);
+  goodLanding(r);
 });

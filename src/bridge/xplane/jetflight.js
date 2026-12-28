@@ -10,7 +10,7 @@ import { distanceKm, bearingDeg } from '../../world/geo.js';
 import { planTaxi, buildPath, TaxiPilot, squeeze } from './taxi.js';
 
 const NM = 1.852, G = 9.81, KT = 0.514444, FT_M = 0.3048;
-const FT_PER_NM = Math.tan(3 * Math.PI / 180) * 6076.12;   // 3 degree path
+const ftPerNm = deg => Math.tan(deg * Math.PI / 180) * 6076.12;
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 export const wrap = d => ((d % 360) + 540) % 360 - 180;
 const norm = d => ((d % 360) + 360) % 360;
@@ -84,6 +84,7 @@ export class JetFlight {
   // nosewheel is ahead of the point X-Plane reports as our position, crew: the hands (see scripts/xplane-jet.mjs)
   constructor({ profile, plan, dep, arr, arrElevFt, ils, crew, massKg, landingMassKg, airport = null, stand = null, taxiKt, noseM = profile.taxi.noseM }) {
     Object.assign(this, { p: profile, plan, dep, arr, ils, crew, elev: arrElevFt, airport, standName: stand, taxiKt, noseM });
+    this.ftPerNm = ftPerNm(ils?.glideDeg ?? 3);   // some glideslopes are steeper
     this.cruiseFt = plan.cruiseFt;
     this.depCourse = bearingDeg(dep, dep.far);
     this.arrCourse = bearingDeg(arr, arr.far);
@@ -198,7 +199,7 @@ export class JetFlight {
   // 16 nm until the glideslope is met, and a little shallower further out to slow down.
   pathFt(nm) {
     const level = this.elev + 3000;
-    return nm > 16 ? level + (nm - 16) * 285 : Math.min(level, this.elev + nm * FT_PER_NM);
+    return nm > 16 ? level + (nm - 16) * 285 : Math.min(level, this.elev + nm * this.ftPerNm);
   }
 
   // Our own idea of the track to fly. It sequences the legs with a lead for the
@@ -443,7 +444,7 @@ export class JetFlight {
     this.targetFt = this.pathFt(nm);
     // Already on final above the platform: stay level until the glideslope comes
     // down to us, then follow it, instead of diving to the platform.
-    const glide = this.elev + nm * FT_PER_NM;
+    const glide = this.elev + nm * this.ftPerNm;
     const above = nav.final && s.alt > this.elev + 3150, onSlope = above && s.alt > glide - 100;
     if (above) this.targetFt = Math.min(s.alt, Math.max(glide, this.targetFt));
     if (s.ra < 100 && nav.final && this.flaps === this.p.approach.at(-1).flaps) return this.takeOver(s);
@@ -496,13 +497,13 @@ export class JetFlight {
       // Too high for it, or no glideslope at all: fly the same path in vertical speed.
       if (this.ils && !this.ownPath && nav.final && (!this.ils.hasGlideslope || s.alt > this.targetFt + 250)) {
         this.ownPath = true;
-        this.say('No glideslope. I am flying the 3 degree path in vertical speed.');
+        this.say('No glideslope. I am flying the path in vertical speed.');
       }
       const levelOff = !!this.ils && !this.ownPath;
       const floor = levelOff ? Math.round((this.elev + 3000) / 100) * 100 : Math.floor(this.elev / 100) * 100;
       this.crew.dial('altitude', floor);
       const err = this.targetFt - s.alt;
-      const slope = onSlope ? FT_PER_NM : nm > 16 ? 285 : nm * FT_PER_NM < 3000 ? FT_PER_NM : 0;
+      const slope = onSlope ? this.ftPerNm : nm > 16 ? 285 : nm * this.ftPerNm < 3000 ? this.ftPerNm : 0;
       const vs = clamp(-slope * s.gs / 60 + err * (nm < 16 ? 3 : 1.5), nm < 12 ? -1100 : -2800, 0);
       if (s.ap.alt === 2 && levelOff && Math.abs(s.alt - floor) < 250) { /* level at the platform, waiting for the glideslope */ }
       else if (vs < -100 || s.ap.vs > 0 || !s.ap.alt) { if (this.want('vs', s)) this.crew.dial('vs', Math.round(vs / 100) * 100); }
