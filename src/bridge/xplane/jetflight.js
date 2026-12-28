@@ -85,7 +85,7 @@ export class JetFlight {
   constructor({ profile, plan, dep, arr, arrElevFt, ils, crew, massKg, landingMassKg, airport = null, stand = null, taxiKt, noseM = profile.taxi.noseM }) {
     Object.assign(this, { p: profile, plan, dep, arr, ils, crew, elev: arrElevFt, airport, standName: stand, taxiKt, noseM });
     this.ftPerNm = ftPerNm(ils?.glideDeg ?? 3);   // some glideslopes are steeper
-    this.cruiseFt = plan.cruiseFt;
+    this.cruiseFt = this.planFt = plan.cruiseFt;
     this.depCourse = bearingDeg(dep, dep.far);
     this.arrCourse = bearingDeg(arr, arr.far);
     // where a 3 degree path crossing the threshold at 50 ft meets the runway
@@ -132,8 +132,7 @@ export class JetFlight {
     return [from, ahead, turn, ...arrivalPoints(turn, this.td, this.arrCourse), this.td];
   }
 
-  // Takes over in the air, on the leg we are closest to.
-  resumeAt(s) {
+  nearestLeg(s) {
     let best = Infinity;
     for (let i = 1; i < this.legs.length; i++) {
       const g = onLeg(this.legs[i - 1], this.legs[i], s);
@@ -141,6 +140,11 @@ export class JetFlight {
       const off = Math.hypot(g.right, Math.min(0, g.along));
       if (off < best) { best = off; this.leg = i; }
     }
+  }
+
+  // Takes over in the air, on the leg we are closest to.
+  resumeAt(s) {
+    this.nearestLeg(s);
     this.flaps = null;
     this.accelerated = true;
     this.thrustSet = true;
@@ -176,14 +180,72 @@ export class JetFlight {
   }
 
   // Not above this altitude for now (cabin trouble); null: on to the cruise level.
-  hold(ft, s) {
+  hold(ft, s, cabin = false) {
+    this.cabinHold = cabin && ft !== null;
     if (ft !== null) ft = Math.min(ft, this.cruiseFt);
     if (['takeoff', 'initial'].includes(this.phase)) { this.holdFt = ft; return; }
     if (!['climb', 'cruise'].includes(this.phase)) return;
+    // the cabin is well again, but the captain may have asked for an altitude too
+    if (ft === null && cabin && this.wish?.altitude < this.cruiseFt) ft = this.wish.altitude;
     this.holdFt = ft;
     this.phase = 'climb';
     this.crew.dial('altitude', ft ?? this.cruiseFt);
-    if (ft !== null && s.alt > 17500 && this.said.delete('std')) this.qnhBelow = 17500;
+    if (ft !== null && ft < 17500 && s.alt > 17500 && this.said.delete('std')) this.qnhBelow = 17500;
+  }
+
+  // What the captain asks for in flight. Returns { ok, say }; a refusal says why.
+  order(what, value, s) {
+    const no = say => ({ ok: false, say }), yes = say => ({ ok: true, say });
+    const enroute = this.phase === 'climb' || this.phase === 'cruise', ft = n => `${Math.round(n).toLocaleString('en-US')} feet`;
+    if (what === 'status') return yes(this.status(s));
+    if (what === 'stop') {
+      if (this.phase === 'taxi') { this.halt = true; return yes('Stopping here.'); }
+      if (this.phase !== 'takeoff' || !s.onGround) return no('We are not on the takeoff roll. Say my controls to take over.');
+      if (s.ias > 80) return no(`Too fast to stop, ${Math.round(s.ias)} knots. We continue.`);
+      this.rejected = true; this.phase = 'rollout';
+      return yes('Rejecting the takeoff.');
+    }
+    if (what === 'goaround') {
+      if (!['approach', 'landing'].includes(this.phase) || s.onGround) return no('We are not on an approach.');
+      if (this.phase === 'approach' && !this.navigate(s).final) return no('We are not on final yet. Ask me to hold an altitude or a heading instead.');
+      if (this.phase === 'landing') { this.crew.speedbrake(0); this.escapeTrack = this.arrCourse; this.phase = 'escape'; } else this.goAround(s, 'as you asked');
+      return yes('Going around.');
+    }
+    if (!['altitude', 'speed', 'heading', 'resume'].includes(what)) return no(`I don't know the order ${what}.`);
+    if (!enroute) return no(`Not now, we are in the ${{ initial: 'first climb', approach: 'approach', landing: 'landing' }[this.phase] ?? this.phase}.`);
+    if (what === 'resume') {
+      const had = this.wish; this.wish = null; this.lnav = this.lnav === 'on' ? 'failed' : this.lnav;
+      this.nearestLeg(s);
+      if (this.holdFt && !this.cabinHold) this.hold(null, s);
+      return yes(had || !this.holdFt ? `Back on the route, next ${this.legs[this.leg].ident}.` : 'Back on the route, but no higher until the cabin is healthy.');
+    }
+    if (!Number.isFinite(value)) return no(`Give me a number for the ${what}.`);
+    if (what === 'altitude') {
+      const top = this.p.speeds.ceilingFt ?? 41000, low = Math.min(this.cruiseFt, this.planFt, 10000);
+      value = Math.round(value / 100) * 100;
+      if (value > top) return no(`${ft(value)} is above our ceiling of ${ft(top)}.`);
+      // The copilot has no map of the hills, so it goes no lower than the plan does.
+      if (value < low) return no(`I don't go below ${ft(low)} here, I can't see the hills. Say my controls if you want lower.`);
+      if (this.cabinHold && value > this.holdFt) return no('Not until the cabin holds pressure.');
+      this.wish = { ...this.wish, altitude: value };
+      if (value >= this.cruiseFt) { this.cruiseFt = value; this.hold(null, s); } else this.hold(value, s, this.cabinHold);
+      return yes(`${value > s.alt ? 'Climbing' : 'Going down'} to ${ft(value)}.`);
+    }
+    if (what === 'speed') {
+      const low = Math.max(210, this.vapp + 40), high = s.alt < 10500 ? 250 : this.p.speeds.climb;
+      if (value < low || value > high) return no(`Between ${low} and ${high} knots here.`);
+      this.wish = { ...this.wish, speed: value };
+      return yes(`Speed ${Math.round(value)}.`);
+    }
+    if (s.ra < 2500) return no('Too low to leave the route.');
+    this.wish = { ...this.wish, heading: norm(value) };
+    return yes(`Heading ${String(Math.round(norm(value)) || 360).padStart(3, '0')}. Say resume to go back to the route.`);
+  }
+
+  status(s) {
+    const n = x => Math.round(x).toLocaleString('en-US');
+    if (s.onGround) return `On the ground at ${Math.round(s.gs)} knots, ${this.phase}.`;
+    return `${this.phase[0].toUpperCase()}${this.phase.slice(1)}, ${n(s.alt)} feet, ${Math.round(s.ias)} knots, ${this.wish?.heading !== undefined ? `heading ${Math.round(this.wish.heading)}` : `next ${this.legs[this.leg].ident}`}, ${Math.round(this.distanceToGo(s))} miles to ${this.plan.to}${this.holdFt ? `, holding ${n(this.holdFt)} feet${this.cabinHold ? ' for the cabin' : ''}` : ''}.`;
   }
 
   // Miles to fly before the descent begins.
@@ -317,6 +379,12 @@ export class JetFlight {
   }
 
   lateral(s, nav) {
+    if (this.wish?.heading !== undefined) {
+      if (this.phase !== 'approach') { this.want('hdg', s); this.crew.dial('heading', Math.round(this.wish.heading) % 360); return; }
+      this.wish = null; this.nearestLeg(s);
+      if (this.lnav === 'on') this.lnav = 'failed';
+      this.say('Time to go down: leaving your heading, back to the route.');
+    }
     const next = this.legs[this.leg];
     const mayLnav = !this.goArounds && !next.arrival && !nav.final && this.lnav !== 'failed';
     if (mayLnav) {
@@ -339,7 +407,10 @@ export class JetFlight {
   locOn(s) { return this.phase === 'approach' && this.ils && s.ap.loc === 2; }
   gsOn(s) { return this.phase === 'approach' && this.ils && s.ap.gs === 2; }
 
-  speed(kts) { this.spd = kts; this.crew.dial('speed', Math.round(kts)); }
+  speed(kts) {
+    if (this.wish?.speed && this.accelerated && (this.phase === 'climb' || this.phase === 'cruise')) kts = Math.min(kts, this.wish.speed);
+    this.spd = kts; this.crew.dial('speed', Math.round(kts));
+  }
 
   // Our own climb thrust: less when the nose gets high, so that a light aircraft
   // climbs at a normal angle.
@@ -365,8 +436,8 @@ export class JetFlight {
       : (this.accelerated = true, this.circuit ? 210 : clean ? this.cruiseSpeed(s.alt, false) : this.v2 + this.p.retract.at(-1).overV2 + 5);
     this.speed(target);
     if (s.alt > 10200) this.once('10up', () => { this.say('10,000 feet.'); this.crew.checklist('ten thousand up'); });
+    if (s.alt > 18000 && !this.qnhBelow) this.once('std', () => { this.crew.baro('std'); this.say('Altimeters standard.'); });
     if (this.holdFt && s.alt > this.holdFt - 1000) return this.levelHold(s);
-    if (s.alt > 18000) this.once('std', () => { this.crew.baro('std'); this.say('Altimeters standard.'); });
     const levelling = (s.ap.alt === 2 && s.alt > this.cruiseFt - 2500) || s.alt > this.cruiseFt - 150;
     if (levelling) {
       this.phase = 'cruise';
@@ -741,6 +812,12 @@ export class JetFlight {
 
   // Follows the taxi line to the stand, cleans up once clear of the runway, and parks.
   taxi(s, dt) {
+    if (this.halt) {
+      this.crew.throttle(0);
+      this.crew.hands({ pitch: 0, roll: 0, yaw: 0, brake: 0.25 });
+      if (s.gs < 0.5) { this.crew.stopped(); this.phase = 'done'; }
+      return;
+    }
     const c = this.pilot.last = this.pilot.step(s, dt), r = this.route;
     if (Math.abs(r.onRunway(r.frame.xy(s)).right) > (this.arr.widthM ?? 45) / 2 + 35) this.once('clear', () => { this.say(`Clear of runway ${this.arr.id}.`); this.crew.checklist('after landing'); });
     if (c.blocked !== !!this.waiting) { this.waiting = c.blocked; this.say(c.blocked ? 'Traffic ahead, holding.' : 'Traffic is clear, moving on.'); }
