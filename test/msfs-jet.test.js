@@ -184,12 +184,12 @@ test('the words of air traffic control, as a captain passes them on', () => {
 
 // the jet's own autothrottle, as we met it: only its switches move the lever, and moving the slider switches it off
 function withAT(sim) {
-  const sw = {}, st = sim.step, ev = sim.event; let spd = 150, arm = 0; const wrote = [];
+  const sw = {}, st = sim.step, ev = sim.event; let spd = 150, arm = 0, plan = false; const wrote = [];
   sim.hasSwitch = () => true; sim.swRead = async k => (/AUTOTHROTTLE_ARM/.test(k) ? arm : sw[k] ?? 0);
-  sim.sw = (k, x) => { sw[k] = x; wrote.push(`${k} ${x}`); if (/ARM/.test(k)) arm = x; if (/PARKING/.test(k)) sim.s.prk = x; if (/ENGINE_THROTTLE/.test(k)) sim.s.thr = x * 100; if (/FLAP/.test(k)) sim.s.flap = x; if (/GEAR/.test(k)) { sim.s.gear = x; sim.s.gc = sim.s.gl = sim.s.gr = x * 100; } return true; };
+  sim.sw = (k, x) => { sw[k] = x; wrote.push(`${k} ${x}`); if (/ARM/.test(k)) arm = x; if (/MAN_SPEED/.test(k)) plan = !x; if (/PARKING/.test(k)) sim.s.prk = x; if (/ENGINE_THROTTLE/.test(k)) sim.s.thr = x * 100; if (/FLAP/.test(k)) sim.s.flap = x; if (/GEAR/.test(k)) { sim.s.gear = x; sim.s.gc = sim.s.gl = sim.s.gr = x * 100; } return true; };
   sim.event = (e, x) => { ev(e, x); if (e === 'AP_SPD_VAR_SET') spd = x; }; let was = sim.s.ias;
-  sim.step = dt => { if (arm) sim.s.thr = Math.max(3, Math.min(95, sim.s.thr + Math.max(-8, Math.min(8, (spd - sim.s.ias) * 1.2 - (sim.s.ias - was) / dt * 9)) * dt)); was = sim.s.ias; st(dt); };
-  return { sw, wrote, get arm() { return arm; }, set arm(v) { arm = v; }, get spd() { return spd; } };
+  sim.step = dt => { if (arm) sim.s.thr = Math.max(3, Math.min(95, sim.s.thr + Math.max(-8, Math.min(8, ((plan ? 200 : spd) - sim.s.ias) * 1.2 - (sim.s.ias - was) / dt * 9)) * dt)); was = sim.s.ias; st(dt); };
+  return { sw, wrote, get arm() { return arm; }, set arm(v) { arm = v; }, get spd() { return spd; }, planSpeed() { plan = true; sw.SF50_AUTOPILOT_MAN_SPEED_MODE = 0; } };
 }
 const go = async (sim, secs, f) => { for (let t = 0; t < secs; t += 0.5) { run(sim, 0.5); await null; await null; if (f?.()) return true; } return false; };
 
@@ -233,6 +233,10 @@ test('a practice flight without a word: takes it after the takeoff, tests the co
   const stick = { held: false }, sim = jet({ alt: 4000, ias: 140, hdg: 40, phys: { me: 1, lr: 1 } }); withAT(sim); sim.s.ground = 1; const { c } = make(sim, { practice: true, stick, lesson: { airport: 'PA88', runway: '05', alt: 6000 } }); await go(sim, 2); sim.s.ground = 0; sim.s.alt = 4000; await go(sim, 10); assert.equal(c.mode, 'fly'); stick.held = true; await go(sim, 1); stick.held = false; await go(sim, 20); assert.equal(c.mode, 'off', 'taken back stays taken');
 });
 
+test('autothrottle: found in its own plan speed it is put back on ours', async () => {
+  const sim = jet({ alt: 6000, ias: 150 }), T = withAT(sim), { c, logs } = make(sim, { practice: true }); await c.order({ do: 'resume' }); await c.order({ do: 'speed', to: 150 }); await go(sim, 20); T.planSpeed(); await go(sim, 60);
+  assert.ok(logs.some(t => /plan speed/.test(t)), logs.join(' | ')); assert.ok(Math.abs(sim.s.ias - 150) < 6, `${sim.s.ias}`); assert.ok(!logs.some(t => /does not move/.test(t)), logs.join(' | '));
+});
 test('the whole circuit alone: takeoff from the runway, autopilot, control test, approach, landing, full stop', async () => {
   for (const [me, lr, w] of [[1, 1, 0], [0.7, 1.5, 8], [1.5, 0.7, -10]]) {
     const F = { ...PA88, runways: [{ ...PA88.runways[0], len: 2700, wid: 45 }] }, stick = { held: false }, sim = jet({ lat: 39.80738 - 0.0082, lon: -79.54754 - 0.0090, alt: 2000, hdg: 40, ias: 0, thr: 0, gear: 1, flap: 1, vs: 0, wind: [310, 0], windAt: () => w, phys: { me, lr } }); const T = withAT(sim); sim.s.oat = 15; sim.s.ground = 1; sim.s.pit = 0; sim.airport = async () => F;

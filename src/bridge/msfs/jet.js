@@ -283,6 +283,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   function auto(v) {
     const p = power; if (sent.spd !== v) { sent.spd = v; p.refT = s.t; sim.event('AP_SPD_VAR_SET', v); }
     if (every('armRead', 1)) sim.swRead(AT).then(x => { if (x !== null) { p.armed = x > 0.5; p.readT = s.t; } });
+    // in its own plan speed the autothrottle ignores ours, so look at the mode and not only at the arming
+    if (every('modeRead', 2)) sim.swRead('SF50_AUTOPILOT_MAN_SPEED_MODE').then(x => { if (x === 0 && p.armed && c.mode === 'fly') { log('autothrottle was in plan speed'); sim.sw('SF50_AUTOPILOT_MAN_SPEED_MODE', 1); sent.spd = undefined; } });
+    if (s.ias > (p.top ?? 0) + 1 || s.ias < (p.top ?? 0) - 6) { if (s.ias > (p.top ?? 0)) p.refT = s.t; p.top = s.ias; }        // gaining speed is an answer too
     if (Math.abs(s.thr - (p.prev ?? s.thr)) > 8) p.jumpT = s.t; p.prev = s.thr; if (Math.abs(s.thr - (p.ref ?? -99)) > 1) { p.ref = s.thr; p.refT = s.t; }
     if (p.armed === undefined || p.readT < (p.armT ?? -1e9) + 0.5) return;
     if (p.armed) {
