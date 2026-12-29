@@ -46,7 +46,7 @@ function jet({ lat = 39.06, lon = -79.465, alt = 16000, hdg = 346, ias = 185, ba
   return {
     s, log, step, xy, now: () => wall, get paused() { return paused; }, set paused(p) { paused = p; }, on: f => subs.push(f), airport: async () => PA88,
     set: (n, _u, x) => { log.push(`${n} ${x}`); if (n.startsWith('AILERON')) s.ail = x; if (n.startsWith('ELEVATOR')) s.ele = x; if (n.startsWith('RUDDER')) s.rud = x; if (n.startsWith('GENERAL')) s.thr = x; },
-    event: (e, x) => { log.push(`${e} ${x ?? ''}`.trim()); if (e.startsWith('AXIS_LEFT_BRAKE')) s.bL = s.bl = (x + 16383) / 32766; if (e.startsWith('AXIS_RIGHT_BRAKE')) brake = s.bR = s.br = (x + 16383) / 32766;
+    event: (e, x) => { log.push(`${e} ${x ?? ''}`.trim()); if (e.startsWith('AXIS_LEFT_BRAKE')) s.bL = s.bl = s.prk ? 0 : ((x + 16383) / 32766) ** 1.82; if (e.startsWith('AXIS_RIGHT_BRAKE')) brake = s.bR = s.br = s.prk ? 0 : ((x + 16383) / 32766) ** 1.82;
       if (e === 'AUTOPILOT_ON') { s.ap = 1; s.apA = 1; } if (e === 'AUTOPILOT_OFF') s.ap = s.apH = s.apA = s.apV = 0; if (e === 'AP_PANEL_HEADING_HOLD') s.apH = 1; if (e === 'AP_PANEL_VS_HOLD') { s.apV = 1; s.apA = 0; vset = 0; }
       if (e === 'HEADING_BUG_SET') s.bug = x; if (e === 'AP_ALT_VAR_SET_ENGLISH') s.sel = x; if (e === 'AP_VS_VAR_SET_ENGLISH') vset = x; if (e === 'PAUSE_ON') paused = true; if (e === 'FLAPS_INCR' && flapsWork) s.flap++; if (e === 'GEAR_DOWN') s.gear = 1; s.gc = s.gl = s.gr = 100; },
   };
