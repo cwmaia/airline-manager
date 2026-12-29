@@ -683,11 +683,15 @@ test('voice only: a radio to the flying program and the project, with nothing of
   line.say('Runway in sight.'); await wait(() => said.length === 2);
   await new Promise(r => setTimeout(r, 1500));                                          // low, slow and sinking, and still no word of its own
   assert.deepEqual(said, ['You have it', 'Runway in sight.']);
-  await crew.ask('What is the weather there?'); assert.deepEqual(sent, ['Are you there?', 'What is the weather there?']); assert.equal(said.pop(), 'Sent to Claude.');
-  await crew.ask('And the weather at home?'); assert.equal(said.pop(), 'That did not get through to Claude.'); await wait(() => spoken.at(-1) === 'That did not get through to Claude.'); assert.ok(!spoken.includes('Sent to Claude.'));
-  why = 'Cloud sessions need a claude.ai sign-in. Run `claude auth login`'; await crew.ask('Any weather news?'); assert.match(said.pop(), /not signed in on this PC/);
+  // one answer per message: whoever flies reads the conversation file, so nothing is sent or said here
+  const link = on => Object.defineProperty(crew.notebook, 'linked', { get: () => on, configurable: true }), kept = []; crew.notebook.record = (who, text) => kept.push(text);
+  link(true); await crew.ask('What is the weather there?'); assert.deepEqual(sent, ['Are you there?']); assert.equal(said.length, 2); assert.deepEqual(kept, ['What is the weather there?']);
+  link(false); await crew.ask('And the weather at home?'); assert.equal(said.pop(), 'That did not get through to Claude.');
   line.state(true, 'final'); await wait(() => crew.flyer.flying); line.close(); await wait(() => said.length === 3);
   assert.equal(said[2], 'The flying program has stopped.');
+  await wait(() => !crew.watch); sent.push('one more');
+  await crew.ask('And the weather at home?'); assert.equal(said.pop(), 'That did not get through to Claude.'); await wait(() => spoken.at(-1) === 'That did not get through to Claude.'); assert.ok(!spoken.includes('Sent to Claude.'));
+  why = 'Cloud sessions need a claude.ai sign-in. Run `claude auth login`'; await crew.ask('Any weather news?'); assert.match(said.pop(), /not signed in on this PC/);
 });
 
 test('a line written during a sync does not stop it', async () => {

@@ -212,7 +212,7 @@ export class Crew {
       if (this.voiceOnly) for (const a of this.notebook.answers()) { if (a.text !== '-') this.tell(a.text); }   // word for word; "-" means nothing to say
       else for (const a of this.notebook.answers()) this.news.push({ brief: `The project answered the question "${a.question}". Tell the captain, starting with what it is about. The answer: ${a.text}`, fallback: `The project answered: ${a.text}` });
       for (const text of this.notebook.messages()) this.tell(text);
-      if (this.voiceOnly) { for (const q of this.notebook.overdue(3 * 60_000)) this.say(`No answer yet to: ${q.question.slice(0, 80)}`); }
+      if (this.voiceOnly) { for (const q of this.notebook.overdue(3 * 60_000)) this.send('line', { who: 'crew', text: `No answer yet to: ${q.question.slice(0, 80)}` }); }
       else for (const q of this.notebook.overdue(10 * 60_000)) this.news.push({ brief: `The project has not answered "${q.question}" yet after ten minutes. Tell the captain in one sentence; the answer will come when it is ready.`, fallback: 'No answer from the project yet.' });
       for (let i = 0; i < (this.notebook.waiting.size ? 5 : this.watch ? 5 : 60) && !this.closed; i++) await sleep(this.tick ?? 1000);
     }
@@ -256,8 +256,9 @@ export class Crew {
   }
 
   // A radio, nothing more: no Claude here, no callouts, no questions, no advice.
-  // The captain's words go to the flying program. What isn't for it goes to the
-  // project's Claude. What comes back is spoken word for word.
+  // The captain's words go to the flying program. What isn't for it stays in the
+  // conversation file, where the Claude that flies reads it. Without a flying program it goes to
+  // the project's Claude. What comes back is spoken word for word.
   get voiceOnly() { return this.options.voiceOnly; }
   async #passOn(text) {
     if (this.watch?.flyer) {
@@ -266,6 +267,8 @@ export class Crew {
         // words may have followed since, but an answer about the aircraft is always spoken
         if (r.pass !== true) return void (r.say && this.say(String(r.say).slice(0, 400), { keep: true }));
       } else if (isStop(text) || isOrder(text)) return this.say('The flying program does not take spoken words yet.');
+      // One answer per message: whoever flies reads the conversation file on this PC and answers the rest.
+      return void (this.notebook.linked || this.say('That did not get through to Claude.', { keep: true }));
     } else if (this.watch ? await this.#direct(text) : (isStop(text) || isOrder(text)) && (this.say('No flying program is running.'), true)) return;
     try {
       await this.notebook.ask(this.options.project, text, describe(this.watch?.state(), this.#now()));
