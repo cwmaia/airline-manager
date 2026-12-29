@@ -4,31 +4,38 @@ import assert from 'node:assert/strict';
 import { createTouchdown, JET_FEEL } from '../src/bridge/msfs/touchdown.js';
 const R = Math.PI / 180, clamp = (v, a, b) => Math.max(a, Math.min(b, v)), RWY = { hdg: 28, len: 2150, wid: 43 };
 // across: knots of wind from the left at a height; me/lr: how strongly the nose and the wings answer; lag: engine
-export function land({ xt = 0, h = 400, across = () => 0, gust = 0, me = 1, lr = 1, kt = 106, seed = 1, brake = 1, slope = 0 } = {}) {
+export function land({ xt = 0, h = 400, across = () => 0, gust = 0, me = 1, lr = 1, kt = 106, seed = 1, brake = 1, slope = 0, real = false, ge = 1, up2 = 1, every = 2, trace = null } = {}) {
   let rnd = seed; const noise = () => { rnd = (rnd * 16807) % 2147483647; return rnd / 2147483647 - 0.5; };
-  const said = [], c = createTouchdown({ rwy: RWY, say: t => said.push(t) }), V0 = kt;
-  let along = -(h - 50) / 3.28084 / Math.tan(3 * R), x = xt, V = kt, th = 2, gam = -3, al = 5, q = 0, bank = 0, p = 0, psi = 0, chi = 0, r = 0, gx = 0, gz = 0, ground = false, t = 0, worst = 0, off = 0, thrust = 1, ele = 0, ail = 0, rud = 0; const trim = al;
+  // real: as measured at Richmond, with less damping, more cushion near the ground, and a nose that rises when the power goes
+  const M = real ? { A: 1.485, B: 22.2, C: 1.36, L: 0.118, e0: 0.03, ge: 0.21, tq: 0.97 } : { A: 2.2, B: 2.2 * JET_FEEL.pitch, C: 2.4, L: 0.11, e0: 0, ge: 0, tq: 0 };
+  const said = [], c = createTouchdown({ rwy: RWY, ...(real ? { feel: { roll: 17, pitch: 23 } } : {}), say: t => said.push(t) }), V0 = kt;
+  let along = -(h - 50) / 3.28084 / Math.tan(3 * R), x = xt, V = kt, th = 2, gam = -3, al = 5, q = 0, bank = 0, p = 0, psi = 0, chi = 0, r = 0, gx = 0, gz = 0, ground = false, t = 0, worst = 0, off = 0, thrust = 1, ele = 0, ail = 0, rud = 0; if (real) { th = -2.5; al = th - gam; } const trim = al;
   const w0 = across(h) * 0.5144; psi = chi = -Math.asin(w0 / (V * 0.5144)) / R; const dt = 0.02; let o = {}, n = 0;
   while (t < 150 && c.phase !== 'done') {
     t += dt; gx += (-gx / 3 + noise() * gust * 6) * dt * 3; gz += (-gz / 2 + noise() * gust * 5) * dt * 3; const wind = (across(h) + gx) * 0.5144, v = V * 0.5144, up = gz * clamp(h / 80, 0.2, 1);              // gusts up and down die near the ground
     const gsx = v * Math.sin(chi * R) + (ground ? wind * 0.05 : wind), gsy = v * Math.cos(chi * R) * Math.cos(gam * R);
-    if (n++ % 2 === 0) o = c.step({ along, xt: x, h: Math.max(0, h - Math.max(0, along) * slope * 3.28084), terrain: Math.max(0, along) * slope * 3.28084, ias: V, gs: Math.hypot(gsx, gsy) / 0.5144, vs: ground ? 0 : V * 101.27 * Math.sin(gam * R) + up * 60, pitch: th, bank, hdg: RWY.hdg + psi, trk: RWY.hdg + Math.atan2(gsx, gsy) / R, ground }, dt * 2);
+    if (n++ % every === 0) o = c.step({ along, xt: x, h: Math.max(0, h - Math.max(0, along) * slope * 3.28084), terrain: Math.max(0, along) * slope * 3.28084, ias: V, gs: Math.hypot(gsx, gsy) / 0.5144, vs: ground ? 0 : V * 101.27 * Math.sin(gam * R) + up * 60, pitch: th, bank, hdg: RWY.hdg + psi, trk: RWY.hdg + Math.atan2(gsx, gsy) / R, ground }, dt * every);
     ele += clamp((o.ele ?? 0) - ele, -3 * dt, 3 * dt); ail += clamp((o.ail ?? 0) - ail, -4 * dt, 4 * dt); rud += clamp((o.rud ?? 0) - rud, -3 * dt, 3 * dt); thrust += ((o.idle ? 0 : 1) - thrust) * dt / 1.5;
     if (!ground) {
-      const k = (V / V0) ** 2; q += ((-2.2 * (al - trim) - 0.6 * up + 2.2 * JET_FEEL.pitch * me * ele) * k - 2.4 * q) * dt; th += q * dt;
-      const lift = k * (1 + (al - trim) * 0.11 + (h < 25 ? 0.03 : 0)); gam += (lift * Math.cos(bank * R) - Math.cos(gam * R)) * 9.81 / v / R * dt; al = th - gam;
-      p += (JET_FEEL.roll * lr * ail * k - p + gx * 0.4) * dt / 0.35; bank += p * dt; chi += 9.81 * Math.tan(bank * R) / v / R * dt; r += ((chi - psi) * 0.9 - 1.6 * r + rud * 22 * k) * dt; psi += r * dt; chi += (psi - chi) * 0.06 * dt;
+      const k = (V / V0) ** 2; q += ((-M.A * (al - trim) - 0.6 * up + M.B * me * (ele - M.e0) + (o.idle ? M.tq : 0)) * k - M.C * q) * dt; th += q * dt;
+      const lift = k * (1 + (al - trim) * M.L * up2 + ge * (M.ge ? M.ge * Math.max(0, 1 - h / 30) : h < 25 ? 0.03 : 0)); gam += (lift * Math.cos(bank * R) - Math.cos(gam * R)) * 9.81 / v / R * dt; al = th - gam;
+      p += ((real ? 17 : JET_FEEL.roll) * lr * ail * k - p + gx * 0.4) * dt / 0.35; bank += p * dt; chi += 9.81 * Math.tan(bank * R) / v / R * dt; r += ((chi - psi) * 0.9 - 1.6 * r + rud * 22 * k) * dt; psi += r * dt; chi += (psi - chi) * 0.06 * dt;
       V += ((thrust - 1) * 2.6 - (gam + 3) * 0.34 + (V0 - V) * 0.12 * thrust) * dt; h += (V * 1.688 * Math.sin(gam * R) + up) * dt; along += gsy * dt; x += gsx * dt;
-      worst = Math.max(worst, Math.abs(bank)); if (h <= Math.max(0, along) * slope * 3.28084) { ground = true; c.sink = -(V * 101.27 * Math.sin(gam * R) + up * 60) + V * 101.27 * slope; c.x = x; c.at = along; }
+      worst = Math.max(worst, Math.abs(bank)); if (h < 18) c.low = (c.low ?? 0) + dt; if (h < 85) trace?.push([t, h, V, V * 101.27 * Math.sin(gam * R), th, ele]); if (h <= Math.max(0, along) * slope * 3.28084) { ground = true; c.sink = -(V * 101.27 * Math.sin(gam * R) + up * 60) + V * 101.27 * slope; c.x = x; c.at = along; c.nose = th - (real ? -2.5 : 2); }
     } else {
       const k = (V / 100) ** 2; bank *= 1 - 2 * dt; th = Math.max(0, th - (ele > 0.1 ? 0.5 : 2) * dt); r += (rud * 16 * k + (o.right - o.left || 0) * 14 - wind * 0.12 * k - 1.8 * r) * dt; psi += r * dt; chi += (psi - chi) * 2.2 * dt;
       V = Math.max(0, V - (1.2 + brake * 6 * ((o.left ?? 0) + (o.right ?? 0)) / 2) * dt); const vg = V * 0.5144; x += (vg * Math.sin(chi * R) + wind * 0.05) * dt; along += vg * Math.cos(chi * R) * dt; off = Math.max(off, Math.abs(x));
     }
   }
-  return { sink: Math.round(c.sink), x: +c.x?.toFixed(1), at: Math.round(c.at), off: +off.toFixed(1), stop: Math.round(along), bank: Math.round(worst), t: Math.round(t), phase: c.phase, said: said.join(' '), td: c.td };
+  return { sink: Math.round(c.sink), x: +c.x?.toFixed(1), at: Math.round(c.at), off: +off.toFixed(1), stop: Math.round(along), bank: Math.round(worst), t: Math.round(t), phase: c.phase, said: said.join(' '), td: c.td, low: +c.low?.toFixed(1), nose: +c.nose?.toFixed(1), kt: Math.round(c.td?.kt) };
 }
 const good = (r, name, sink = 330) => { const l = `${name} ${JSON.stringify(r)}`; assert.equal(r.phase, 'done', l); assert.ok(r.sink > 20 && r.sink < sink, l); assert.ok(Math.abs(r.x) < 9 && r.off < 14, l); assert.ok(r.at > 100 && r.at < 1000 && r.stop < 2000, l); assert.ok(r.bank < 22, l); };
 test('calm, from 50 metres beside the runway, and with the jet answering half or twice as hard', () => { good(land(), 'calm'); for (const slope of [-0.012, 0.012]) good(land({ slope }), `slope ${slope}`); for (const xt of [-55, 55]) good(land({ xt }), `off ${xt}`); for (const me of [0.5, 1.8]) for (const lr of [0.5, 1.8]) good(land({ me, lr, xt: 20 }), `me ${me} lr ${lr}`); });
+test('the jet as measured at Richmond: no float, the nose up, soft', () => {
+  const S = []; for (let s = 1; s <= 80; s++) S.push(land({ real: true, kt: 102 + s % 4 * 2, h: 300, ge: 0.5 + (s % 5) * 0.25, up2: 0.85 + s % 3 * 0.15, every: 2 + s % 4, slope: (s % 3 - 1) * 0.008, across: () => (s % 4 - 1.5) * 5, gust: s % 3 * 1.5, seed: s * 104729, me: 0.75 + s % 7 * 0.1 }));
+  const by = S.map(r => r.sink).sort((a, b) => a - b); assert.ok(by[40] < 190 && by[72] < 230 && by[79] < 300, `${by[40]} ${by[72]} ${by[79]}`);
+  for (const r of S) assert.ok(r.phase === 'done' && r.nose > 1.5 && r.low < 8 && r.at < 700 && Math.abs(r.x) < 9 && r.off < 14, JSON.stringify(r));
+});
 test('takeoff: a nose that does not come up and a run off the centreline both end in a stop', () => {
   for (const bad of ['nose', 'line']) { const said = [], c = createTouchdown({ rwy: RWY, takeoff: true, say: t => said.push(t) }); let v = 0, o = {}; for (let t = 0; t < 40 && c.phase === 'takeoff'; t += 0.05) { v += 4 * 0.05; o = c.step({ along: v * t * 0.25, xt: bad === 'line' ? t : 0, h: 0, ias: v, gs: v, vs: 0, pitch: 0, bank: 0, hdg: 28, trk: 28, ground: true }, 0.05); } assert.equal(c.phase, 'roll'); assert.ok(o.idle); assert.match(said.at(-1), bad === 'nose' ? /nose does not come up/ : /off the centreline/); }
 });

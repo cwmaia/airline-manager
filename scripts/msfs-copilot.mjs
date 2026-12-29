@@ -3,6 +3,7 @@
 //   node scripts/msfs-copilot.mjs [--joystick]          run it: waits for orders on its pipe
 //   node scripts/msfs-copilot.mjs --practice            the jet: also what is not proven yet, for free flight only
 //   node scripts/msfs-copilot.mjs --practice --lesson KRIC,34,110.7,4000     the jet: after the captain's takeoff it flies the whole circuit alone
+//   node scripts/msfs-copilot.mjs --land                the jet: it also lands by hand, in any flight, only when the captain asked for that
 //   node scripts/msfs-copilot.mjs --watch               only reads and records: it cannot move anything
 //   node scripts/msfs-copilot.mjs --order '{"do":"heading","to":270,"turn":"left"}'      for the jet add "at": when the captain wrote it
 import { connect } from 'node:net';
@@ -38,7 +39,7 @@ if (i > 0) {
   const l = process.argv.indexOf('--lesson'), [airport, runway, ils, alt] = l > 0 ? process.argv[l + 1].split(',') : [], lesson = airport && process.argv.includes('--practice') ? { airport, runway, ils: Number(ils) || undefined, alt: Number(alt) || 4000 } : null;
   const jet = Boolean(type?.jet), tellCaptain = (t, urgent) => { log(t); line?.say(t, Boolean(urgent)); };
   const stick = !watch ? watchStick(w => { log(`stick ${w}`); if (c && !jet) c.joystick = w !== 'none'; if (w === 'none') tellCaptain('I can not see your stick. Say my controls to take over.', true); }) : undefined;
-  c = jet ? createJet({ sim, type, stick, log, say: tellCaptain, heights, practice: process.argv.includes('--practice'), lesson })
+  c = jet ? createJet({ sim, type, stick, log, say: tellCaptain, heights, practice: process.argv.includes('--practice'), land: process.argv.includes('--practice') || process.argv.includes('--land'), lesson })
     : createCopilot({ sim, stick, type: type ?? TYPES[0], joystick: process.argv.includes('--joystick'), log, say: tellCaptain });
   line = await openLine({ hello: { radio: true, aircraft: type?.name ?? title, can: watch ? ['status'] : jet ? JET_CAN : CAN, limits: type ? { ...type.limits, flaps: [0, ...type.flaps.map(f => Number(f.name))] } : {} }, onOrder: async o => { const r = watch && o.do !== 'status' ? { ok: false, say: 'I am only watching this flight.' } : await c.order(o); log(`${JSON.stringify(o)} -> ${r.pass ? 'not for me' : r.ok ? 'ok' : 'refused'}: ${r.say ?? ''}`); return r; } }).catch(e => { console.error(e.code === 'EADDRINUSE' ? 'Another flight program is already running. Only one may fly the aircraft, so I stop here.' : e); process.exit(1); });
   if (!watch) c.start?.();                                    // the pipe is ours, so nobody else is flying

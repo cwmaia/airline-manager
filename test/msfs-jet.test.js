@@ -237,6 +237,17 @@ test('autothrottle: found in its own plan speed it is put back on ours', async (
   const sim = jet({ alt: 6000, ias: 150 }), T = withAT(sim), { c, logs } = make(sim, { practice: true }); await c.order({ do: 'resume' }); await c.order({ do: 'speed', to: 150 }); await go(sim, 20); T.planSpeed(); await go(sim, 60);
   assert.ok(logs.some(t => /plan speed/.test(t)), logs.join(' | ')); assert.ok(Math.abs(sim.s.ias - 150) < 6, `${sim.s.ias}`); assert.ok(!logs.some(t => /does not move/.test(t)), logs.join(' | '));
 });
+test('landing in a mission: only with --land, only after the clearance, and the stick takes it back at once', async () => {
+  for (const [land, grab] of [[false, false], [true, false], [true, true]]) {
+    const F = { ...PA88, runways: [{ ...PA88.runways[0], len: 2700, wid: 45 }] }, stick = { held: false }, sim = jet({ lat: 39.72, lon: -79.655, alt: 4300, hdg: 40, ias: 150, thr: 40, wind: [310, 0], windAt: () => 6, phys: { me: 1, lr: 1 } }); withAT(sim); sim.s.oat = 15; sim.airport = async () => F;
+    const { c, said, logs } = make(sim, { land, stick, heights: async p => p.map(() => 2100) }), l = () => `${land} ${grab} ${c.mode} ${Math.round(sim.s.alt)} ${said.join(' | ')} | ${logs.slice(-6).join(' | ')}`;
+    assert.ok((await c.order({ do: 'resume' })).ok, l()); assert.ok((await c.order({ do: 'land', airport: 'PA88', runway: '05' })).ok, l()); await go(sim, 60); assert.notEqual(c.mode, 'hand', l()); assert.ok((await c.order({ do: 'heard', text: 'cleared for the approach' })).ok, l());
+    let hand = false; await go(sim, 1500, () => { if (c.mode === 'hand') { hand = true; if (grab && sim.s.agl < 250) { stick.held = true; return true; } } return said.some(t => /^Stopped, and|Your landing/.test(t)); });
+    assert.equal(hand, land, l()); if (!land) { assert.ok(said.some(t => /Your landing/.test(t)), l()); continue; }
+    if (grab) { const n = sim.log.length; await go(sim, 3); assert.equal(c.mode, 'off', l()); assert.ok(!sim.log.slice(n).some(x => /^(AUTOPILOT_ON|ELEVATOR POSITION -?0\.[1-9])/.test(x)), l()); stick.held = false; await go(sim, 5); assert.equal(c.mode, 'off', 'it stays with the captain'); }
+    else assert.ok(sim.s.gs < 2 && sim.s.prk === 1 && sim.s.tdv * 60 < 300 && Math.abs(c.td.xt) < 8, `${sim.s.tdv * 60} ${JSON.stringify(c.td)} ${l()}`);
+  }
+});
 test('the whole circuit alone: takeoff from the runway, autopilot, control test, approach, landing, full stop', async () => {
   for (const [me, lr, w] of [[1, 1, 0], [0.7, 1.5, 8], [1.5, 0.7, -10]]) {
     const F = { ...PA88, runways: [{ ...PA88.runways[0], len: 2700, wid: 45 }] }, stick = { held: false }, sim = jet({ lat: 39.80738 - 0.0082, lon: -79.54754 - 0.0090, alt: 2000, hdg: 40, ias: 0, thr: 0, gear: 1, flap: 1, vs: 0, wind: [310, 0], windAt: () => w, phys: { me, lr } }); const T = withAT(sim); sim.s.oat = 15; sim.s.ground = 1; sim.s.pit = 0; sim.airport = async () => F;
