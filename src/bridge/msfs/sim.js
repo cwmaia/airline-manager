@@ -1,7 +1,7 @@
 // Thin layer over node-simconnect (LGPL, no simulator SDK files): named readings in,
 // variables and events out. Loaded only when used, so the rest runs without it.
 export async function openSim(name, vars) {
-  const { open, Protocol, SimConnectDataType: T, SimConnectConstants: C, SimConnectPeriod: P, EventFlag: F, RawBuffer } = await import('node-simconnect');
+  const { open, Protocol, SimConnectDataType: T, SimConnectConstants: C, SimConnectPeriod: P, EventFlag: F, SimObjectType, RawBuffer } = await import('node-simconnect');
   const { handle: h } = await open(name, Protocol.SunRise);
   const s = {}, subs = [], defs = {}, events = {};
   let next = 100, titled = false, stopped = () => {};
@@ -32,6 +32,15 @@ export async function openSim(name, vars) {
     hasSwitch: k => k in sws, listSwitches,
     sw(k, x) { if (k in sws) h.setInputEvent(sws[k], x); return k in sws; },
     swRead: k => new Promise(ok => { if (!(k in sws)) return ok(null); const id = next++; asks[id] = ok; h.getInputEvent(id, sws[k]); setTimeout(() => { delete asks[id]; ok(null); }, 1500).unref(); }),
+    // other aircraft nearby, read only: an airliner ahead may explain a push that no wind does
+    traffic(metres = 15000, ms = 800) {
+      if (!defs.traffic) { defs.traffic = next++; for (const [v, u] of [['PLANE LATITUDE', 'degrees'], ['PLANE LONGITUDE', 'degrees'], ['PLANE ALTITUDE', 'feet'], ['GROUND VELOCITY', 'knots'], ['TOTAL WEIGHT', 'pounds']]) h.addToDataDefinition(defs.traffic, v, u, T.FLOAT64); }
+      const id = next++, all = []; return new Promise(ok => {
+        const got = r => { if (r.requestID === id) all.push({ id: r.objectID, lat: r.data.readFloat64(), lon: r.data.readFloat64(), alt: r.data.readFloat64(), gs: r.data.readFloat64(), lb: r.data.readFloat64() }); };
+        h.on('simObjectDataByType', got); setTimeout(() => { h.off('simObjectDataByType', got); ok(all.filter(a => a.id !== C.OBJECT_ID_USER)); }, ms);
+        h.requestDataOnSimObjectType(id, defs.traffic, metres, SimObjectType.AIRCRAFT);
+      });
+    },
     // the loaded aircraft's name, asked anew each time: it changes with every flight
     title: () => new Promise((ok, no) => {
       if (!titled) { titled = true; h.addToDataDefinition(2, 'TITLE', null, T.STRING256); }

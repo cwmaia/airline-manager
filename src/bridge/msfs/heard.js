@@ -49,6 +49,12 @@ export function hearJet(text, { limits = {}, asked = false, low = false, alt = n
   const t = clean(text.replace(/[’`]/g, "'"));
   for (const [re, o] of SAME) if (re.test(t)) return [{ ...o }];
   if (jet) for (const [re, f] of JET) { const j = t.match(re); if (j) return [f(j)]; }
+  // an altitude the radio half understood ("December maintained ten thousand", "Descent to 8,000 now", "The 11,000"):
+  // with "maintain", "climb" or "descent" in it it is the clearance passed on, a bare one is asked back at once
+  if (jet && !/\?\s*$/.test(text) && !/\b(?:not|don't|speed|heading|knots|degrees|when|why|after|before|until)\b/.test(t) && t.split(' ').length <= 9) {
+    const half = t.match(/^(?:.{0,24}\b)?(?:maintain(?:ed|ing|s)?|(?:descent|descending|descend|climbing|climb) (?:down |up )?to|(?:descent|descending|climbing)) (.+?)(?: now| please| feet now)?$/), bare = !half && t.match(/^(?:the |to |okay |ok |and )?(.+?)(?: feet)?$/), a = half ?? bare, q = a && hearOrders(`climb to ${a[1]}`, limits);
+    if (q?.length === 1 && q[0].do === 'altitude') return [half ? q[0] : { do: 'ask_altitude', to: q[0].to }];
+  }
   const m = t.match(LAND); if (m) return [{ do: 'land', runway: m[1].padStart(2, '0') + ({ left: 'L', right: 'R', center: 'C', centre: 'C' }[m[2]] ?? '') }];
   if (asked) { const y = yesOrNo(text); if (y !== null) return [{ do: asked === 'clear' ? (y ? 'cleared' : 'not_cleared') : y ? 'runway_in_sight' : 'no_runway' }]; }
   // the vital ones also inside a short sentence, unless it is a question or a "not"

@@ -17,7 +17,7 @@ export function createTouchdown({ rwy, feel = JET_FEEL, say = () => {}, takeoff 
     if (was) { q += ((s.pitch - was.pitch) / dt - q) * a; p += ((s.bank - was.bank) / dt - p) * a; vr += ((s.vs - was.vs) / dt - vr) * Math.min(1, dt / 0.25); r += (wrap(s.hdg - was.hdg) / dt - r) * a; } was = { pitch: s.pitch, bank: s.bank, hdg: s.hdg, vs: s.vs };
     const off = wrap(s.hdg - rwy.hdg), side = v * Math.sin(wrap(s.trk - rwy.hdg) * rad), o = { ele: 0, ail: 0, rud: 0, left: 0, right: 0, idle: false };
     // the bank asks for a roll rate, the roll rate for aileron; what is left over is learned slowly
-    const roll = t => { const want = clamp((t - s.bank) * 1.1, -12, 12); ai = clamp(ai + (want - p) * 0.35 * dt / feel.roll, -0.25, 0.25); return clamp(((want + (want - p) * 0.35) / feel.roll) * soft + ai, -0.7, 0.7); };
+    const roll = t => { const want = clamp((t - s.bank) * 1.1, -25, 25); ai = clamp(ai + (want - p) * 0.35 * dt / feel.roll, -0.25, 0.25); return clamp(((want + (want - p) * 0.35) / feel.roll) * soft + ai, -1, 1); };
     const nose = t => { const want = clamp((t - s.pitch) * 1.3, -4, 4), e = want - q; ei = clamp(ei + e * 1.1 * dt / feel.pitch, -0.6, 0.6); return clamp(e * 0.55 / feel.pitch * soft + ei, -0.8, 0.8); };
     // across: metres off the line ask for a speed towards it, that asks for bank. Wind that changes shows up in the speed at once.
     const line = lim => { const vy = clamp(-s.xt * 0.13, -7, 7), e = vy - side; if (Math.abs(e) < 1.5) bi = clamp(bi + e * 0.12 * dt, -3, 3); return clamp(e * 2.3 + bi, -lim, lim); };
@@ -40,6 +40,8 @@ export function createTouchdown({ rwy, feel = JET_FEEL, say = () => {}, takeoff 
       o.ele = nose(hold(clamp(-s.gs * 5.31 + clamp(e * 7, -350, 350), -1000, -150), base - 8, base + 8, GLIDE));
       o.ail = roll(line(s.h > 80 ? 18 : 12)); o.rud = 0;
       if (s.h < 300 && Math.abs(s.xt) > 12 + s.h * 0.06) warn('line', `${Math.round(Math.abs(s.xt))} metres ${s.xt > 0 ? 'right' : 'left'}.`);
+      // a push from outside that full stick can not hold (Atlanta, 125 ft up): said while there is still height, the captain decides
+      if (s.h < 250 && Math.abs(s.bank) > 14 && s.bank * p > 0) warn('push', `Something pushes us ${s.bank > 0 ? 'right' : 'left'}. Take it, or say go around.`);
       if (s.h < F.from) { m.phase = 'flare'; top = Math.min(-s.vs, 750); hs = s.h; cap = clamp(s.pitch + 9, 7, 12); base = Math.min(base, s.pitch); say('Flare.'); }
     } else if (m.phase === 'flare') {
       // the sink dies away with the height, to about two feet a second at the wheels

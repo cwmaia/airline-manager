@@ -25,6 +25,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   const s = sim.s, c = { mode: 'off', pilot: { phase: 'idle', xtk: 0 }, practice };
   let last = s.t, seen = now(), tick = 0, dt = 1, xy = plane2d(s.lat, s.lon), nav = null, vert = null, app = null, route = null, power = null, td = null, feel = null;
   let sent = {}, at = {}, warned = {}, bankT = 0, speedT = 0, offT = 0, settle = 0, ground = null, looking = false, plan = null;
+  let quiz = null; const asking = () => quiz && s.t - quiz.t < 25 ? quiz : null;
   let okAlt = null, pend = null, hand = null, hadH = false, low = null;                    // what the captain cleared, what still waits for it, NAV or APR pressed by the captain
   const mag = tru => tru + s.hm - s.hdg, tru = m => (m + s.hdg - s.hm + 360) % 360, bank = () => -s.bnk, pos = () => xy(s.lat, s.lon), geo = p => [s.lat + (p.y - pos().y) / 111412, s.lon + (p.x - pos().x) / (111412 * Math.cos(s.lat * rad))];
   const trk = () => s.gs > 30 ? (Math.atan2(s.vx, s.vz) / rad + 360) % 360 : s.hdg;
@@ -107,21 +108,23 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
         if (top === null && s.ialt - o.to > s.agl - 1500) return no('I can not see the ground heights, and that is too low to try.');
       }
       okAlt = o.to; pend = null; if (app) { app.cap = app.hold = o.to; return yes(`${o.to} feet, on my path to the runway.`); }
-      vert = { alt: o.to }; return yes(`${o.to} feet.`);
+      quiz = null; vert = { alt: o.to }; at.vsMode = undefined; const d = o.to - s.ialt; return yes(Math.abs(d) < 150 ? `${o.to} feet.` : `${d > 0 ? 'Climbing' : 'Descending'} to ${o.to} feet.`);
     },
     speed(o) {
       if (o.to < Y.limits.speed[0] || o.to > Y.limits.speed[1]) return no(`I fly between ${Y.limits.speed.join(' and ')} knots.`);
       const e = mine(); if (e) return no(e); if (app?.stage === 'final') return no('I need the approach speeds now.');
       if (app) { app.spd = o.to; return yes(`${o.to} knots, until the final.`); } takePower(); power.want = o.to; return yes(`${o.to} knots.`);
     },
+    // half heard: asked back in the same breath, a yes starts it
+    ask_altitude(o) { const e = mine(); if (e) return no(e); if (Math.abs(o.to - s.ialt) < 200) return yes(`We are at ${o.to} feet.`); quiz = { to: o.to, t: s.t }; return yes(`${o.to < s.ialt ? 'Descend' : 'Climb'} to ${o.to} feet, confirm?`); },
     // the captain's word that air traffic control agreed. Without it nothing here climbs or descends by itself.
     cleared(o) {
-      const e = mine(); if (e) return no(e);
+      const e = mine(); if (e) return no(e); const q = asking(); quiz = null; if (q && o.what !== 'approach') return orders.altitude({ to: q.to });
       if (pend) { const up = pend.to > s.ialt; vert = { alt: okAlt = pend.to }; pend = null; return yes(`Cleared. ${up ? 'Climbing' : 'Descending'} to ${okAlt} feet.`); }
       if (app) { if (o.what === 'descent' && !app.ok) { app.hold = okAlt = app.safe; return yes(`Descending to ${app.safe} feet. I still need the clearance for the approach.`); } app.ok = true; app.cap = null; return yes('Cleared for the approach.'); }
       return o.what === 'approach' ? orders.land({ cleared: true }) : no('Cleared to what altitude, captain?');
     },
-    not_cleared() { const e = mine(); if (e) return no(e); at.ask = s.t + 20; return yes(`Holding ${pend ? vert.alt : app && !app.ok ? app.hold : Math.round(s.ialt / 100) * 100} feet.`); },
+    not_cleared() { const e = mine(); if (e) return no(e); quiz = null; at.ask = s.t + 20; return yes(`Holding ${pend ? vert.alt : app && !app.ok ? app.hold : Math.round(s.ialt / 100) * 100} feet.`); },
     power() { const e = mine(); if (e) return no(e); takePower(); power.tell = hasAT(); return yes(hasAT() ? 'Taking the power.' : 'I have the power.'); },
     my_power() { const e = mine(); if (e) return no(e); if (hasAT()) sim.sw(AT, 0); power.mine = false; return yes('You have the power.'); },
     // points: [["BRNDN", lat, lon], ...]
@@ -192,7 +195,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     status() { return yes(c.mode === 'off' ? 'You have the controls.' : `${{ cruise: 'Flying', descent: 'Going to the runway', final: 'On final', away: 'Going around', landing: 'Landing', takeoff: 'Taking off' }[c.pilot.phase] ?? 'Flying'}, ${Math.round(s.ialt / 100) * 100} feet, ${Math.round(s.ias)} knots, heading ${hdg3(s.hm)}.`); },
   };
   orders.nav = orders.resume;
-  const radio = createRadio({ orders, limits: Y.limits, log, clock, state: () => ({ jet: true, alt: s.ialt ?? s.alt, asked: app?.wait > 0 ? 'sight' : pend || (app && !app.ok) ? 'clear' : false, low: c.mode !== 'off' && s.agl < 2000, busy: !s.ground && (c.mode === 'hand' || app?.stage === 'final' || c.pilot.phase === 'away' || s.agl < 2000) }) });
+  const radio = createRadio({ orders, limits: Y.limits, log, clock, state: () => ({ jet: true, alt: s.ialt ?? s.alt, asked: app?.wait > 0 ? 'sight' : asking() || pend || (app && !app.ok) ? 'clear' : false, low: c.mode !== 'off' && s.agl < 2000, busy: !s.ground && (c.mode === 'hand' || app?.stage === 'final' || c.pilot.phase === 'away' || s.agl < 2000) }) });
   c.order = radio.order;
 
   function away(why) {
@@ -251,6 +254,15 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   }
   // the jet puts its own rate in when the mode comes on, and sometimes later (Atlanta: 14,000 ft kept with 11,000 selected), so look at the rate it has
   const vsMode = v => { if (s.apV && sent.vs !== undefined && Math.abs(s.vsv - sent.vs) > 150 && s.t - (at.vs ?? -9) > 1.5) sent.vs = undefined; setVs(v); if (!s.apV && every('vsMode', 3)) { sent.vs = undefined; sim.event('AP_PANEL_VS_HOLD'); setVs(v); if ((c.vsTries = (c.vsTries ?? 0) + 1) === 4) say('The jet does not take vertical speed. Press V S for me.', true); } if (s.apV) c.vsTries = 0; };
+  const right = (v, e) => Math.abs(v) >= 300 && Math.sign(v) === Math.sign(e);
+  function own(e) {
+    if (c.pilot.phase === 'away') return false; if (s.apF && (right(s.vs, e) || s.t - (at.flc ??= s.t) < 6)) return true; if (!s.apF) at.flc = undefined;
+    if (!s.apV || s.vsv === undefined) return false; if (vert.vs !== undefined) { if (right(s.vsv, e)) return true; vert.vs = undefined; }
+    if (vert.own && sent.vs === undefined && right(s.vsv, e)) { vert.vs = s.vsv; return true; }
+    // our rate was in, and then the wheel turned to another real one
+    if (sent.vs !== undefined && Math.abs(s.vsv - sent.vs) <= 50) vert.in = true; else if (vert.in && right(s.vsv, e) && s.t - (at.vs ?? -9) > 1) { vert.vs = s.vsv; log('climb rate set by the captain'); return true; }
+    return false;
+  }
   function height() {
     if (app?.stage === 'final') app.rest = app.D;                                      // gear, flaps and speed count these miles, also on the jet's own glide slope
     // on the jet's own glide slope the selected altitude goes out of the way, so it can bring us lower
@@ -268,8 +280,14 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     }
     if (!vert) return; setSel(vert.alt);
     if (pend && every('ask', 40)) say(`Are we cleared to ${pend.to} feet? I hold ${vert.alt} until you say so.`);
-    if (sent.sel !== undefined && s.t - at.sel > 3 && Math.abs(s.sel - sent.sel) > 60) { log('altitude knob moved by the captain'); vert.alt = okAlt = sent.sel = Math.round(s.sel / 100) * 100; pend = null; say(`Your altitude, ${vert.alt}.`); }
+    if (sent.sel !== undefined && s.t - at.sel > 3 && Math.abs(s.sel - sent.sel) > 60) {
+      // the captain sets it on the panel: wait until the knob rests, then fly to it, and a climb or descent the captain chose stays as it is
+      if (at.knob?.sel !== s.sel) at.knob = { sel: s.sel, t: s.t }; if (s.t - at.knob.t < 1.2) return;
+      log('altitude knob moved by the captain'); vert = { alt: okAlt = sent.sel = Math.round(s.sel / 100) * 100, own: true }; pend = quiz = null; say(`Your altitude, ${vert.alt}.`);
+    }
     const e = vert.alt - s.ialt; if (Math.abs(e) < 150) return;
+    // the captain's own rate, or climb by speed, that goes the right way: not mine to change
+    if (own(e)) return;
     // hold at the wrong height is what "climb" looked like when we crashed, so the mode is always checked
     if (c.pilot.phase === 'away') return vsMode(s.t - vert.since < 6 || s.ias < Y.slow ? 400 : s.ias > 135 ? 1700 : 1000);
     vsMode(e > 0 ? (s.ias > 150 ? 1500 : s.ias > 125 ? 800 : 400) : clamp(e * 2, -1800, -300));
@@ -302,7 +320,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (p.on) { p.on = false; p.drops++; log(`autothrottle dropped out, ${Math.round(s.ias)} kt`); }
     if (c.mode === 'hand' && p.tries >= 2) { p.lever = true; p.cmd = s.thr; return log('landing with the lever, not the autothrottle'); }
     if (p.tries >= 3 || p.drops > 4) { p.mine = false; return say(`The autothrottle does not take. The power is yours, captain. ${v} knots.`, true); }
-    if ((p.tries++ || s.thr < 40) && s.ias < v + 10) setThr(70); sim.sw('SF50_AUTOPILOT_MAN_SPEED_MODE', 1); sim.event('AP_SPD_VAR_SET', v); sim.sw(AT, 1); p.armT = s.t; p.refT = s.t;
+    if ((p.tries++ || s.thr < 40) && (c.mode === 'hand' ? s.ias < v - 6 : s.ias < v + 10)) setThr(c.mode === 'hand' ? Math.max(s.thr, 50) : 70); sim.sw('SF50_AUTOPILOT_MAN_SPEED_MODE', 1); sim.event('AP_SPD_VAR_SET', v); sim.sw(AT, 1); p.armT = s.t; p.refT = s.t;
   }
 
   // flaps and gear: ask the jet, look, then ask the captain. Never above the limit.
