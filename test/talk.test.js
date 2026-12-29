@@ -639,6 +639,7 @@ test('radio phrases heard almost right are put right, and other talk is left alo
   assert.equal(repair('Continue to T Bart, heading 010. Resume on Navigation.'), 'Continue to T Bart, heading 010. resume own navigation.');
   assert.equal(repair('Climber maintains sixteen thousand.'), 'climb and maintain sixteen thousand.');
   assert.equal(repair('December maintained ten thousand.'), 'descend and maintain ten thousand.');
+  assert.equal(repair('Then sent and maintained eight thousand.'), 'descend and maintain eight thousand.');
   assert.equal(repair('Old short of runway one night.'), 'hold short of runway one niner.');
   assert.equal(repair('Squat 4621.'), 'squawk 4621.');
   for (const t of ['I had the runway lights last night.', 'We walk for 20 minutes.', 'What a climb.', 'Turn on navigation lights.']) assert.equal(repair(t), t);

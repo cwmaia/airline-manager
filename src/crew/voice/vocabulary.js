@@ -19,7 +19,7 @@ const REPAIRS = [
   [/\b(runway,? (?:one|two|three|\d))[,. -]*night\b/gi, '$1 niner'],
   [/^(?:squat|squad|clock|walk|squawks?|skawk)[ ,]+(?=(?:\d[ ,]*){4}\W*$|(?:(?:zero|one|two|three|four|five|six|seven)[ ,]*){4}\W*$)/i, 'squawk '],
   [/\b(?:climber|climate|climb|lynch|line) (?:and )?maintain(?:s|ed)?(?= (?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|flight|\d))/gi, 'climb and maintain'],
-  [/\b(?:december|descent|descends?|the send|to send) (?:and )?maintain(?:s|ed)?(?= (?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|flight|\d))/gi, 'descend and maintain'],
+  [/\b(?:december|descent|descends?|(?:then?|the|to|this|they) (?:send|sent)) (?:and )?maintain(?:s|ed)?(?= (?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|flight|\d))/gi, 'descend and maintain'],
 ];
 export const repair = text => REPAIRS.reduce((t, [from, to]) => t.replace(from, to), text);
 
