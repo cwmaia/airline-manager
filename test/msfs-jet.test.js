@@ -10,11 +10,23 @@ import { plane2d, wrap } from '../src/bridge/msfs/pilot.js';
 const r = Math.PI / 180, VAR = -9.4, SF50 = typeOf('Microsoft Vision Jet Executive Seating');
 const PA88 = { icao: 'PA88', lat: 39.80738, lon: -79.54754, elevFt: 1997, runways: [{ lat: 39.8073972, lon: -79.5475361, elevFt: 1997, hdg: 220.05, len: 1167.5, wid: 14, names: [[23, 0], [5, 0]] }] };
 const BRNDN = ['BRNDN', 39.49717, -79.53023], VAGHN = ['VAGHN', 38.80629, -79.42206];
-function jet({ lat = 39.06, lon = -79.465, alt = 16000, hdg = 346, ias = 185, bank = 0, flap = 0, gear = 0, ap = 0, thr = 75, ail = 0, vs = 0, wind = [350, 15], cloud = 0, vis = 9999, flapsWork = true, gusts = 0 } = {}) {
-  const subs = [], log = [], s = { t: 100, lat, lon, alt, ialt: alt, ias, vs, pit: -1, bnk: -bank, hdg, eng: 1, park: 0, thr, ele: 0, ail, rud: 0, flap, gear, gearOut: gear, fuel: 700, mass: 2400, bcn: 0, wv: wind[1], wd: wind[0], ap, apH: 0, apN: 0, apA: 0, apV: 0, apF: 0, bug: 0, sel: 5000, g: 1, tdv: 0, land: 1, cloud, vis, ground: 0 };
+function jet({ lat = 39.06, lon = -79.465, alt = 16000, hdg = 346, ias = 185, bank = 0, flap = 0, gear = 0, ap = 0, thr = 75, ail = 0, vs = 0, wind = [350, 15], cloud = 0, vis = 9999, flapsWork = true, gusts = 0, phys = null, windAt = null } = {}) {
+  const subs = [], log = [], s = { t: 100, lat, lon, alt, ialt: alt, ias, vs, pit: -1, bnk: -bank, hdg, eng: 1, park: 0, thr, ele: 0, ail, rud: 0, flap, gear, gc: gear * 100, gl: gear * 100, gr: gear * 100, fuel: 700, mass: 2400, bcn: 0, wv: wind[1], wd: wind[0], ap, apH: 0, apN: 0, apA: 0, apV: 0, apF: 0, bug: 0, sel: 5000, g: 1, tdv: 0, land: 1, cloud, vis, ground: 0 };
   let vset = 0, paused = false, field = 1997, wall = 0, brake = 0; const xy = plane2d(lat, lon);
-  const derive = () => { const v = s.ias * (1 + s.alt / 1000 * 0.017), w = s.ground ? 0 : wind[1], x = v * Math.sin(s.hdg * r) - w * Math.sin(wind[0] * r), y = v * Math.cos(s.hdg * r) - w * Math.cos(wind[0] * r); s.vx = x * 1.688; s.vz = y * 1.688; s.gs = s.ground ? s.ias : Math.hypot(x, y); s.hm = (s.hdg - VAR + 360) % 360; s.agl = Math.max(0, s.alt - field); return [x, y]; };
+  const derive = () => { const v = s.ias * (1 + s.alt / 1000 * 0.017), w = s.ground ? 0 : windAt ? windAt(s.alt - field) : wind[1], x = v * Math.sin(s.hdg * r) - w * Math.sin(wind[0] * r), y = v * Math.cos(s.hdg * r) - w * Math.cos(wind[0] * r); s.vx = x * 1.688; s.vz = y * 1.688; s.gs = s.ground ? s.ias : Math.hypot(x, y); s.hm = (s.hdg - VAR + 360) % 360; s.agl = Math.max(0, s.alt - field); return [x, y]; };
   derive();
+  // flown by hand: the nose answers the elevator, the wings the aileron, the lift bends the path
+  let hq = 0, hp = 0, hr = 0, trim, gam = 0, chi = 0, v0 = 0;
+  const byHand = dt => {
+    const V = Math.max(20, s.ias), k = (V / 110) ** 2, ms = V * 0.5144 * 1.03; let th = -s.pit, b = -s.bnk;
+    if (trim === undefined) { gam = Math.asin(s.vs / (V * 101.27)) / r; trim = th - gam; chi = s.hdg; v0 = V; }
+    if (!s.ground) {
+      const al = th - gam; hq += ((-2.2 * (al - trim) + 2.2 * 14 * phys.me * s.ele) * k - 2.4 * hq) * dt; th += hq * dt; hp += (45 * phys.lr * s.ail * k - hp + gusts * Math.sin(s.t * 1.7) * 3) * dt / 0.35; b += hp * dt;
+      gam += ((V / v0) ** 2 * (1 + (al - trim) * 0.11) * Math.cos(b * r) - Math.cos(gam * r)) * 9.81 / ms / r * dt; chi += 9.81 * Math.tan(b * r) / ms / r * dt; hr += (wrap(chi - s.hdg) * 0.9 - 1.6 * hr + s.rud * 22 * k) * dt; s.hdg += hr * dt; chi += wrap(s.hdg - chi) * 0.06 * dt; s.vs = V * 101.27 * Math.sin(gam * r);
+    } else { b *= 1 - 2 * dt; th = Math.max(0, th - 1.5 * dt); hr += (s.rud * 16 * k + ((s.bR ?? 0) - (s.bL ?? 0)) * 14 - 1.8 * hr) * dt; s.hdg += hr * dt; }
+    s.pit = -th; s.bnk = -b; s.hdg = (s.hdg + 360) % 360; s.ias = Math.max(0, s.ias + ((s.thr - 22) * 0.045 - (s.ias / 104) ** 2 * (0.42 + s.flap * 0.18 + s.gear * 0.12) - s.vs / 60 * 0.055 * 150 / Math.max(s.ias, 60) - (s.ground ? 1 + ((s.bL ?? 0) + (s.bR ?? 0)) * 3.5 : 0)) * dt);
+    const [x, y] = derive(); s.lat += y * 0.5144 * dt / 111412; s.lon += x * 0.5144 * dt / (111412 * Math.cos(s.lat * r)); if (!s.ground) { s.alt += s.vs / 60 * dt; if (s.alt <= field + 3) { s.ground = 1; s.tdv = -s.vs / 60; s.vs = 0; } } s.ialt = s.alt + 12; derive(); subs.forEach(f => f(s));
+  };
   const step = dt => {
     wall += dt * 1000; if (paused) return; s.t += dt; let b = -s.bnk, want = s.vs;
     if (s.ap) {
@@ -22,6 +34,8 @@ function jet({ lat = 39.06, lon = -79.465, alt = 16000, hdg = 346, ias = 185, ba
       if (s.apA && !s.apV) want = (Math.abs(s.sel - s.ialt) < 200 ? (s.sel - s.ialt) * 5 : 0);
       if (s.apV) { want = vset; if (Math.abs(s.sel - s.ialt) < 100 && Math.sign(vset) === Math.sign(s.sel - s.ialt || vset)) { s.apV = 0; s.apA = 1; } }
     } else want = s.hand ?? s.vs;
+    if (phys && !s.ap) return byHand(dt);
+    hq = hp = hr = 0; trim = undefined;
     b += s.ail * 22 * dt * (s.ap ? 1.6 : 1) + (s.ap && Math.abs(s.ail) > 0.1 ? s.ail * 14 * dt : 0) + gusts * Math.sin(s.t * 1.7) * dt * 5;      // turned controls beat the autopilot
     s.bnk = -b; s.vs += (want - s.vs) * Math.min(1, dt * 0.7); if (Math.abs(b) > 45) s.vs -= 900 * dt;
     s.hdg = (s.hdg + Math.tan(clamp(b, 70) * r) * 1091 / Math.max(s.ias, 60) * dt + 360) % 360;
@@ -31,10 +45,10 @@ function jet({ lat = 39.06, lon = -79.465, alt = 16000, hdg = 346, ias = 185, ba
   const clamp = (v, m) => Math.max(-m, Math.min(m, v));
   return {
     s, log, step, xy, now: () => wall, get paused() { return paused; }, set paused(p) { paused = p; }, on: f => subs.push(f), airport: async () => PA88,
-    set: (n, _u, x) => { log.push(`${n} ${x}`); if (n.startsWith('AILERON')) s.ail = x; if (n.startsWith('RUDDER')) s.rud = x; if (n.startsWith('GENERAL')) s.thr = x; if (n.startsWith('BRAKE')) brake = x; },
+    set: (n, _u, x) => { log.push(`${n} ${x}`); if (n.startsWith('AILERON')) s.ail = x; if (n.startsWith('ELEVATOR')) s.ele = x; if (n.startsWith('BRAKE LEFT')) s.bL = x; if (n.startsWith('BRAKE RIGHT')) s.bR = x; if (n.startsWith('RUDDER')) s.rud = x; if (n.startsWith('GENERAL')) s.thr = x; if (n.startsWith('BRAKE')) brake = x; },
     event: (e, x) => { log.push(`${e} ${x ?? ''}`.trim());
       if (e === 'AUTOPILOT_ON') { s.ap = 1; s.apA = 1; } if (e === 'AUTOPILOT_OFF') s.ap = s.apH = s.apA = s.apV = 0; if (e === 'AP_PANEL_HEADING_HOLD') s.apH = 1; if (e === 'AP_PANEL_VS_HOLD') { s.apV = 1; s.apA = 0; vset = 0; }
-      if (e === 'HEADING_BUG_SET') s.bug = x; if (e === 'AP_ALT_VAR_SET_ENGLISH') s.sel = x; if (e === 'AP_VS_VAR_SET_ENGLISH') vset = x; if (e === 'PAUSE_ON') paused = true; if (e === 'FLAPS_INCR' && flapsWork) s.flap++; if (e === 'GEAR_DOWN') s.gear = s.gearOut = 1; },
+      if (e === 'HEADING_BUG_SET') s.bug = x; if (e === 'AP_ALT_VAR_SET_ENGLISH') s.sel = x; if (e === 'AP_VS_VAR_SET_ENGLISH') vset = x; if (e === 'PAUSE_ON') paused = true; if (e === 'FLAPS_INCR' && flapsWork) s.flap++; if (e === 'GEAR_DOWN') s.gear = 1; s.gc = s.gl = s.gr = 100; },
   };
 }
 const make = (sim, more = {}) => { const said = [], logs = [], c = createJet({ sim, type: SF50, say: t => said.push(t), log: t => logs.push(t), heights: async p => p.map(() => 2300), now: sim.now, ...more }); return { c, said, logs }; };
@@ -75,18 +89,18 @@ test('route, descent and approach to 05: the captain takes it at the minimum wit
 
 test('only the captain goes around: unseen or untaken it says so, then stops the simulator with height left', async () => {
   const at = { lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125, cloud: 1, vis: 3600 };
-  const sim = jet(at), a = make(sim); await a.c.order({ do: 'resume' }); assert.ok((await a.c.order({ do: 'land', airport: 'PA88', runway: '05' })).ok);
+  const sim = jet(at), a = make(sim); await a.c.order({ do: 'resume' }); assert.ok((await a.c.order({ do: 'land', airport: 'PA88', runway: '05' })).ok); await a.c.order({ do: 'cleared' });
   run(sim, 1500); assert.ok(sim.paused && sim.s.alt > 1997 + 200 && sim.s.alt < 1997 + 260, `${sim.s.alt}`); assert.ok(a.said.some(t => /Do you see the runway/.test(t)) && !a.said.some(t => /Going around/.test(t)), a.said.join(' | ')); assert.ok(sim.s.ap && a.c.mode === 'fly'); assert.ok(a.said.some(t => /^300\. Your landing/.test(t))); assert.ok(!sim.log.slice(-3).includes('AUTOPILOT_OFF')); sim.paused = false; sim.event('AUTOPILOT_OFF'); run(sim, 3); assert.equal(a.c.mode, 'off'); assert.ok(!sim.paused);
-  const go = jet(at), b = make(go); await b.c.order({ do: 'resume' }); await b.c.order({ do: 'land', airport: 'PA88', runway: '05' }); let asked = 0;
+  const go = jet(at), b = make(go); await b.c.order({ do: 'resume' }); await b.c.order({ do: 'land', airport: 'PA88', runway: '05', cleared: true }); let asked = 0;
   run(go, 1500, () => { if (!asked && go.s.alt < 2800) { asked = 1; b.c.order({ do: 'heard', text: 'go around' }); } return b.c.pilot.phase === 'cruise' && asked; }); assert.ok(go.s.alt > 3700 && !go.paused, `${go.s.alt}`);
 });
 
 test('briefed ILS: starts it alone, 3000 by the turn, uses the ILS when it captures and its own line when it does not', async () => {
   for (const works of [true, false, 'lets go']) {
-    const sim = jet({ lat: 39.55, lon: -79.1, alt: 5000, hdg: 270, ias: 180 }), ev = sim.event, { c, said, logs } = make(sim), sw = {}; sim.s.ground = 1; sim.s.f1 = 0; sim.sw = (k, x) => { sw[k] = x; if (/FLAP/.test(k)) sim.s.flap = x; if (/GEAR/.test(k)) sim.s.gear = sim.s.gearOut = x; return true; }; sim.swRead = async k => sw[k]; sim.s.oat = 1;
+    const sim = jet({ lat: 39.55, lon: -79.1, alt: 5000, hdg: 270, ias: 180 }), ev = sim.event, { c, said, logs } = make(sim), sw = {}; sim.s.ground = 1; sim.s.f1 = 0; sim.sw = (k, x) => { sw[k] = x; if (/FLAP/.test(k)) sim.s.flap = x; if (/GEAR/.test(k)) { sim.s.gear = x; sim.s.gc = sim.s.gl = sim.s.gr = x * 100; } return true; }; sim.swRead = async k => sw[k]; sim.s.oat = 1;
     sim.event = (e, x) => { ev(e, x); if (e === 'NAV1_RADIO_SET_HZ') { sim.s.f1 = x / 1e6; sim.s.loc = 1; } if (e === 'AP_APR_HOLD' && works) { sim.s.apr = 1; sim.s.apH = 0; } };
-    const K = ['KAAAA', 39.63, -79.71], o = await c.order({ do: 'brief', airport: 'PA88', runway: '05', route: [K], via: [K], ils: 110.1, cruise: 5000 }); assert.ok(o.ok, o.say); sim.s.ground = 0; await c.order({ do: 'resume' }); let hi = 0, seen = false, had = 0;
-    for (let i = 0; i < 40; i++) { run(sim, 50, () => { if (sim.s.apr && !sim.s.apH) { had++; const g = c.pilot.xtk; sim.s.apH = 0; sim.s.hdg += Math.max(-1, Math.min(1, ((220.05 - 180 - g * 0.05 - sim.s.hdg + 540) % 360 - 180))) * 0.05; if (works === 'lets go' && had > 600) sim.s.apr = 0; } if (!seen && said.some(t => /KAAAA\. Turning/.test(t))) { seen = true; hi = sim.s.alt; } return said.some(t => /Your landing/.test(t)); }); await null; await null; }
+    const K = ['KAAAA', 39.63, -79.71], o = await c.order({ do: 'brief', airport: 'PA88', runway: '05', route: [K], via: [K], ils: 110.1, cruise: 5000 }); assert.ok(o.ok, o.say); sim.s.ground = 0; await c.order({ do: 'resume' }); let hi = 0, seen = false, had = 0, cl = false;
+    for (let i = 0; i < 40; i++) { run(sim, 50, () => { if (sim.s.apr && !sim.s.apH) { had++; const g = c.pilot.xtk; sim.s.apH = 0; sim.s.hdg += Math.max(-1, Math.min(1, ((220.05 - 180 - g * 0.05 - sim.s.hdg + 540) % 360 - 180))) * 0.05; if (works === 'lets go' && had > 600) sim.s.apr = 0; } if (!seen && said.some(t => /KAAAA\. Turning/.test(t))) { seen = true; hi = sim.s.alt; } return said.some(t => /Your landing/.test(t)) || (!cl && said.some(t => /cleared to descend to 4000/.test(t))); }); if (!cl && said.some(t => /cleared to descend to 4000/.test(t))) { cl = true; assert.ok(sim.s.alt > 4800, `${sim.s.alt}`); assert.ok((await c.order({ do: 'heard', text: 'we have clearance' })).ok); } await null; await null; }
     assert.ok(seen && hi < 4250, `${works} ${hi} ${said.join(' | ')}`); assert.ok(said.some(t => /Your landing/.test(t)), said.join(' | ')); assert.equal(said.some(t => /Localizer captured/.test(t)), Boolean(works)); if (works !== true) assert.ok(said.some(t => /fly the line myself/.test(t)), said.join(' | ')); if (works !== true) assert.ok(Math.abs(c.pilot.xtk) < 60, `${works} ${c.pilot.xtk}`);
     assert.ok(sw.DEICE_PITOT_1 === 1 && sw.LIGHTING_STROBE_1 === 1 && !sw.SF50_DEICE_ENGINE); assert.ok(!said.some(t => /Going around/.test(t)));
   }
@@ -95,16 +109,24 @@ test('briefed ILS: starts it alone, 3000 by the turn, uses the ILS when it captu
 test('air traffic control wins: its heading drops the approach, and led in close, "land" does not turn back to the first point', async () => {
   const K = ['KAAAA', 39.63, -79.71], sim = jet({ lat: 39.55, lon: -79.1, alt: 5000, hdg: 270, ias: 180 }), { c, said } = make(sim); sim.s.ground = 1; await c.order({ do: 'brief', airport: 'PA88', runway: '05', route: [K], via: [K], cruise: 5000 }); sim.s.ground = 0; await c.order({ do: 'resume' });
   run(sim, 20); await null; await c.order({ do: 'heading', to: 300 }); const alt = await c.order({ do: 'altitude', to: 4500 }); assert.ok(alt.ok, alt.say); run(sim, 60); assert.ok(Math.abs(wrap(sim.s.hm - 300)) < 4 && Math.abs(sim.s.alt - 4500) < 200, `${sim.s.hm} ${sim.s.alt} ${sim.s.sel} ${sim.s.vs} ${said.join(' | ')} ${sim.log.slice(-12).join(' , ')}`);
-  const near = jet({ lat: 39.68, lon: -79.72, alt: 4000, hdg: 60, ias: 150 }), b = make(near); near.s.ground = 1; await b.c.order({ do: 'brief', airport: 'PA88', runway: '05', route: [K], via: [K] }); near.s.ground = 0; near.s.alt = 4000; await b.c.order({ do: 'resume' }); await b.c.order({ do: 'heading', to: 60 }); const o = await b.c.order({ do: 'land' }); assert.ok(o.ok, o.say); run(near, 900, () => b.said.some(t => /Your landing/.test(t))); assert.ok(b.said.some(t => /Your landing/.test(t)) && !b.said.some(t => /KAAAA. Turning/.test(t)), b.said.join(' | '));
+  const near = jet({ lat: 39.68, lon: -79.72, alt: 4000, hdg: 60, ias: 150 }), b = make(near); near.s.ground = 1; await b.c.order({ do: 'brief', airport: 'PA88', runway: '05', route: [K], via: [K] }); near.s.ground = 0; near.s.alt = 4000; await b.c.order({ do: 'resume' }); await b.c.order({ do: 'heading', to: 60 }); const o = await b.c.order({ do: 'land' }); assert.ok(o.ok, o.say); assert.ok((await b.c.order({ do: 'heard', text: 'cleared for the approach' })).ok); run(near, 900, () => b.said.some(t => /Your landing/.test(t))); assert.ok(b.said.some(t => /Your landing/.test(t)) && !b.said.some(t => /KAAAA. Turning/.test(t)), b.said.join(' | '));
 });
 
-test('practice: keeps the power for the captain, cuts it over the runway and brakes to a stop', async () => {
-  const sim = jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125 }), { c, said } = make(sim, { practice: true }); await c.order({ do: 'resume' }); await c.order({ do: 'land', airport: 'PA88', runway: '05' });
-  run(sim, 1500, () => said.some(t => /Your landing/.test(t))); sim.event('AUTOPILOT_OFF'); let slow = 999, fast = 0;
-  run(sim, 200, () => { const h = sim.s.alt - 1997; sim.s.hand = h > 40 ? -520 : -150; if (h > 60) { slow = Math.min(slow, sim.s.ias); fast = Math.max(fast, sim.s.ias); } return c.mode === 'off'; });
-  assert.ok(said.includes('Stopped. Your jet, captain.'), said.join(' | ')); assert.ok(slow > 90 && fast < 112, `${slow} ${fast}`); assert.ok(!sim.paused);
+test('practice: lands by hand, in crosswind that dies low, on the lever or the autothrottle; never outside practice', async () => {
+  for (const [at, phys, windAt] of [[false, { me: 1, lr: 1 }], [true, { me: 0.6, lr: 1.6 }], [true, { me: 1.6, lr: 0.6 }, h => (h > 250 ? 20 : 3)], [true, { me: 1, lr: 1 }, () => -15]]) {
+    const sim = jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125, phys, windAt, wind: [310, 0], gusts: 1 }), T = at ? withAT(sim) : null, { c, said, logs } = make(sim, { practice: true }); await c.order({ do: 'resume' }); await c.order({ do: 'land', airport: 'PA88', runway: '05', cleared: true });
+    assert.ok(await go(sim, 1500, () => c.mode === 'off'), said.join(' | ')); const l = `${JSON.stringify(c.td)} ${Math.round(sim.s.tdv * 60)} fpm | ${said.join(' | ')} | ${logs.slice(-8).join(' | ')}`;
+    assert.ok(said.some(t => /^Slow\. Your jet/.test(t)) && !sim.paused, l); assert.ok(sim.s.tdv * 60 < 330 && Math.abs(c.td.xt) < 6 && Math.abs(c.pilot.xtk) < 6, `${c.pilot.xtk} ${l}`); assert.ok(sim.s.gs < 20 && sim.s.bL === 0 && sim.s.ele === 0 && sim.s.ail === 0, l); if (T) assert.equal(T.arm, 0);
+  }
+  const career = make(jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125 })); await career.c.order({ do: 'resume' }); await career.c.order({ do: 'land', airport: 'PA88', runway: '05', cleared: true }); assert.equal((await career.c.order({ do: 'handover', to: 'copilot' })).ok, false); assert.equal((await career.c.order({ do: 'feel' })).ok, false);
 });
 
+test('landing by hand: the stick ends it at once, "go around" climbs away, and the control test measures the jet', async () => {
+  const make2 = async stick => { const sim = jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125, phys: { me: 1, lr: 1 } }); withAT(sim); const a = make(sim, { practice: true, stick }); await a.c.order({ do: 'resume' }); await a.c.order({ do: 'land', airport: 'PA88', runway: '05', cleared: true }); await go(sim, 900, () => sim.s.agl < 250 && a.c.mode === 'hand'); assert.equal(a.c.mode, 'hand', a.said.join(' | ')); return { sim, ...a }; };
+  const stick = { held: false }, a = await make2(stick); stick.held = true; const n = a.sim.log.length; a.sim.step(0.05); a.sim.step(0.05); assert.equal(a.c.mode, 'off'); assert.ok(!a.sim.log.slice(n).some(l => /ELEVATOR|AILERON/.test(l)), a.sim.log.slice(n).join());
+  const b = await make2({ held: false }); assert.ok((await b.c.order({ do: 'heard', text: 'go around' })).ok); await go(b.sim, 200, () => b.sim.s.alt > 3700); assert.ok(b.sim.s.alt > 3700 && b.sim.s.ap && b.c.mode === 'fly' && !b.sim.paused, `${b.sim.s.alt} ${b.said.join(' | ')}`);
+  for (const [me, lr] of [[1, 1], [0.6, 1.5], [1.6, 0.7]]) { const sim = jet({ alt: 8000, ias: 130, phys: { me, lr } }); withAT(sim); const d = make(sim, { practice: true }); await d.c.order({ do: 'resume' }); await go(sim, 15); const o = await d.c.order({ do: 'heard', text: 'test the controls' }); assert.ok(o.ok, o.say); await go(sim, 30); assert.equal(d.c.mode, 'fly'); assert.ok(sim.s.ap && Math.abs(d.c.feel.roll / 45 / lr - 1) < 0.3 && Math.abs(d.c.feel.pitch / 14 / me - 1) < 0.35, `${me} ${lr} ${JSON.stringify(d.c.feel)} ${d.said.join(' | ')}`); }
+});
 test('the captain wins: heading knob, power lever; dead flaps are asked for once in a while', async () => {
   const sim = jet({ alt: 5000, ias: 160 }), { c, said } = make(sim); await c.order({ do: 'route', points: [BRNDN] }); run(sim, 20); sim.s.bug = 200; run(sim, 120); assert.ok(Math.abs(wrap(sim.s.hm - 200)) < 4, `${sim.s.hm}`); assert.ok(said.some(t => /Your heading/.test(t)));
   sim.s.thr = 40; run(sim, 5); assert.equal(sim.s.thr, 40); assert.ok(said.some(t => /You moved the power/.test(t)));
@@ -158,4 +180,44 @@ test('the words of air traffic control, as a captain passes them on', () => {
   assert.equal(hear('maintain 040 and current altitude', null), null);          // no height known: nothing is guessed
   for (const t of ['did you turn to 345 heading?', 'what is the heading 345', "don't turn heading 120", 'we were at 345 heading']) assert.ok(!Array.isArray(hear(t)), t);
   assert.throws(() => hear('speed not above 60'));
+});
+
+// the jet's own autothrottle, as we met it: only its switches move the lever, and moving the slider switches it off
+function withAT(sim) {
+  const sw = {}, st = sim.step, ev = sim.event; let spd = 150, arm = 0; const wrote = [];
+  sim.hasSwitch = () => true; sim.swRead = async k => (/AUTOTHROTTLE_ARM/.test(k) ? arm : sw[k] ?? 0);
+  sim.sw = (k, x) => { sw[k] = x; wrote.push(`${k} ${x}`); if (/ARM/.test(k)) arm = x; if (/ENGINE_THROTTLE/.test(k)) sim.s.thr = x * 100; if (/FLAP/.test(k)) sim.s.flap = x; if (/GEAR/.test(k)) { sim.s.gear = x; sim.s.gc = sim.s.gl = sim.s.gr = x * 100; } return true; };
+  sim.event = (e, x) => { ev(e, x); if (e === 'AP_SPD_VAR_SET') spd = x; }; let was = sim.s.ias;
+  sim.step = dt => { if (arm) sim.s.thr = Math.max(3, Math.min(95, sim.s.thr + Math.max(-8, Math.min(8, (spd - sim.s.ias) * 1.2 - (sim.s.ias - was) / dt * 9)) * dt)); was = sim.s.ias; st(dt); };
+  return { sw, wrote, get arm() { return arm; }, set arm(v) { arm = v; }, get spd() { return spd; } };
+}
+const go = async (sim, secs, f) => { for (let t = 0; t < secs; t += 0.5) { run(sim, 0.5); await null; await null; if (f?.()) return true; } return false; };
+
+test('autothrottle: armed and proven before it is claimed, the slider gives the power away, "take the power" takes it back', async () => {
+  const sim = jet({ alt: 6000, ias: 160 }), at = withAT(sim), { c, said } = make(sim); await c.order({ do: 'resume' }); await c.order({ do: 'speed', to: 180 }); await go(sim, 60);
+  assert.ok(at.arm && at.spd === 180 && Math.abs(sim.s.ias - 180) < 6, `${at.arm} ${at.spd} ${sim.s.ias}`); assert.ok(!said.some(t => /moved the power/.test(t)), said.join(' | '));
+  at.arm = 0; sim.s.thr = 5; await go(sim, 4); assert.ok(said.some(t => /You moved the power/.test(t)), said.join(' | ')); assert.equal(at.arm, 0);
+  assert.equal((await c.order({ do: 'heard', text: 'take the power' })).say, 'Taking the power.'); await go(sim, 40); assert.ok(at.arm); assert.ok(said.some(t => /I have the power\. 180/.test(t)));
+  at.arm = 0; await go(sim, 6); assert.ok(at.arm, 'a drop-out by itself is armed again');
+});
+
+test('no climb without the clearance; a cleared height survives "resume"; NAV pressed by the captain stays', async () => {
+  const sim = jet({ alt: 5000, ias: 160 }), { c, said } = make(sim); sim.s.ground = 1; await c.order({ do: 'brief', airport: 'PA88', runway: '05', route: [VAGHN], cruise: 10000 }); sim.s.ground = 0;
+  const o = await c.order({ do: 'resume' }); assert.match(o.say, /cleared to 10000/); run(sim, 90); assert.ok(sim.s.alt < 5200, `${sim.s.alt}`); assert.ok(said.some(t => /Are we cleared to 10000 feet/.test(t)));
+  assert.match((await c.order({ do: 'heard', text: 'not yet' })).say, /Holding 5000/); assert.match((await c.order({ do: 'heard', text: 'yes' })).say, /Climbing to 10000/); await c.order({ do: 'altitude', to: 7000 }); await c.order({ do: 'resume' }); run(sim, 200); assert.ok(Math.abs(sim.s.ialt - 7000) < 200, `${sim.s.ialt}`);
+  sim.s.apH = 0; sim.s.apN = 1; const n = sim.log.length; run(sim, 30); assert.ok(!sim.log.slice(n).includes('AP_PANEL_HEADING_HOLD') && said.some(t => /You pressed nav/.test(t))); await c.order({ do: 'heading', to: 90 }); run(sim, 5); assert.ok(sim.s.apH);
+});
+
+test('after takeoff it takes over at 500 ft in a turn: wings level, climbing, then the route', async () => {
+  const sim = jet({ alt: 2500, ias: 125, bank: 25, hdg: 220 }), { c, said } = make(sim); assert.ok((await c.order({ do: 'resume' })).ok, said.join()); run(sim, 8); assert.ok(Math.abs(sim.s.bnk) < 5 && !sim.paused, `${sim.s.bnk}`); run(sim, 60); assert.ok(sim.s.agl > 1200, `${sim.s.agl}`);
+});
+
+test('ice protection used: flaps fifty, no nagging, and the gear is only called when it is not down', async () => {
+  const sim = jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125, cloud: 1 }), at = withAT(sim); sim.s.oat = 1; const { c, said } = make(sim); await c.order({ do: 'resume' }); await c.order({ do: 'land', airport: 'PA88', runway: '05', cleared: true });
+  assert.ok(await go(sim, 900, () => said.some(t => /Your landing/.test(t))), said.join(' | ')); assert.equal(sim.s.flap, 1); assert.ok(!said.some(t => /gear is not down|not full/.test(t)), said.join(' | ')); assert.ok(sim.s.ias > 108 && sim.s.ias < 122, `${sim.s.ias} ${at.spd}`);
+});
+
+test('clearances and power in the captain\'s own words', () => {
+  const h = t => { const a = hearJet(t, { limits: SF50.limits, jet: true, alt: 5000 }); return Array.isArray(a) ? a.map(o => o.do + (o.what ? `:${o.what}` : '') + (o.to ? `:${o.to}` : '')).join() : a; };
+  for (const [t, w] of [['we have clearance', 'cleared'], ['Cleared.', 'cleared'], ["we're cleared for the approach", 'cleared:approach'], ['cleared ILS approach runway zero four', 'cleared:approach'], ['cleared to land', 'cleared:approach'], ['cleared to descend', 'cleared:descent'], ['cleared to descend to 3000 feet', 'altitude:3000'], ['take the power', 'power'], ['my power', 'my_power'], ['not cleared yet', 'not_cleared'], ['are we cleared?', null]]) assert.equal(h(t), w, t);
 });

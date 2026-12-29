@@ -229,13 +229,15 @@ line.say('Turning final');
 
 #### The Vision Jet program
 
-The same script flies the Cirrus Vision Jet with `src/bridge/msfs/jet.js`, and it is the only program that may do so. It owns the pipe, so a second one stops at once. Never swap or restart it in the air. **It has only been tested offline; `--practice` is for free flight.**
+The same script flies the Cirrus Vision Jet with `src/bridge/msfs/jet.js`, and it is the only program that may do so. It owns the pipe, so a second one stops at once. Never swap or restart it in the air. **The ILS approach has been flown once in the simulator, with the captain landing. Landing by hand (`touchdown.js`) has only been tested offline, and only `--practice` allows it: free flight, never a career mission.**
 
-- It works the jet's own autopilot and the power, and never steers with the yoke. It centres the controls when it starts, stops, hands over, or takes over, and after a pause if it finds them turned. The captain lands.
+- It works the jet's own autopilot and the power (its own autothrottle where it has one), and without `--practice` it never steers with the yoke. It centres the controls when it starts, stops, hands over, or takes over, and after a pause if it finds them turned. The captain lands.
 - Taking over: move the stick clearly (`stick.js`), switch the autopilot off, or say "my controls". None of the first two needs the voice app. A bank or a low speed that it can't stop pauses the simulator.
 - `brief` on the ground settles everything: `{"do":"brief","airport":"PA88","runway":"05","route":[["BRNDN",39.49717,-79.53023]],"alternate":"KCKB","goals":"..."}`. Then `resume` flies the route and `land` needs no more words. In the air it asks only for what the captain must do or see.
 - Spoken words arrive as `{"do":"heard","text":"..."}` and only this program decides (`heard.js`). What is not about flying gets `pass: true`. It flies only after "your controls" or "resume"; until then heading, altitude, speed and landing are refused.
 - An order passed on from a chat needs `"from":"chat"` (`--order` adds it) and `"at"`, the time it was written. Old, overtaken or low-altitude ones are refused, and "my controls" is never taken from there.
+- It never climbs or descends by itself before the captain says it is cleared ("we have clearance", "cleared for the approach", or an altitude). It asks, holds the height, and asks again.
+- With `--practice` it switches the autopilot off at about 400 feet, lands and brakes. Say "test the controls" above 3,000 feet first: it measures how the jet answers. The stick or "my controls" ends the landing at once, "I land" keeps it for the captain.
 - Going around is announced as untried until `proven` in `types.js` says otherwise. `terrain.js` reads ground heights from public elevation tiles; without them an approach needs a `safe` altitude.
 
 ### Flying a visual pattern from a .PLN

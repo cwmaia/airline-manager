@@ -1,0 +1,50 @@
+// The last 400 feet of the Vision Jet by hand: centreline, glide, flare, idle, straight on the wheels, brakes.
+// No simulator calls here, so landings can be tested offline. Numbers are for the simulator only.
+//   step(state, dt) -> { ele, ail, rud, idle, left, right }      state: along xt(+right, m) h(ft above the runway, wheels) terrain(ft, optional) ias gs vs pitch(+up) bank(+right) hdg trk ground
+import { clamp, wrap } from './pilot.js';
+const rad = Math.PI / 180, FT = 3.28084;
+// how hard the jet answers: degrees a second for full aileron, and how far the nose settles for full elevator. Measured by feel(), below.
+export const JET_FEEL = { roll: 45, pitch: 14 };
+export function createTouchdown({ rwy, feel = JET_FEEL, say = () => {} }) {
+  const m = { phase: 'glide', t: 0, td: null }; let ei = 0, ai = 0, vi = null, was = null, q = 0, p = 0, r = 0, bi = 0, sink = 0, rise = 0, ter = null, hs = null, told = {}, top = 0;
+  const warn = (k, t, gapS = 4) => { if (m.t - (told[k] ?? -99) > gapS) { told[k] = m.t; say(t); } };
+  m.climb = () => { m.phase = 'climb'; vi = null; };
+  m.step = (s, dt) => {
+    m.t += dt; const a = Math.min(1, dt / 0.15), soft = clamp((110 / Math.max(s.ias, 60)) ** 2, 0.5, 2.2), v = Math.max(s.gs, 30) * 0.5144;
+    if (was) { q += ((s.pitch - was.pitch) / dt - q) * a; p += ((s.bank - was.bank) / dt - p) * a; r += (wrap(s.hdg - was.hdg) / dt - r) * a; } was = { pitch: s.pitch, bank: s.bank, hdg: s.hdg };
+    const off = wrap(s.hdg - rwy.hdg), side = v * Math.sin(wrap(s.trk - rwy.hdg) * rad), o = { ele: 0, ail: 0, rud: 0, left: 0, right: 0, idle: false };
+    // the bank asks for a roll rate, the roll rate for aileron; what is left over is learned slowly
+    const roll = t => { const want = clamp((t - s.bank) * 1.1, -12, 12); ai = clamp(ai + (want - p) * 0.35 * dt / feel.roll, -0.25, 0.25); return clamp(((want + (want - p) * 0.35) / feel.roll) * soft + ai, -0.7, 0.7); };
+    const nose = t => { const want = clamp((t - s.pitch) * 1.3, -4, 4), e = want - q; ei = clamp(ei + e * 1.1 * dt / feel.pitch, -0.6, 0.6); return clamp(e * 0.55 / feel.pitch * soft + ei, -0.8, 0.8); };
+    // across: metres off the line ask for a speed towards it, that asks for bank. Wind that changes shows up in the speed at once.
+    const line = lim => { const vy = clamp(-s.xt * 0.13, -7, 7), e = vy - side; if (Math.abs(e) < 1.5) bi = clamp(bi + e * 0.12 * dt, -3, 3); return clamp(e * 2.3 + bi, -lim, lim); };
+    const down = (want, lo, hi, k = 1) => { const e = (want - s.vs) / (s.gs * 1.77); vi = clamp((vi ?? s.pitch) + e * 0.55 * k * dt, lo, hi); return clamp(vi + e * 0.75 * k, lo, hi); };
+    // a runway that slopes up comes to meet us: its climb, in feet a minute, is taken off the sink we ask for
+    if (s.terrain !== undefined) { if (ter !== null && s.along > 0) rise += (clamp((s.terrain - ter) / dt * 60, -300, 300) - rise) * Math.min(1, dt / 1.5); ter = s.terrain; }
+    if (!s.ground) sink = s.vs - rise;
+    if (m.phase === 'climb') { o.ele = nose(clamp(8 + (s.ias - 105) * 0.2, 4, 10)); o.ail = roll(s.h > 40 ? line(10) : 0); return o; }
+    if (m.phase === 'glide') {
+      const path = 50 + Math.max(0, -s.along) * FT * Math.tan(3 * rad), e = path - s.h;
+      o.ele = nose(down(clamp(-s.gs * 5.31 + clamp(e * 7, -350, 350), -1000, -150), -8, 8));
+      o.ail = roll(line(s.h > 80 ? 18 : 12)); o.rud = 0;
+      if (s.h < 300 && Math.abs(s.xt) > 12 + s.h * 0.06) warn('line', `${Math.round(Math.abs(s.xt))} metres ${s.xt > 0 ? 'right' : 'left'}.`);
+      if (s.h < 72) { m.phase = 'flare'; top = Math.min(-s.vs, 750); hs = s.h; say('Flare.'); }
+    } else if (m.phase === 'flare') {
+      // the sink dies away with the height, to about two feet a second at the wheels
+      o.ele = nose(down(rise - Math.max(110, 110 + (top - 110) * clamp((s.h - 8) / (hs - 8), 0, 1)), -3, 9, 1.8)); o.idle = s.h < 22;
+      const low = s.h < 5; o.ail = roll(line(low ? 6 : 8));                       // straightened late: it drifts as soon as the nose leaves the wind
+      o.rud = low ? clamp(-(off * 0.05) + r * 0.03, -0.5, 0.5) : 0;
+      if (s.along > rwy.len * 0.45 && s.h > 6) warn('long', 'Long landing.');
+      if (s.ground) { m.phase = 'roll'; m.td = { t: m.t, fpm: Math.round(-sink), xt: +s.xt.toFixed(1), along: Math.round(s.along), kt: Math.round(s.ias), crab: +off.toFixed(1), bank: +s.bank.toFixed(1) }; say('Down. Braking.'); vi = s.pitch; }
+    } else {
+      o.idle = true; const want = clamp(-s.xt * 0.45 - side * 0.8, -5, 5), e = wrap(want - off), turn = clamp(e * 0.05 - r * 0.045, -0.7, 0.7), since = m.t - m.td.t;
+      vi = Math.max(0, vi - 1.8 * dt); o.ele = s.gs > 45 ? nose(vi) : 0; o.ail = clamp(-s.bank * 0.03, -0.3, 0.3); o.rud = turn;
+      // the nose wheel only follows, so below rudder speed the brakes steer
+      const b = since < 1.2 ? 0 : s.gs > 80 ? 0.3 : 0.45, steer = clamp(turn * (s.gs < 60 ? 0.7 : 0.25), -0.35, 0.35); if (b) { o.left = clamp(b - steer, 0, 1); o.right = clamp(b + steer, 0, 1); }
+      if (Math.abs(s.xt) > Math.max(4, rwy.wid / 2 - 6)) warn('edge', `${Math.round(Math.abs(s.xt))} metres ${s.xt > 0 ? 'right' : 'left'} of the middle.`);
+      if (s.gs < 15) { m.phase = 'done'; o.left = o.right = o.rud = o.ele = o.ail = 0; }
+    }
+    return o;
+  };
+  return m;
+}

@@ -19,6 +19,15 @@ const SAME = [
 ];
 // Air traffic control's words as a captain passes them on: "345 heading", "maintain 040 and current altitude",
 // "speed not above 90" (flown 5 knots slower, to stay under it). Rewritten into the plain form that hearOrders knows.
+// for the jet only: clearances, and who has the power
+const JET = [
+  [/^(?:(?:we're|we are|you're|you are|we have|we've got|we got|i have|i got) )?(?:been )?(?:cleared|clearance|the clearance)(?: (?:for|to)(?: the| an)?(?: ils| i l s| visual)? ?(approach|ils|land|landing|descend|descent|climb)?(?: (?:for|to|on))?(?: runway \d{1,2}(?: ?(?:left|right|center|centre))?)?)?$/, m => ({ do: 'cleared', ...(/approach|ils|i l s|land/.test(m[0]) ? { what: 'approach' } : /descen/.test(m[0]) ? { what: 'descent' } : {}) })],
+  [/^(?:(?:we're|we are) )?cleared (?:for (?:the )?)?(?:ils|i l s|visual|rnav)(?: approach)?(?: runway \d{1,2}(?: ?(?:left|right|center|centre))?)?(?: approach)?$/, () => ({ do: 'cleared', what: 'approach' })],
+  [/^(?:we're |we are )?not cleared(?: yet)?$|^no clearance(?: yet)?$/, () => ({ do: 'not_cleared' })],
+  [/^(?:(?:you )?(?:take|have|got)(?: the)?|your) (?:power|throttle|thrust)$/, () => ({ do: 'power' })],
+  [/^(?:test|check|feel) (?:the |your )?(?:controls|hands)$/, () => ({ do: 'feel' })],
+  [/^(?:i(?:'ve got| have| got|'ll take| take)(?: the| my)?|my) (?:power|throttle|thrust)$/, () => ({ do: 'my_power' })],
+];
 const HERE = /\b(?:(?:maintain|hold|stay at|keep)\s+)?(?:the |our |my |this )?(?:current|present|this) altitude\b/, H3 = '(0\\d{2}|[1-3]\\d{2}|\\d{2})(?: degrees)?';
 const PASSED_ON = [
   [new RegExp(`^(?:turn |fly |set )?(left |right )?(?:to )?${H3} heading$`), m => `${m[1] ? `turn ${m[1]}` : ''}heading ${m[2]}`],
@@ -36,18 +45,19 @@ function passedOn(t, alt) {
   return all.join(', ') === parts.join(', ') ? null : all.join(', ');
 }
 const LAND = /^(?:land|(?:start |begin |fly )?(?:the )?approach|make (?:the )?approach|go)(?: (?:on|to|for|at))?(?: the)? runway (\d{1,2})(?: ?(left|right|center|centre))?$/;
-export function hearJet(text, { limits = {}, asked = false, low = false, alt = null } = {}) {
+export function hearJet(text, { limits = {}, asked = false, low = false, alt = null, jet = false } = {}) {
   const t = clean(text.replace(/[’`]/g, "'"));
   for (const [re, o] of SAME) if (re.test(t)) return [{ ...o }];
+  if (jet) for (const [re, f] of JET) { const j = t.match(re); if (j) return [f(j)]; }
   const m = t.match(LAND); if (m) return [{ do: 'land', runway: m[1].padStart(2, '0') + ({ left: 'L', right: 'R', center: 'C', centre: 'C' }[m[2]] ?? '') }];
-  if (asked) { const y = yesOrNo(text); if (y !== null) return [{ do: y ? 'runway_in_sight' : 'no_runway' }]; }
+  if (asked) { const y = yesOrNo(text); if (y !== null) return [{ do: asked === 'clear' ? (y ? 'cleared' : 'not_cleared') : y ? 'runway_in_sight' : 'no_runway' }]; }
   // the vital ones also inside a short sentence, unless it is a question or a "not"
   if (t.split(' ').length <= 8 && !HELD.test(t) && !/\?\s*$/.test(text)) {
     if (/\b(?:my controls?|i have (?:the )?controls?)\b/.test(t)) return [{ do: 'my_controls' }];
     if (/\bgo around\b/.test(t)) return [{ do: 'go_around' }];
     if (/\bi see (?:it|the runway)\b/.test(t)) return [{ do: 'runway_in_sight' }];
   }
-  const other = /\?\s*$/.test(text) ? null : passedOn(t, alt), all = hearOrders(text, limits) ?? (other && hearOrders(other, limits)); if (all) return all;
+  const other = /\?\s*$/.test(text) ? null : passedOn(t, alt), all = hearOrders(jet ? t.replace(/^(?:we're |we are )?cleared to (?=climb|descend)/, '') : text, limits) ?? (other && hearOrders(other, limits)); if (all) return all;
   if (/\b(?:controls?|go around|turn|climb|descend|heading)\b/.test(t) && (low || t.split(' ').length <= 4) && !/\?\s*$/.test(text)) return 'again';
   return null;
 }
