@@ -2,6 +2,7 @@
 // Flight Simulator copilot for the light aircraft in src/bridge/msfs/types.js.
 //   node scripts/msfs-copilot.mjs [--joystick]          run it: waits for orders on its pipe
 //   node scripts/msfs-copilot.mjs --practice            the jet: also what is not proven yet, for free flight only
+//   node scripts/msfs-copilot.mjs --practice --lesson KRIC,34,110.7,4000     the jet: after the captain's takeoff it flies the whole circuit alone
 //   node scripts/msfs-copilot.mjs --watch               only reads and records: it cannot move anything
 //   node scripts/msfs-copilot.mjs --order '{"do":"heading","to":270,"turn":"left"}'      for the jet add "at": when the captain wrote it
 import { connect } from 'node:net';
@@ -34,9 +35,10 @@ if (i > 0) {
   if (watch) { sim.set = () => {}; sim.event = () => {}; }
   log(`${title}: ${type ? type.name : 'an aircraft I do not know'}${watch ? ', watching only' : type.flown ? '' : ', not flown by me before'}`);
   let line = null, c = null;
+  const l = process.argv.indexOf('--lesson'), [airport, runway, ils, alt] = l > 0 ? process.argv[l + 1].split(',') : [], lesson = airport && process.argv.includes('--practice') ? { airport, runway, ils: Number(ils) || undefined, alt: Number(alt) || 4000 } : null;
   const jet = Boolean(type?.jet), tellCaptain = (t, urgent) => { log(t); line?.say(t, Boolean(urgent)); };
   const stick = !watch ? watchStick(w => { log(`stick ${w}`); if (c && !jet) c.joystick = w !== 'none'; if (w === 'none') tellCaptain('I can not see your stick. Say my controls to take over.', true); }) : undefined;
-  c = jet ? createJet({ sim, type, stick, log, say: tellCaptain, heights, practice: process.argv.includes('--practice') })
+  c = jet ? createJet({ sim, type, stick, log, say: tellCaptain, heights, practice: process.argv.includes('--practice'), lesson })
     : createCopilot({ sim, stick, type: type ?? TYPES[0], joystick: process.argv.includes('--joystick'), log, say: tellCaptain });
   line = await openLine({ hello: { radio: true, aircraft: type?.name ?? title, can: watch ? ['status'] : jet ? JET_CAN : CAN, limits: type ? { ...type.limits, flaps: [0, ...type.flaps.map(f => Number(f.name))] } : {} }, onOrder: async o => { const r = watch && o.do !== 'status' ? { ok: false, say: 'I am only watching this flight.' } : await c.order(o); log(`${JSON.stringify(o)} -> ${r.pass ? 'not for me' : r.ok ? 'ok' : 'refused'}: ${r.say ?? ''}`); return r; } }).catch(e => { console.error(e.code === 'EADDRINUSE' ? 'Another flight program is already running. Only one may fly the aircraft, so I stop here.' : e); process.exit(1); });
   if (!watch) c.start?.();                                    // the pipe is ours, so nobody else is flying
@@ -50,7 +52,7 @@ if (i > 0) {
   // another aircraft needs other numbers, so never carry on with the old ones
   setInterval(async () => { const now = inFlight() ? await sim.title().catch(() => title) : title; if (now !== title) end(`the aircraft changed to ${now}`); }, 10000);
   let n = 0;
-  sim.on(s => { if (((watch && inFlight()) || c.mode !== 'off' || c.flew) && n++ % 5 === 0) csv.write(`${[s.t.toFixed(2), c.mode === 'fly' ? c.pilot.phase : c.mode, s.lat.toFixed(6), s.lon.toFixed(6), s.alt.toFixed(1), s.agl.toFixed(1), s.ias.toFixed(1), s.vs.toFixed(0), (-s.pit).toFixed(2), (-s.bnk).toFixed(2), s.hdg.toFixed(1), s.gs.toFixed(1), (c.pilot?.xtk ?? 0).toFixed(1), s.thr.toFixed(0), s.ap, s.flap, s.g.toFixed(2), (s.tdv * 60).toFixed(0), s.land, s.strobe, s.nav, s.bcn, s.park, s.ground, s.brk?.toFixed(2), s.ele?.toFixed(3), s.ail?.toFixed(3), s.rud?.toFixed(3), s.wv?.toFixed(1), s.wd?.toFixed(0)].join()}\n`); });
+  sim.on(s => { if (((watch && inFlight()) || c.mode !== 'off' || c.flew || lesson) && n++ % 5 === 0) csv.write(`${[s.t.toFixed(2), c.mode === 'fly' ? c.pilot.phase : c.mode, s.lat.toFixed(6), s.lon.toFixed(6), s.alt.toFixed(1), s.agl.toFixed(1), s.ias.toFixed(1), s.vs.toFixed(0), (-s.pit).toFixed(2), (-s.bnk).toFixed(2), s.hdg.toFixed(1), s.gs.toFixed(1), (c.pilot?.xtk ?? 0).toFixed(1), s.thr.toFixed(0), s.ap, s.flap, s.g.toFixed(2), (s.tdv * 60).toFixed(0), s.land, s.strobe, s.nav, s.bcn, s.park, s.ground, s.brk?.toFixed(2), s.ele?.toFixed(3), s.ail?.toFixed(3), s.rud?.toFixed(3), s.wv?.toFixed(1), s.wd?.toFixed(0)].join()}\n`); });
   const end = why => { c.fail(why); log(`ending: ${why}`); setTimeout(() => process.exit(1), 600); };
   process.on('uncaughtException', e => { console.error(e); end('my program failed'); });
   process.on('SIGINT', () => end('my program was stopped')); process.on('SIGTERM', () => end('my program was stopped'));

@@ -34,7 +34,7 @@ function jet({ lat = 39.06, lon = -79.465, alt = 16000, hdg = 346, ias = 185, ba
       if (s.apA && !s.apV) want = (Math.abs(s.sel - s.ialt) < 200 ? (s.sel - s.ialt) * 5 : 0);
       if (s.apV) { want = vset; if (Math.abs(s.sel - s.ialt) < 100 && Math.sign(vset) === Math.sign(s.sel - s.ialt || vset)) { s.apV = 0; s.apA = 1; } }
     } else want = s.hand ?? s.vs;
-    if (phys && !s.ap) return byHand(dt);
+    if (phys && !s.ap && s.hand === undefined) return byHand(dt);
     hq = hp = hr = 0; trim = undefined;
     b += s.ail * 22 * dt * (s.ap ? 1.6 : 1) + (s.ap && Math.abs(s.ail) > 0.1 ? s.ail * 14 * dt : 0) + gusts * Math.sin(s.t * 1.7) * dt * 5;      // turned controls beat the autopilot
     s.bnk = -b; s.vs += (want - s.vs) * Math.min(1, dt * 0.7); if (Math.abs(b) > 45) s.vs -= 900 * dt;
@@ -116,7 +116,7 @@ test('practice: lands by hand, in crosswind that dies low, on the lever or the a
   for (const [at, phys, windAt] of [[false, { me: 1, lr: 1 }], [true, { me: 0.6, lr: 1.6 }], [true, { me: 1.6, lr: 0.6 }, h => (h > 250 ? 20 : 3)], [true, { me: 1, lr: 1 }, () => -15]]) {
     const sim = jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125, phys, windAt, wind: [310, 0], gusts: 1 }), T = at ? withAT(sim) : null, { c, said, logs } = make(sim, { practice: true }); await c.order({ do: 'resume' }); await c.order({ do: 'land', airport: 'PA88', runway: '05', cleared: true });
     assert.ok(await go(sim, 1500, () => c.mode === 'off'), said.join(' | ')); const l = `${JSON.stringify(c.td)} ${Math.round(sim.s.tdv * 60)} fpm | ${said.join(' | ')} | ${logs.slice(-8).join(' | ')}`;
-    assert.ok(said.some(t => /^Slow\. Your jet/.test(t)) && !sim.paused, l); assert.ok(sim.s.tdv * 60 < 330 && Math.abs(c.td.xt) < 6 && Math.abs(c.pilot.xtk) < 6, `${c.pilot.xtk} ${l}`); assert.ok(sim.s.gs < 20 && sim.s.bL === 0 && sim.s.ele === 0 && sim.s.ail === 0, l); if (T) assert.equal(T.arm, 0);
+    assert.ok(said.some(t => /^Stopped, and/.test(t)) && !sim.paused, l); assert.ok(sim.s.tdv * 60 < 330 && Math.abs(c.td.xt) < 6 && Math.abs(c.pilot.xtk) < 6, `${c.pilot.xtk} ${l}`); assert.ok(sim.s.gs < 2 && sim.s.bL === 0 && sim.s.ele === 0 && sim.s.ail === 0, l); if (T) assert.equal(T.arm, 0);
   }
   const career = make(jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125 })); await career.c.order({ do: 'resume' }); await career.c.order({ do: 'land', airport: 'PA88', runway: '05', cleared: true }); assert.equal((await career.c.order({ do: 'handover', to: 'copilot' })).ok, false); assert.equal((await career.c.order({ do: 'feel' })).ok, false);
 });
@@ -125,7 +125,7 @@ test('landing by hand: the stick ends it at once, "go around" climbs away, and t
   const make2 = async stick => { const sim = jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125, phys: { me: 1, lr: 1 } }); withAT(sim); const a = make(sim, { practice: true, stick }); await a.c.order({ do: 'resume' }); await a.c.order({ do: 'land', airport: 'PA88', runway: '05', cleared: true }); await go(sim, 900, () => sim.s.agl < 250 && a.c.mode === 'hand'); assert.equal(a.c.mode, 'hand', a.said.join(' | ')); return { sim, ...a }; };
   const stick = { held: false }, a = await make2(stick); stick.held = true; const n = a.sim.log.length; a.sim.step(0.05); a.sim.step(0.05); assert.equal(a.c.mode, 'off'); assert.ok(!a.sim.log.slice(n).some(l => /ELEVATOR|AILERON/.test(l)), a.sim.log.slice(n).join());
   const b = await make2({ held: false }); assert.ok((await b.c.order({ do: 'heard', text: 'go around' })).ok); await go(b.sim, 200, () => b.sim.s.alt > 3700); assert.ok(b.sim.s.alt > 3700 && b.sim.s.ap && b.c.mode === 'fly' && !b.sim.paused, `${b.sim.s.alt} ${b.said.join(' | ')}`);
-  for (const [me, lr] of [[1, 1], [0.6, 1.5], [1.6, 0.7]]) { const sim = jet({ alt: 8000, ias: 130, phys: { me, lr } }); withAT(sim); const d = make(sim, { practice: true }); await d.c.order({ do: 'resume' }); await go(sim, 15); const o = await d.c.order({ do: 'heard', text: 'test the controls' }); assert.ok(o.ok, o.say); await go(sim, 30); assert.equal(d.c.mode, 'fly'); assert.ok(sim.s.ap && Math.abs(d.c.feel.roll / 45 / lr - 1) < 0.3 && Math.abs(d.c.feel.pitch / 14 / me - 1) < 0.35, `${me} ${lr} ${JSON.stringify(d.c.feel)} ${d.said.join(' | ')}`); }
+  for (const [me, lr] of [[1, 1], [0.6, 1.5], [1.6, 0.7]]) { const sim = jet({ alt: 8000, ias: 130, phys: { me, lr } }); withAT(sim); const d = make(sim, { practice: true }); await d.c.order({ do: 'resume' }); await d.c.order({ do: 'speed', to: 150 }); await go(sim, 40); const o = await d.c.order({ do: 'heard', text: 'test the controls' }); assert.ok(o.ok, o.say); await go(sim, 30); assert.equal(d.c.mode, 'fly'); assert.ok(sim.s.ap && Math.abs(d.c.feel.roll / 45 / lr - 1) < 0.3 && Math.abs(d.c.feel.pitch / 14 / me - 1) < 0.35, `${me} ${lr} ${JSON.stringify(d.c.feel)} ${d.said.join(' | ')}`); }
 });
 test('the captain wins: heading knob, power lever; dead flaps are asked for once in a while', async () => {
   const sim = jet({ alt: 5000, ias: 160 }), { c, said } = make(sim); await c.order({ do: 'route', points: [BRNDN] }); run(sim, 20); sim.s.bug = 200; run(sim, 120); assert.ok(Math.abs(wrap(sim.s.hm - 200)) < 4, `${sim.s.hm}`); assert.ok(said.some(t => /Your heading/.test(t)));
@@ -220,4 +220,15 @@ test('ice protection used: flaps fifty, no nagging, and the gear is only called 
 test('clearances and power in the captain\'s own words', () => {
   const h = t => { const a = hearJet(t, { limits: SF50.limits, jet: true, alt: 5000 }); return Array.isArray(a) ? a.map(o => o.do + (o.what ? `:${o.what}` : '') + (o.to ? `:${o.to}` : '')).join() : a; };
   for (const [t, w] of [['we have clearance', 'cleared'], ['Cleared.', 'cleared'], ["we're cleared for the approach", 'cleared:approach'], ['cleared ILS approach runway zero four', 'cleared:approach'], ['cleared to land', 'cleared:approach'], ['cleared to descend', 'cleared:descent'], ['cleared to descend to 3000 feet', 'altitude:3000'], ['take the power', 'power'], ['my power', 'my_power'], ['not cleared yet', 'not_cleared'], ['are we cleared?', null]]) assert.equal(h(t), w, t);
+});
+
+test('a practice flight without a word: takes it after the takeoff, tests the controls, turns back, lands and stops', async () => {
+  for (const [me, lr, windAt] of [[1, 1, null], [0.7, 1.5, h => Math.min(12, h / 40)], [1.5, 0.7, () => -10]]) {
+    const stick = { held: true }, sim = jet({ lat: 39.8129, lon: -79.5423, alt: 2000, hdg: 40, ias: 0, thr: 95, gear: 1, flap: 1, wind: [310, 0], windAt, phys: { me, lr } }); withAT(sim); sim.s.oat = 15; sim.s.ground = 1; sim.airport = async () => ({ ...PA88, runways: [{ ...PA88.runways[0], len: 2700, wid: 45 }] });
+    const { c, said, logs } = make(sim, { practice: true, stick, heights: async p => p.map(() => 2100), lesson: { airport: 'PA88', runway: '05', alt: 6000 } }), l = () => `${c.mode} ${Math.round(sim.s.alt)} ${JSON.stringify(c.td)} ${said.join(' | ')} | ${logs.slice(-6).join(' | ')}`;
+    await go(sim, 3); assert.ok(said.some(t => /^Ready\. Take off/.test(t)), l()); Object.assign(sim.s, { ground: 0, alt: 2900, ialt: 2912, ias: 130, vs: 1200, thr: 60, hand: 900, bnk: 0, pit: -8 }); sim.s.ele = 0; await go(sim, 6); assert.equal(c.mode, 'off', 'the stick is held'); stick.held = false;
+    let far = 0; assert.ok(await go(sim, 2400, () => { if (c.mode === 'fly') delete sim.s.hand; far = Math.max(far, Math.hypot(...Object.values(sim.xy(sim.s.lat, sim.s.lon)))); return said.some(t => /^Stopped, and/.test(t)); }), l());
+    assert.ok(!sim.paused && sim.s.gs < 2 && sim.s.tdv * 60 < 300 && Math.abs(c.td.xt) < 8 && Math.abs(c.pilot.xtk) < 8 && c.td.along > 100 && c.td.along < 1100, l()); assert.ok(c.feel && !said.some(t => /\?/.test(t)), l()); assert.equal(sim.s.bL, 0); assert.ok(sim.log.includes('PARKING_BRAKE_SET 1')); assert.ok(far < 26 * 1852, `${far}`);
+  }
+  const stick = { held: false }, sim = jet({ alt: 4000, ias: 140, hdg: 40, phys: { me: 1, lr: 1 } }); withAT(sim); sim.s.ground = 1; const { c } = make(sim, { practice: true, stick, lesson: { airport: 'PA88', runway: '05', alt: 6000 } }); await go(sim, 2); sim.s.ground = 0; sim.s.alt = 4000; await go(sim, 10); assert.equal(c.mode, 'fly'); stick.held = true; await go(sim, 1); stick.held = false; await go(sim, 20); assert.equal(c.mode, 'off', 'taken back stays taken');
 });

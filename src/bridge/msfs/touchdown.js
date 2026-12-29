@@ -6,7 +6,7 @@ const rad = Math.PI / 180, FT = 3.28084;
 // how hard the jet answers: degrees a second for full aileron, and how far the nose settles for full elevator. Measured by feel(), below.
 export const JET_FEEL = { roll: 45, pitch: 14 };
 export function createTouchdown({ rwy, feel = JET_FEEL, say = () => {} }) {
-  const m = { phase: 'glide', t: 0, td: null }; let ei = 0, ai = 0, vi = null, was = null, q = 0, p = 0, r = 0, bi = 0, sink = 0, rise = 0, ter = null, hs = null, told = {}, top = 0;
+  const m = { phase: 'glide', t: 0, td: null }; let ei = 0, ai = 0, vi = null, was = null, q = 0, p = 0, r = 0, bi = 0, sink = 0, rise = 0, ter = null, cap = 9, hs = null, told = {}, top = 0;
   const warn = (k, t, gapS = 4) => { if (m.t - (told[k] ?? -99) > gapS) { told[k] = m.t; say(t); } };
   m.climb = () => { m.phase = 'climb'; vi = null; };
   m.step = (s, dt) => {
@@ -28,10 +28,10 @@ export function createTouchdown({ rwy, feel = JET_FEEL, say = () => {} }) {
       o.ele = nose(down(clamp(-s.gs * 5.31 + clamp(e * 7, -350, 350), -1000, -150), -8, 8));
       o.ail = roll(line(s.h > 80 ? 18 : 12)); o.rud = 0;
       if (s.h < 300 && Math.abs(s.xt) > 12 + s.h * 0.06) warn('line', `${Math.round(Math.abs(s.xt))} metres ${s.xt > 0 ? 'right' : 'left'}.`);
-      if (s.h < 72) { m.phase = 'flare'; top = Math.min(-s.vs, 750); hs = s.h; say('Flare.'); }
+      if (s.h < 72) { m.phase = 'flare'; top = Math.min(-s.vs, 750); hs = s.h; cap = clamp(s.pitch + 9, 7, 12); say('Flare.'); }
     } else if (m.phase === 'flare') {
       // the sink dies away with the height, to about two feet a second at the wheels
-      o.ele = nose(down(rise - Math.max(110, 110 + (top - 110) * clamp((s.h - 8) / (hs - 8), 0, 1)), -3, 9, 1.8)); o.idle = s.h < 22;
+      o.ele = nose(down(rise - Math.max(110, 110 + (top - 110) * clamp((s.h - 8) / (hs - 8), 0, 1)), -3, cap, 1.8)); o.idle = s.h < 22;
       const low = s.h < 5; o.ail = roll(line(low ? 6 : 8));                       // straightened late: it drifts as soon as the nose leaves the wind
       o.rud = low ? clamp(-(off * 0.05) + r * 0.03, -0.5, 0.5) : 0;
       if (s.along > rwy.len * 0.45 && s.h > 6) warn('long', 'Long landing.');
@@ -42,7 +42,7 @@ export function createTouchdown({ rwy, feel = JET_FEEL, say = () => {} }) {
       // the nose wheel only follows, so below rudder speed the brakes steer
       const b = since < 1.2 ? 0 : s.gs > 80 ? 0.3 : 0.45, steer = clamp(turn * (s.gs < 60 ? 0.7 : 0.25), -0.35, 0.35); if (b) { o.left = clamp(b - steer, 0, 1); o.right = clamp(b + steer, 0, 1); }
       if (Math.abs(s.xt) > Math.max(4, rwy.wid / 2 - 6)) warn('edge', `${Math.round(Math.abs(s.xt))} metres ${s.xt > 0 ? 'right' : 'left'} of the middle.`);
-      if (s.gs < 15) { m.phase = 'done'; o.left = o.right = o.rud = o.ele = o.ail = 0; }
+      if (s.gs < 1.5) { m.phase = 'done'; o.left = o.right = o.rud = o.ele = o.ail = 0; }
     }
     return o;
   };
