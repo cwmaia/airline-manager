@@ -258,10 +258,10 @@ test('landing in a mission: only with --land, only after the clearance, and the 
   }
 });
 test('started and briefed in the air: touches nothing until "your controls", then the Atlanta arrival, down in steps, and lands in the crosswind', async () => {
-  for (const [works, w, own] of [[true, 18], [false, 18], [true, 10], [true, 26], [true, 18, true]]) {
+  for (const [works, w, own, yours] of [[true, 18], [false, 18], [true, 10], [true, 26], [true, 18, true], [true, 18, false, true]]) {
     const F = { icao: 'KATL', lat: 33.634712, lon: -84.427622, elevFt: 1997, runways: [{ lat: 33.634712, lon: -84.427622, elevFt: 1997, hdg: 90, len: 3777.6, wid: 45.5, names: [[9, 1], [27, 2]] }] };
     const sim = jet({ lat: 33.2166, lon: -83.62, alt: 8000, hdg: 263, ias: 200, ap: 1, thr: 75, wind: [310, w], windAt: h => w * Math.min(1, 0.75 + h / 800), phys: { me: 1, lr: 1 }, gusts: 1 }), T = withAT(sim), ev = sim.event; sim.s.oat = 8; sim.s.f1 = 111.3; sim.s.loc = 1; sim.s.apN = 1; sim.s.sel = 8000; sim.airport = async () => F;
-    const { c, said, logs } = make(sim, { land: true, heights: async p => p.map(() => 2100) }), l = () => `${works} ${w} ${c.mode} D${c.pilot.xtk} alt ${Math.round(sim.s.alt)} ${said.join(' | ')} | ${logs.slice(-6).join(' | ')}`;
+    const { c, said, logs } = make(sim, { land: !yours, heights: async p => p.map(() => 2100) }), l = () => `${works} ${w} ${c.mode} D${c.pilot.xtk} alt ${Math.round(sim.s.alt)} ${said.join(' | ')} | ${logs.slice(-6).join(' | ')}`;
     sim.event = (e, x) => { if (e === 'AP_APR_HOLD') { if (works) { sim.s.apr = 1; sim.s.apH = 0; } return; } ev(e, x); }; const n = sim.log.length; c.start(); await go(sim, 5);
     const b = await c.order({ do: 'brief', air: true, airport: 'KATL', runway: '27R', ils: 111.3, safe: 5000, flat: 10.5, route: [['CHWEE', 33.20018, -83.74413], ['JJEDI', 33.19039, -83.82271], ['DAFII', 33.29357, -83.94561], ['GRHAM', 33.36302, -84.02874], ['POOBA', 33.46164, -84.0308], ['YOUYU', 33.63388, -83.99112]], via: [['YOUYU', 33.63388, -83.99112]] }); assert.ok(b.ok, b.say);
     await go(sim, 20); assert.deepEqual(sim.log.slice(n).filter(x => !/^(sw |SW)/.test(x) && !/LIGHT|DEICE|OXYGEN/.test(x)), [], 'it wrote something before the handover'); assert.equal(c.mode, 'off');
@@ -274,9 +274,11 @@ test('started and briefed in the air: touches nothing until "your controls", the
       const D = (sim.s.lon + 84.40725) * 49.95;
       // the jet's own glide slope, as at Atlanta: nothing else may stop counting the miles
       if (works && sim.s.ap && sim.s.apr && D < 9.3) { const e = sim.s.alt - (1997 + 50 + Math.max(0, D) * 318); if (Math.abs(e) < 200 || sim.s.gsA) { sim.s.gsA = 1; sim.s.apV = sim.s.apA = 0; sim.s.vs = -5.3 * sim.s.gs - e * 3; } if (D < 7.5 && at.gear === undefined) at.gear = sim.s.gear; }
-      for (const d of [17.3, 13.9, 10.1]) if (Math.abs(sim.s.lat - 33.6347) < 0.02 && D < d && !at[d]) at[d] = Math.round(sim.s.alt); if (!told && said.some(t => /cleared .*approach\?/.test(t))) { told = true; c.order({ do: 'heard', text: 'clear for the approach' }); } return said.some(t => /^Stopped, and|You land this one/.test(t)); });
+      for (const d of [17.3, 13.9, 10.1]) if (Math.abs(sim.s.lat - 33.6347) < 0.02 && D < d && !at[d]) at[d] = Math.round(sim.s.alt); if (!told && said.some(t => /cleared .*approach\?/.test(t))) { told = true; c.order({ do: 'heard', text: 'clear for the approach' }); } return said.some(t => /^Stopped, and|You land this one|^Your landing/.test(t)); });
+    // the captain gets it lined up, level and early, with the gear checked
+    if (yours) { const h = sim.s.alt - 1997; assert.ok(h > 900 && h < 1010 && Math.abs(sim.s.bnk) < 5 && Math.abs(c.pilot.xtk) < 60 && said.includes('Gear check: down.'), `${h} ${sim.s.bnk} ${l()}`); continue; }
     if (works) assert.equal(at.gear, 1, `gear not down on the glide slope ${l()}`);
-    assert.ok(told, l()); assert.ok(at[17.3] > 6700 && at[13.9] > 5600 && at[10.1] > 4800, `${JSON.stringify(at)} ${l()}`); assert.ok(said.some(t => /knots across from the right/.test(t)) && said.some(t => /^Two hundred/.test(t)), l());
+    assert.ok(said.includes('Gear check: down.'), l()); assert.ok(told, l()); assert.ok(at[17.3] > 6700 && at[13.9] > 5600 && at[10.1] > 4800, `${JSON.stringify(at)} ${l()}`); assert.ok(said.some(t => /knots across from the right/.test(t)) && said.some(t => /^Two hundred/.test(t)), l());
     assert.ok(sim.s.gs < 2 && sim.s.prk === 1 && Math.abs(c.td?.xt) < 9 && c.td.along < 1100 && c.td.kt < 98, `${JSON.stringify(c.td)} ${l()}`); if (process.env.SHOW) console.log(works, w, JSON.stringify(at), JSON.stringify(c.td), said.join(' | '), logs.join(' | '));
   }
 });

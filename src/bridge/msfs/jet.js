@@ -328,15 +328,17 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     }
     if (up < 1000 && (s.gear < 0.5 || Math.min(s.gc, s.gl, s.gr) < 95)) { if (every('noGear', 8)) say('The gear is not down.', true); }
     if (app.D < 5 && s.alt < app.safe - 300 && xt > 0.3 * NM) { if (every('offLine', 10)) say('We are far off the line. Your call.', true); }
+    // a gear check out loud, whoever lands: at Atlanta it was forgotten and nobody had said so
+    if (up < 1500 && s.gear > 0.5 && Math.min(s.gc, s.gl, s.gr) >= 95) once('gearOk', 'Gear check: down.');
     // beside the line close in: say it, so nobody gets the jet next to the runway without knowing (Lynchburg, 55 m)
     if (up < 1000 && xt > 20 && every('beside', 6)) say(`${Math.round(xt / 5) * 5} metres ${app.xt > 0 ? 'right' : 'left'} of the line.`, true);
     if (app.lander === 'copilot' && up < 420) { const e = byHand(); if (!e) return; app.lander = 'captain'; say(`You land this one, ${e}.`, true); }
     if (app.lander === 'copilot') return;
     const steady = app.cap2 && s.gsA;                                                        // the jet's own ILS brings us lower than my line does
     for (const h of steady ? [150, 80] : [250, 150]) if (up < h && !warned[`stop${h}`]) { warned.stop250 = warned.stop150 = warned[`stop${h}`] = 1; return pause('the landing is yours, and the autopilot is still on. Hold the stick, continue, then switch it off'); }
-    if (steady ? up < 360 : s.alt < app.take + 60) {
+    if (steady ? up < 1000 : s.alt < app.take + 60) {
       once('yours', hasAT() && power?.mine ? 'Your landing. Move the stick when you are ready, and pull the power back over the runway.' : 'Your landing. Autopilot off when you are ready. The power is yours too.', true);
-      for (const h of steady ? [300, 200] : [400, 300]) if (up < h) once(`yours${h}`, `${h}. Your landing.`, true);
+      for (const h of steady ? [500, 300, 200] : [400, 300]) if (up < h) once(`yours${h}`, `${h}. Your landing.`, true);
     }
   }
 
