@@ -13,7 +13,7 @@ const course = (a, b) => (Math.atan2(b.x - a.x, b.y - a.y) / rad + 360) % 360, g
 
 export const JET_VARS = {
   prk: ['BRAKE PARKING POSITION', 'bool'], bl: ['BRAKE LEFT POSITION', 'position'], br: ['BRAKE RIGHT POSITION', 'position'],
-  apV: ['AUTOPILOT VERTICAL HOLD', 'bool'], apF: ['AUTOPILOT FLIGHT LEVEL CHANGE', 'bool'], gear: ['GEAR HANDLE POSITION', 'bool'], gc: ['GEAR CENTER POSITION', 'percent'], gl: ['GEAR LEFT POSITION', 'percent'], gr: ['GEAR RIGHT POSITION', 'percent'],
+  apV: ['AUTOPILOT VERTICAL HOLD', 'bool'], vsv: ['AUTOPILOT VERTICAL HOLD VAR', 'feet per minute'], apF: ['AUTOPILOT FLIGHT LEVEL CHANGE', 'bool'], gear: ['GEAR HANDLE POSITION', 'bool'], gc: ['GEAR CENTER POSITION', 'percent'], gl: ['GEAR LEFT POSITION', 'percent'], gr: ['GEAR RIGHT POSITION', 'percent'],
   ail: ['AILERON POSITION', 'position'], rud: ['RUDDER POSITION', 'position'], cloud: ['AMBIENT IN CLOUD', 'bool'], vis: ['AMBIENT VISIBILITY', 'meters'],
   apr: ['AUTOPILOT APPROACH HOLD', 'bool'], gsA: ['AUTOPILOT GLIDESLOPE ACTIVE', 'bool'], loc: ['NAV HAS LOCALIZER:1', 'bool'], f1: ['NAV ACTIVE FREQUENCY:1', 'MHz'], gpsd: ['GPS DRIVES NAV1', 'bool'], cdi: ['NAV CDI:1', 'number'], att: ['AUTOPILOT THROTTLE ARM', 'bool'], oat: ['AMBIENT TEMPERATURE', 'celsius'],
 };
@@ -36,7 +36,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   const centre = () => { for (const n of ['ELEVATOR', 'AILERON', 'RUDDER']) sim.set(`${n} POSITION`, 'position', 0); };
   const setBug = h => { h = ((Math.round(h) % 360) + 360) % 360; if (sent.bug === undefined || Math.abs(wrap(h - sent.bug)) >= 1) { sent.bug = h; at.bug = s.t; sim.event('HEADING_BUG_SET', h); } };
   const setSel = a => { a = Math.round(a / 100) * 100; if (sent.sel !== a) { sent.sel = a; at.sel = s.t; sim.event('AP_ALT_VAR_SET_ENGLISH', a); } };
-  const setVs = v => { v = Math.round(v / 100) * 100; if (sent.vs !== v) { sent.vs = v; sim.event('AP_VS_VAR_SET_ENGLISH', v); } };
+  const setVs = v => { v = Math.round(v / 100) * 100; if (sent.vs !== v) { sent.vs = v; at.vs = s.t; sim.event('AP_VS_VAR_SET_ENGLISH', v); } };
   // the jet's own autothrottle, where it has one: only its switches move the real lever
   const AT = 'SF50_AUTOPILOT_AUTOTHROTTLE_ARM', hasAT = () => Boolean(sim.hasSwitch?.(AT));
   const setThr = p => { power.cmd = clamp(p, 0, 100); if (hasAT()) sim.sw('SF50_ENGINE_THROTTLE', power.cmd / 100); else sim.set('GENERAL ENG THROTTLE LEVER POSITION:1', 'percent', power.cmd); };
@@ -249,8 +249,10 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (app.ok && x < 0.4 && wide < 2 && app.D > 3 && s.loc && Math.abs(s.f1 - app.ils) < 0.01 && !s.apr) { if ((app.tries ?? 0) < 2) { if (every('apr', 10)) { app.tries = (app.tries ?? 0) + 1; if (app.tries > 1) { say('Approach mode did not engage. I try once more.', true); if (s.gpsd > 0.5) sim.event('TOGGLE_GPS_DRIVES_NAV1'); } sim.event('AP_APR_HOLD'); log(`approach button, gps source ${s.gpsd}`); return true; } } else if (every('apr', 10)) { app.noIls = true; say('Approach mode does not engage. I fly the line myself, without the I L S.', true); } }
     return false;
   }
-  const vsMode = v => { setVs(v); if (!s.apV && every('vsMode', 3)) { sent.vs = undefined; sim.event('AP_PANEL_VS_HOLD'); setVs(v); if ((c.vsTries = (c.vsTries ?? 0) + 1) === 4) say('The jet does not take vertical speed. Press V S for me.', true); } if (s.apV) c.vsTries = 0; };
+  // the jet puts its own rate in when the mode comes on, and sometimes later (Atlanta: 14,000 ft kept with 11,000 selected), so look at the rate it has
+  const vsMode = v => { if (s.apV && sent.vs !== undefined && Math.abs(s.vsv - sent.vs) > 150 && s.t - (at.vs ?? -9) > 1.5) sent.vs = undefined; setVs(v); if (!s.apV && every('vsMode', 3)) { sent.vs = undefined; sim.event('AP_PANEL_VS_HOLD'); setVs(v); if ((c.vsTries = (c.vsTries ?? 0) + 1) === 4) say('The jet does not take vertical speed. Press V S for me.', true); } if (s.apV) c.vsTries = 0; };
   function height() {
+    if (app?.stage === 'final') app.rest = app.D;                                      // gear, flaps and speed count these miles, also on the jet's own glide slope
     // on the jet's own glide slope the selected altitude goes out of the way, so it can bring us lower
     if (app && (app.cap2 || hand === 'apr') && s.gsA) { if (s.alt - app.elev < 900) setSel(app.elev); return once('gs', 'Glide slope. Going down.'); }
     if (app) {

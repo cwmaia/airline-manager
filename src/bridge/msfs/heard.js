@@ -21,8 +21,8 @@ const SAME = [
 // "speed not above 90" (flown 5 knots slower, to stay under it). Rewritten into the plain form that hearOrders knows.
 // for the jet only: clearances, and who has the power
 const JET = [
-  [/^(?:(?:we're|we are|you're|you are|we have|we've got|we got|i have|i got) )?(?:been )?(?:cleared|clearance|the clearance)(?: (?:for|to)(?: the| an)?(?: ils| i l s| visual)? ?(approach|ils|land|landing|descend|descent|climb)?(?: (?:for|to|on))?(?: runway \d{1,2}(?: ?(?:left|right|center|centre))?)?)?$/, m => ({ do: 'cleared', ...(/approach|ils|i l s|land/.test(m[0]) ? { what: 'approach' } : /descen/.test(m[0]) ? { what: 'descent' } : {}) })],
-  [/^(?:(?:we're|we are) )?cleared (?:for (?:the )?)?(?:ils|i l s|visual|rnav)(?: approach)?(?: runway \d{1,2}(?: ?(?:left|right|center|centre))?)?(?: approach)?$/, () => ({ do: 'cleared', what: 'approach' })],
+  [/^(?:(?:we're|we are|you're|you are|we have|we've got|we got|i have|i got) )?(?:been )?(?:cleared|clear(?= (?:for|to) )|clearance|the clearance)(?: (?:for|to)(?: the| an)?(?: ils| i l s| visual)? ?(approach|ils|land|landing|descend|descent|climb)?(?: (?:for|to|on))?(?: runway \d{1,2}(?: ?(?:left|right|center|centre))?)?)?$/, m => ({ do: 'cleared', ...(/approach|ils|i l s|land/.test(m[0]) ? { what: 'approach' } : /descen/.test(m[0]) ? { what: 'descent' } : {}) })],
+  [/^(?:(?:we're|we are) )?clear(?:ed)? (?:for (?:the )?)?(?:ils|i l s|visual|rnav)(?: approach)?(?: (?:runway )?\d{1,2}(?: ?(?:left|right|center|centre))?)?(?: approach)?$/, () => ({ do: 'cleared', what: 'approach' })],
   [/^(?:we're |we are )?not cleared(?: yet)?$|^no clearance(?: yet)?$/, () => ({ do: 'not_cleared' })],
   [/^(?:(?:you )?(?:take|have|got)(?: the)?|your) (?:power|throttle|thrust)$/, () => ({ do: 'power' })],
   [/^(?:test|check|feel) (?:the |your )?(?:controls|hands)$/, () => ({ do: 'feel' })],

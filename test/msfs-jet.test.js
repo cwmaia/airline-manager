@@ -44,7 +44,7 @@ function jet({ lat = 39.06, lon = -79.465, alt = 16000, hdg = 346, ias = 185, ba
   };
   const clamp = (v, m) => Math.max(-m, Math.min(m, v));
   return {
-    s, log, step, xy, now: () => wall, get paused() { return paused; }, set paused(p) { paused = p; }, on: f => subs.push(f), airport: async () => PA88,
+    s, log, step, xy, vset: () => vset, now: () => wall, get paused() { return paused; }, set paused(p) { paused = p; }, on: f => subs.push(f), airport: async () => PA88,
     set: (n, _u, x) => { log.push(`${n} ${x}`); if (n.startsWith('AILERON')) s.ail = x; if (n.startsWith('ELEVATOR')) s.ele = x; if (n.startsWith('RUDDER')) s.rud = x; if (n.startsWith('GENERAL')) s.thr = x; },
     event: (e, x) => { log.push(`${e} ${x ?? ''}`.trim()); if (e.startsWith('AXIS_LEFT_BRAKE')) s.bL = s.bl = s.prk ? 0 : ((x + 16383) / 32766) ** 1.82; if (e.startsWith('AXIS_RIGHT_BRAKE')) brake = s.bR = s.br = s.prk ? 0 : ((x + 16383) / 32766) ** 1.82;
       if (e === 'AUTOPILOT_ON') { s.ap = 1; s.apA = 1; } if (e === 'AUTOPILOT_OFF') s.ap = s.apH = s.apA = s.apV = 0; if (e === 'AP_PANEL_HEADING_HOLD') s.apH = 1; if (e === 'AP_PANEL_VS_HOLD') { s.apV = 1; s.apA = 0; vset = 0; }
@@ -217,7 +217,16 @@ test('ice protection used: flaps fifty, no nagging, and the gear is only called 
   assert.ok(await go(sim, 900, () => said.some(t => /Your landing/.test(t))), said.join(' | ')); assert.equal(sim.s.flap, 1); assert.ok(!said.some(t => /gear is not down|not full/.test(t)), said.join(' | ')); assert.ok(sim.s.ias > 108 && sim.s.ias < 122, `${sim.s.ias} ${at.spd}`);
 });
 
+test('a descent rate the jet drops back to nothing is set again, and a late vertical speed mode gets its rate', async () => {
+  for (const [from, to, back] of [[14000, 11000, -100], [11000, 14000, 0]]) {
+    const sim = jet({ alt: from, ias: 200 }), { c, said } = make(sim), ev = sim.event; let due = null; Object.defineProperty(sim.s, 'vsv', { get: () => sim.vset(), enumerable: true });
+    sim.event = (e, x) => { if (e === 'AP_PANEL_VS_HOLD') { due = sim.s.t + 1.2; return; } ev(e, x); };
+    await c.order({ do: 'resume' }); run(sim, 10); await c.order({ do: 'altitude', to }); if (to > from) await c.order({ do: 'cleared', what: 'altitude' });
+    run(sim, 60, () => { if (due && sim.s.t > due) { due = null; ev('AP_PANEL_VS_HOLD'); ev('AP_VS_VAR_SET_ENGLISH', back); } }); assert.ok(Math.abs(sim.s.alt - from) > 700, `${sim.s.alt} ${said.join(' | ')}`);
+  }
+});
 test('clearances and power in the captain\'s own words', () => {
+  for (const w of ['clear for the approach', 'Cleared ILS approach, 27 right.']) assert.deepEqual(hearJet(w, { jet: true, alt: 9000 }), [{ do: 'cleared', what: 'approach' }], w); for (const w of ['clear', 'clear of the runway', 'not clear for the approach', 'is it clear?']) assert.ok(!hearJet(w, { jet: true, alt: 9000 })?.[0]?.do, w);
   const h = t => { const a = hearJet(t, { limits: SF50.limits, jet: true, alt: 5000 }); return Array.isArray(a) ? a.map(o => o.do + (o.what ? `:${o.what}` : '') + (o.to ? `:${o.to}` : '')).join() : a; };
   for (const [t, w] of [['we have clearance', 'cleared'], ['Cleared.', 'cleared'], ["we're cleared for the approach", 'cleared:approach'], ['cleared ILS approach runway zero four', 'cleared:approach'], ['cleared to land', 'cleared:approach'], ['cleared to descend', 'cleared:descent'], ['cleared to descend to 3000 feet', 'altitude:3000'], ['take the power', 'power'], ['my power', 'my_power'], ['not cleared yet', 'not_cleared'], ['are we cleared?', null]]) assert.equal(h(t), w, t);
 });
@@ -262,7 +271,11 @@ test('started and briefed in the air: touches nothing until "your controls", the
     if (own) { await go(sim, 5); assert.ok((await c.order({ do: 'my_power' })).ok); T.planSpeed(); await go(sim, 1); sim.s.apN = 1; sim.s.apH = 0; await go(sim, 2); assert.ok(logs.some(x => /nav pressed/.test(x)), l()); }
     await go(sim, 3000, () => { if (sim.s.apH) sim.s.apN = 0; if (own && sim.s.apN && !sim.s.apH && !sim.s.apr) { const q = W[wi], dx = (q[1] - sim.s.lon) * 50, dy = (q[0] - sim.s.lat) * 60; if (Math.hypot(dx, dy) < 0.8 && wi < W.length - 1) wi++; sim.s.hdg += Math.max(-1.5, Math.min(1.5, (Math.atan2(dx, dy) * 57.3 - sim.s.hdg + 540) % 360 - 180)); if (wi === 3 && !at.power) { at.power = 1; c.order({ do: 'power' }); } }
       if (works && sim.s.apr) { const g = c.pilot.xtk; sim.s.apH = 0; sim.s.hdg += Math.max(-1, Math.min(1, ((270 + Math.asin(sim.s.wv * Math.sin(40 * Math.PI / 180) / Math.max(90, sim.s.ias)) * 57.3 - g * 0.05 - sim.s.hdg + 540) % 360 - 180))) * 0.05; }
-      const D = (sim.s.lon + 84.40725) * 49.95; for (const d of [17.3, 13.9, 10.1]) if (Math.abs(sim.s.lat - 33.6347) < 0.02 && D < d && !at[d]) at[d] = Math.round(sim.s.alt); if (!told && said.some(t => /cleared .*approach\?/.test(t))) { told = true; c.order({ do: 'heard', text: 'cleared for the approach' }); } return said.some(t => /^Stopped, and|You land this one/.test(t)); });
+      const D = (sim.s.lon + 84.40725) * 49.95;
+      // the jet's own glide slope, as at Atlanta: nothing else may stop counting the miles
+      if (works && sim.s.ap && sim.s.apr && D < 9.3) { const e = sim.s.alt - (1997 + 50 + Math.max(0, D) * 318); if (Math.abs(e) < 200 || sim.s.gsA) { sim.s.gsA = 1; sim.s.apV = sim.s.apA = 0; sim.s.vs = -5.3 * sim.s.gs - e * 3; } if (D < 7.5 && at.gear === undefined) at.gear = sim.s.gear; }
+      for (const d of [17.3, 13.9, 10.1]) if (Math.abs(sim.s.lat - 33.6347) < 0.02 && D < d && !at[d]) at[d] = Math.round(sim.s.alt); if (!told && said.some(t => /cleared .*approach\?/.test(t))) { told = true; c.order({ do: 'heard', text: 'clear for the approach' }); } return said.some(t => /^Stopped, and|You land this one/.test(t)); });
+    if (works) assert.equal(at.gear, 1, `gear not down on the glide slope ${l()}`);
     assert.ok(told, l()); assert.ok(at[17.3] > 6700 && at[13.9] > 5600 && at[10.1] > 4800, `${JSON.stringify(at)} ${l()}`); assert.ok(said.some(t => /knots across from the right/.test(t)) && said.some(t => /^Two hundred/.test(t)), l());
     assert.ok(sim.s.gs < 2 && sim.s.prk === 1 && Math.abs(c.td?.xt) < 9 && c.td.along < 1100 && c.td.kt < 98, `${JSON.stringify(c.td)} ${l()}`); if (process.env.SHOW) console.log(works, w, JSON.stringify(at), JSON.stringify(c.td), said.join(' | '), logs.join(' | '));
   }
