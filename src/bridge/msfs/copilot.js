@@ -8,6 +8,7 @@ import { heights as ground } from './terrain.js';
 import { readFile } from 'node:fs/promises';
 
 export const VARS = {
+  rate: ['SIMULATION RATE', 'number'],
   t: ['SIMULATION TIME', 'seconds'], lat: ['PLANE LATITUDE', 'degrees'], lon: ['PLANE LONGITUDE', 'degrees'], alt: ['PLANE ALTITUDE', 'feet'], ialt: ['INDICATED ALTITUDE', 'feet'],
   agl: ['PLANE ALT ABOVE GROUND', 'feet'], ias: ['AIRSPEED INDICATED', 'knots'], vs: ['VERTICAL SPEED', 'feet per minute'], pit: ['PLANE PITCH DEGREES', 'degrees'], bnk: ['PLANE BANK DEGREES', 'degrees'],
   hdg: ['PLANE HEADING DEGREES TRUE', 'degrees'], hm: ['PLANE HEADING DEGREES MAGNETIC', 'degrees'], vx: ['VELOCITY WORLD X', 'feet per second'], vz: ['VELOCITY WORLD Z', 'feet per second'], gs: ['GROUND VELOCITY', 'knots'],
@@ -17,9 +18,11 @@ export const VARS = {
   g: ['G FORCE', 'gforce'], brk: ['BRAKE LEFT POSITION', 'position'], tdv: ['PLANE TOUCHDOWN NORMAL VELOCITY', 'feet per second'], land: ['LIGHT LANDING', 'bool'], strobe: ['LIGHT STROBE', 'bool'], nav: ['LIGHT NAV', 'bool'],
 };
 const AIR = ['climb', 'cruise', 'descent'];
-export const CAN = ['heard', 'brief', 'runway_in_sight', 'go_around', 'my_controls', 'stop', 'heading', 'altitude', 'speed', 'takeoff', 'land', 'taxi', 'status', 'resume', 'brake_test'];
+export const CAN = ['heard', 'brief', 'runway_in_sight', 'go_around', 'my_controls', 'stop', 'heading', 'altitude', 'speed', 'takeoff', 'land', 'taxi', 'status', 'resume', 'brake_test', 'handover', 'next_point'];
 const SPOKEN = { ICLB: 'initial climb', PTRN1: 'pattern turn', STRHT: 'straight out', EDWND: 'pattern entry', EDW45: 'pattern entry', DW45: 'downwind', DWIND: 'downwind', BASE: 'base', FINAL: 'final', TRDP1: 'teardrop entry', TRDP2: 'across the field', TRDP3: 'turn back', TRDP4: 'join downwind' };
-const CALL = { PTRN1: 'Pattern turn.', EDWND: 'Now to the pattern entry.', DWIND: 'Pattern entry.', DW45: 'Pattern entry.', BASE: 'Downwind.', FINAL: 'Turning base.', TRDP1: 'Now to the teardrop.', TRDP2: 'Crossing the field.', TRDP3: 'Turning back.', TRDP4: 'Down to the pattern, joining downwind.' };
+const CALL = { PTRN1: 'Pattern turn.', EDWND: 'Now to the pattern entry.', DWIND: 'Pattern entry.', DW45: 'Pattern entry.', BASE: 'Downwind.', FINAL: 'Turning base, starting down.', ICLB: 'Climbing straight ahead.', STRHT: 'Straight on, still climbing.', TRDP1: 'Turning to teardrop one.', TRDP2: 'Crossing the field.', TRDP3: 'Turning back, flaps ten.', TRDP4: 'Going down to the pattern, joining downwind.' };
+const POINT = { ICLB: 'Initial climb point', STRHT: 'Straight out point', PTRN1: 'Pattern turn point', TRDP1: 'Teardrop one', TRDP2: 'Teardrop two', TRDP3: 'Teardrop three', TRDP4: 'Teardrop four', EDWND: 'Pattern entry', EDW45: 'Pattern entry', DW45: 'Downwind', DWIND: 'Downwind', BASE: 'Base point', FINAL: 'Final point' };
+const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
 const digits = n => String(n).split('').join(' ');
 const no = say => ({ ok: false, say }), yes = say => ({ ok: true, say });
 
@@ -161,6 +164,9 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
       if (ap) { letGo(); return yes('The autopilot is flying and I am off the controls.'); }
       letGo(); pause('you have no joystick connected, so nobody would be flying'); return yes('I let go and paused the simulator.');
     },
+    next_point() { if (!flying() || !m().names || !AIR.includes(m().phase)) return no('Only while I fly the plan.'); apDrop(); return m().skip(view()) ? yes('Straight to the next point.') : no('That was the last one.'); },
+    // who lands: the captain from 200 feet, or the pilot
+    handover(o) { c.hand = o.to === 'captain'; return yes(c.hand ? 'I call you at two hundred feet, then push the stick. You land.' : 'I land. You have the brakes.'); },
     joystick(o) { c.joystick = o.to !== 'off'; return yes(c.joystick ? 'Joystick noted.' : 'No joystick, noted.'); },
     status() {
       if (c.mode === 'taxi') return yes(taxi.waiting ? 'Holding. Tell me to resume when we are cleared.' : `Taxiing, ${Math.round(s.gs)} knots.`);
@@ -180,9 +186,12 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
     if (Math.abs(cruise - q.high) > 150) return no('I cannot change height between the plan and its pattern yet.'); if (cruise < LIMITS.altitude[0]) return no(`I stay above ${LIMITS.altitude[0]} feet.`);
     const legs = await checkRoute(q, z => [b.lat + z.y / k.y, b.lon + z.x / k.x], heights, { reach: 555, cruise }), low = legs.slice(1, -1).find(l => l.least < 400);
     for (const l of legs) log(`${l.from} to ${l.to}: ${l.km} km, course ${l.crs}, ground up to ${l.ground} ft, least room ${l.least} ft`);
+    // where each point lies from its own field, so the captain can hold it against the map
+    for (const z of q.points.slice(0, -1)) { const own = ['ICLB', 'STRHT', 'PTRN1'].includes(z.name), f = own ? q.dep : q.arr, x = z.x - (f.thr.x + f.far.x) / 2, y = z.y - (f.thr.y + f.far.y) / 2; log(`${z.name}: ${(Math.hypot(x, y) / 1000).toFixed(1)} km ${COMPASS[Math.round((Math.atan2(x, y) * 180 / Math.PI + 360) / 45) % 8]} of ${own ? p.from : p.to}`); }
     if (low) return no(`The leg from ${low.from} to ${low.to} is only ${low.least} feet above the ground nearby. I will not fly that.`);
+    c.hand = o.hand === 'captain'; c.handed = false; c.near = null; c.to = null;
     plan = { from: p.from, dep: q.dep.name, airport: p.to, runway: q.arr.name, cruise, route: p, points: q.points, height: Math.round(q.height), alternate: o.alternate };
-    return yes(`${p.from}, runway ${digits(q.dep.name)}. ${q.points.slice(0, -1).map(z => SPOKEN[z.name] ?? z.name).join(', ')}, runway ${digits(q.arr.name)} at ${p.to}. ${p.entry.side} hand pattern at ${Math.round(q.height / 10) * 10} feet${q.high > q.height ? `, across the field at ${Math.round(q.high / 10) * 10}` : ''}. You have the brakes after landing. If we go around: straight ahead, then round the same pattern.`);
+    return yes(`${p.from}, runway ${digits(q.dep.name)}. ${q.points.slice(0, -1).map(z => SPOKEN[z.name] ?? z.name).join(', ')}, runway ${digits(q.arr.name)} at ${p.to}. ${p.entry.side} hand pattern at ${Math.round(q.height / 10) * 10} feet${q.high > q.height ? `, across the field at ${Math.round(q.high / 10) * 10}` : ''}. You have the brakes after landing. ${o.hand === 'captain' ? 'You land: I hand over at two hundred feet' : 'I land, unless you say, I land'}. Only you decide to go around.`);
   }
   function take(map) {
     if (c.mode === 'fly') { apDrop(); return; }
@@ -251,11 +260,19 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
     if (o.flaps !== undefined) { sim.set('FLAPS HANDLE INDEX', 'number', o.flaps); log(`flaps ${o.flaps ? type.flaps[o.flaps - 1].name : 'up'}`); }
     if (o.brake !== undefined) brakes(o.brake, o.brake);
     if (o.park) sim.event('PARKING_BRAKE_SET', 1);
-    if (c.phase !== p.phase) { c.phase = p.phase; c.onPhase?.(p.phase); if (p.phase === 'descent' && !p.names) say(`On final, runway ${digits(p.arr.name)}.`); }
+    if (c.phase !== p.phase) { c.phase = p.phase; c.onPhase?.(p.phase); if (p.phase === 'rollout') say('Down. Brakes, brakes.', true); if (p.phase === 'descent' && !p.names) say(`On final, runway ${digits(p.arr.name)}.`); }
     const to = p.names && !v.ground && p.legs ? p.names[p.leg] : null;
-    if (to !== c.to) { c.to = to; c.turned = s.t; if (to) { log(`leg to ${to}`); say(to.startsWith('RW') ? `Turning final, runway ${digits(p.arr.name)}.` : CALL[to] ?? ''); } }
+    if (to) { const q = xy(s.lat, s.lon), z = c.near ??= {}; p.names.forEach((n, i) => { const k = n && p.legs[i]; if (k && !n.startsWith('RW') && Math.abs(i - p.leg) < 2) z[n] = Math.min(z[n] ?? Infinity, Math.hypot(q.x - k.x, q.y - k.y)); }); }
+    if (to !== c.to) { const was = c.to; if (was && to) {
+      const d = Math.round(c.near[was] ?? NaN), missed = p.lost, old = p.names[p.leg - 2]; p.lost = false; if (old && c.near[old] !== undefined) log(`closest to ${old}: ${Math.round(c.near[old])} m`);
+      log(`${missed ? 'MISSED' : 'passing'} ${was}, turning ${d} m from it, at ${Math.round(v.ias)} kt, ${Math.round(s.gs)} over the ground, bank ${Math.round(v.bank)}, wind ${Math.round(s.wd)} at ${Math.round(s.wv)}`);
+      if (POINT[was]) say(missed ? `Missed ${POINT[was].toLowerCase()} by ${Math.round(d / 10) * 10} metres. Going to the next one.` : `${POINT[was]}.`);
+    } if (!to) c.near = null; c.to = to; c.turned = s.t; if (to) { log(`leg to ${to}`); say(to.startsWith('RW') ? `Turning final, runway ${digits(p.arr.name)}.` : CALL[to] ?? ''); } }
     if (p.phase === 'parked') { letGo(); say(p.td ? `Stopped. Touchdown at ${p.td.fpm} feet a minute. You have the controls.` : 'Stopped. You have the controls.'); log(JSON.stringify(p.td)); return; }
     if (!v.ground && p.phase !== 'takeoff') {
+      if (c.hand && !c.handed && p.phase === 'descent' && v.agl < 225) { c.handed = true; say('Two hundred feet. Your controls, captain. Push the stick.', true); } if (p.phase === 'climb') c.handed = false;
+      // faster than normal only on the autopilot, and never close to the pattern
+      if ((s.rate ?? 1) > 1.01) { const z = p.names?.indexOf('TRDP1') >= 0 ? p.legs[p.names.indexOf('TRDP1')] : null, q = xy(s.lat, s.lon), near = !z || p.names.indexOf('TRDP1') < p.leg || Math.hypot(q.x - z.x, q.y - z.y) < 3000 * Math.min(s.rate, 4) / 2; if ((near || s.rate > 4.1) && s.t - (c.slow ?? -99) > 6 * s.rate) { c.slow = s.t; say(near ? 'Normal speed, please.' : 'That is too fast for me.', true); } }
       const bad = Math.abs(v.bank) > 45 ? 'too much bank' : Math.abs(v.pitch) > 22 ? 'the nose is too high or too low' : v.ias < type.floor && p.phase !== 'flare' ? 'we are too slow' : v.vs < -1800 ? 'we are falling too fast' : null;
       lost = bad ? lost + dt : 0; if (lost > 0.5) { letGo(); return pause(bad); }
       if (p.phase === 'cruise' && !p.low && v.agl < (p.names ? 300 : 600)) { apDrop(); p.cruise = Math.max(p.cruise, Math.ceil((v.ialt + 1000) / 100) * 100); p.phase = 'climb'; say('Terrain. Climbing.', true); }

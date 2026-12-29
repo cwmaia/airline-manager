@@ -28,10 +28,10 @@ export function planRoute(plan, from, to, xy) {
   const dep = runwayEnd(from, plan.dep, xy), arr = runwayEnd(to, plan.arr, xy), out = [];
   if (!dep) throw new Error(`I find no runway ${plan.dep} at ${plan.from}.`); if (!arr) throw new Error(`I find no runway ${plan.arr} at ${plan.to}.`);
   if (plan.procedure) throw new Error(`I cannot fly the ${plan.procedure} approach in this plan yet.`);
-  if (plan.exit?.type) {                                                                       // without a type only the runway is set: straight out
+  if (plan.exit?.type || plan.exit?.nm > 0) {                                                  // no type but a distance: the map draws ICLB and STRHT
     const c = corners(dep, plan.exit); out.push({ name: 'ICLB', ...c.iclb });
     if (plan.exit.type === 'Pattern Turn') out.push({ name: 'PTRN1', ...off(c.iclb, dep.hdg + c.turn / 2, c.d), alt: c.top });
-    else if (plan.exit.type === 'Straight') out.push({ name: 'STRHT', ...off(c.iclb, dep.hdg, c.d) });
+    else if (!plan.exit.type || plan.exit.type === 'Straight') out.push({ name: 'STRHT', ...off(c.iclb, dep.hdg, c.d) });
     else if (plan.exit.type !== 'Initial Climb') throw new Error(`I do not know the departure "${plan.exit.type}" yet.`);
   }
   for (const p of plan.points) { if (p.lat === null) throw new Error(`I cannot place the point ${p.name} yet.`); out.push({ name: p.name, ...xy(p.lat, p.lon) }); }
@@ -40,7 +40,7 @@ export function planRoute(plan, from, to, xy) {
   const mid = off(arr.thr, arr.hdg, arr.len / 2), high = c.top + 500;
   // across the field 500 ft above the pattern, back round and down into the middle of the downwind
   if (t === 'Reverse Teardrop') out.push({ name: 'TRDP1', ...off(mid, arr.hdg + c.turn, c.d), alt: high }, { name: 'TRDP2', ...off(mid, arr.hdg - c.turn, c.d), alt: high, over: true },
-    { name: 'TRDP3', ...off(mid, arr.hdg + c.turn / 2, c.d), alt: high, turn: c.turn < 0 ? 'left' : 'right' }, { name: 'TRDP4', ...off(mid, arr.hdg + c.turn, c.d), alt: c.top });
+    { name: 'TRDP3', ...off(mid, arr.hdg - c.turn / 2, c.d), alt: high, turn: c.turn < 0 ? 'left' : 'right' }, { name: 'TRDP4', ...off(mid, arr.hdg + c.turn, c.d), alt: c.top });
   else if (full) out.push({ name: 'EDWND', ...off(c.down, arr.hdg, c.d) }, { name: 'DWIND', ...c.down, alt: c.top });
   else if (t === 'Downwind 45' || t === 'Downwind Second 45') { const q = off(c.down, arr.hdg + 180, c.len * (t === 'Downwind 45' ? 0.25 : 0.75)); out.push({ name: 'EDW45', ...off(q, arr.hdg + c.turn / 2, c.d) }, { name: 'DW45', ...q }); }
   else if (!['Base', 'Final', 'Long Final'].includes(t)) throw new Error(`I do not know the pattern entry "${t}" yet.`);

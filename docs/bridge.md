@@ -237,3 +237,12 @@ The same script flies the Cirrus Vision Jet with `src/bridge/msfs/jet.js`, and i
 - Spoken words arrive as `{"do":"heard","text":"..."}` and only this program decides (`heard.js`). What is not about flying gets `pass: true`. It flies only after "your controls" or "resume"; until then heading, altitude, speed and landing are refused.
 - An order passed on from a chat needs `"from":"chat"` (`--order` adds it) and `"at"`, the time it was written. Old, overtaken or low-altitude ones are refused, and "my controls" is never taken from there.
 - Going around is announced as untried until `proven` in `types.js` says otherwise. `terrain.js` reads ground heights from public elevation tiles; without them an approach needs a `safe` altitude.
+
+### Flying a visual pattern from a .PLN
+
+The file only names the runways, the pattern type, its distance and its height. `src/bridge/msfs/route.js` works out the points the way the simulator's planner does. The briefing logs where each point lies from its field, so it can be held against the map before takeoff.
+
+- Only the captain decides to go around. The pilot says what it sees ("5 metres left", "too fast") and keeps landing.
+- "I'll land" asks for a handover call at 200 feet, "you land" takes that back.
+- "Next point" goes straight to the next one. The pilot also does this by itself when a point only gets further away, and says that it missed it.
+- Faster simulation speed is for the long legs. The pilot asks for normal speed well before the pattern.

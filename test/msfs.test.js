@@ -147,6 +147,15 @@ test('a plan file becomes the points of the simulator\'s own pattern', () => {
   assert.equal(at.BASE.alt, 1040); assert.equal(at.FINAL.alt, 540); assert.throws(() => planRoute({ ...p, entry: { ...p.entry, type: 'Teardrop' } }, FIELD, FIELD, xy), /Teardrop/);
 });
 
+test('reverse teardrop: the third point is 45 degrees back from the second, not from the first', () => {
+  const xy = plane2d(64, -22);
+  for (const side of ['left', 'right']) {
+    const p = readPlan(PLN('Reverse Teardrop')); p.entry.side = side; p.exit.side = side; const r = planRoute(p, FIELD, FIELD, xy), at = Object.fromEntries(r.points.map(q => [q.name, q])), d = (a, b) => Math.hypot(at[a].x - at[b].x, at[a].y - at[b].y);
+    assert.ok(Math.abs(d('TRDP3', 'TRDP2') - 1346.6) < 2 && Math.abs(d('TRDP3', 'TRDP1') - 3251) < 5, `${side} ${d('TRDP3', 'TRDP2')} ${d('TRDP3', 'TRDP1')}`);        // measured in the simulator's own code
+    assert.ok(at.TRDP3.y < at.TRDP2.y - 1000, 'on the far side of the landing direction');
+  }
+});
+
 test('flies the plan: every corner in turn, downwind level, then base and final; refuses a leg near a hill', async () => {
   const plan = hill => ({ type: C172, joystick: true, read: async () => PLN(), heights: async pts => pts.map(() => hill) });
   const high = createCopilot({ ...plan(900), sim: cessna(lined()) }); assert.match((await high.order({ do: 'brief', plan: 'x.PLN' })).say, /will not fly/);
@@ -176,4 +185,15 @@ test('reverse teardrop: over the field, round, down into the downwind, and lands
   const b = await c.order({ do: 'brief', plan: 'x.PLN' }); assert.ok(b.ok, b.say); assert.match(b.say, /across the field at 1540/); assert.ok((await c.order({ do: 'takeoff' })).ok); let left = 0;
   sim.on(s => { const p = c.pilot, n = p.names?.[p.leg]; if (n && legs.at(-1) !== n) { legs.push(n); if (n === 'TRDP3') assert.ok(s.alt > 1440, `${s.alt}`); } if (p.df) left = Math.max(left, s.bnk); }); run(sim, c, 2400, () => c.mode === 'off');
   assert.equal(c.pilot.phase, 'parked', said.join(' | ')); assert.deepEqual(legs, ['ICLB', 'TRDP1', 'TRDP2', 'TRDP3', 'TRDP4', 'BASE', 'FINAL', 'RW19']); assert.ok(left > 10, 'turned back to the left');
+});
+
+test('never waits for a point: skips on the word, and by itself when a point only gets further away', async () => {
+  for (const how of ['word', 'behind']) {
+    const sim = cessna({ ...lined(), wind: [200, 5] }), said = [], logs = [], c = createCopilot({ type: C172, sim, joystick: true, say: t => said.push(t), log: t => logs.push(t), read: async () => PLN('Reverse Teardrop'), heights: async pts => pts.map(() => 40) });
+    assert.ok((await c.order({ do: 'brief', plan: 'x.PLN' })).ok); assert.ok((await c.order({ do: 'heard', text: 'take off' })).ok);
+    const on = n => c.pilot.names?.[c.pilot.leg] === n; run(sim, c, 2400, () => on('TRDP1')); run(sim, c, 5); assert.ok(on('TRDP1'));
+    if (how === 'word') { const o = await c.order({ do: 'heard', text: 'next point' }); assert.ok(o.ok, o.say); assert.ok(on('TRDP2')); }
+    else { const p = c.pilot, i = p.leg, q = plane2d(64, -22)(sim.s.lat, sim.s.lon), h = sim.s.hdg * Math.PI / 180; p.legs = p.legs.with(i - 1, { x: q.x, y: q.y }).with(i, { x: q.x + Math.sin(h) * 40000, y: q.y + Math.cos(h) * 40000 }); run(sim, c, 60); p.legs = p.legs.with(i, { x: q.x - Math.sin(h) * 3000, y: q.y - Math.cos(h) * 3000 }); run(sim, c, 20); assert.ok(!on('TRDP1'), 'still waiting for it'); }
+    run(sim, c, 2400, () => c.mode === 'off'); assert.equal(c.pilot.phase, 'parked', said.join(' | '));
+  }
 });

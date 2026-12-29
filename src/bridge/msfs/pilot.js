@@ -50,9 +50,13 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
   // take over in flight; ele is where the elevator is now, thrNow the lever (0..1)
   m.takeOver = (s, ele = 0, thrNow = 0.65) => { ei = clamp(ele, -0.5, 0.5); ai = 0; ti = thrNow; thr = thrNow; st = s.ias; pts = s.pitch; pp = undefined; if (!['climb', 'cruise', 'descent'].includes(m.phase)) m.phase = 'cruise'; if (!m.legs && !m.hold) m.hold = { hdg: s.hdg }; };
   m.land = (rwy, s) => { m.names = m.slope = null; m.arr = rwy; m.legs = approachLegs(at(s), rwy); m.leg = 1; m.hold = null; m.speed = null; if (m.phase === 'descent') m.phase = 'cruise'; r = {}; };
+  // the captain decides about going around: the pilot says what it sees, at most every 5 seconds per thing, and goes on landing
+  m.warn = (key, text) => { const w = r.warned ??= {}; if (m.t - (w[key] ?? -99) > 5) { w[key] = m.t; say(text, true); } };
   m.goAround = why => { m.sight = false; m.phase = 'climb'; m.up = m.arr; m.legs = null; m.hold = { hdg: m.arr.hdg }; m.names = null; m.again = true; r = {}; st = undefined; say(`Going around, ${why}.`); };
   // the plan's own points, in order; the last one is the runway. Down one steady slope from BASE through FINAL to the runway.
   m.fly = (points, slope, from) => { m.names = [null, ...points.map(q => q.name)]; m.legs = [from, ...points.slice(0, -1), m.arr.far]; m.leg = 1; m.hold = null; m.slope = slope; m.df = null; };
+  // straight to the next point, from where we are: on the captain's word, or when we have gone by one
+  m.skip = s => { if (!m.legs || m.leg >= m.legs.length - 1) return false; m.leg++; const p = at(s), to = m.legs[m.leg]; m.legs = m.legs.with(m.leg - 1, p); m.df = to.turn ?? null; m.dfTurned = 0; m.away = 0; m.legT = m.t; if (to.down) m.cruise = to.down; return true; };
   m.see = yes => { m.sight = yes; m.blind = !yes; };
   m.heading = (hdg, turn) => { m.hold = { hdg: (hdg + 360) % 360, turn }; m.legs = null; if (m.phase === 'descent') m.phase = 'cruise'; };
 
@@ -63,19 +67,25 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
     if (pp !== undefined) { qf += ((s.pitch - pp) / dt - qf) * a; pf += ((s.bank - pb) / dt - pf) * a; rf += (wrap(s.hdg - ph) / dt - rf) * a; }
     pp = s.pitch; pb = s.bank; ph = s.hdg;
     const pitch = (t, lim = 0.7) => { const e = t - s.pitch, u = (K.pp * e - K.pd * qf) * soft + ei; if (Math.abs(u) < lim || Math.sign(e) !== Math.sign(ei)) ei = clamp(ei + K.pi * soft * e * dt, -0.5, 0.5); return clamp((K.pp * e - K.pd * qf) * soft + ei, -lim, lim); };
-    const roll = t => { const e = t - s.bank; ai = clamp(ai + K.ri * e * dt, -0.15, 0.15); return clamp((K.rp * e - K.rd * pf) * soft + ai, -0.6, 0.6); };
+    const roll = (t, ri = K.ri, lim = 0.15) => { const e = t - s.bank; ai = clamp(ai + ri * e * dt, -lim, lim); return clamp((K.rp * e - K.rd * pf) * soft + ai, -0.6, 0.6); };
     const steer = h => clamp(wrap(h - s.hdg) * K.yaw - rf * K.yawd, -0.8, 0.8);
     const flaps = n => { if (m.flaps !== n) { m.flaps = n; o.flaps = n; } };
     // the wanted speed creeps to its new value and the lever moves slowly: no jerks on the throttle
     const speed = t => { st = st === undefined ? s.ias : st + clamp(t - st, -0.6 * dt, 1.5 * dt); const e = st - s.ias; ti = clamp(ti + 0.006 * e * dt, 0.05, 1); return clamp(0.02 * e + ti, 0.1, 1); };
     const lever = (t, rate) => { thr = thr === null ? t : thr + clamp(t - thr, -rate * dt, rate * dt); o.thr = thr; };
-    const toBank = err => clamp(err * 1.2, -20, 20);
+    const toBank = err => clamp(err * 1.2, m.names ? -25 : -20, m.names ? 25 : 20);
     const lateral = () => {
       if (!m.legs) {
         let e = wrap(m.hold.hdg - s.hdg);
         if (m.hold.turn && Math.abs(e) < 25) m.hold.turn = null;
         if (m.hold.turn) e = m.hold.turn === 'left' ? -90 : 90;
         m.xtk = 0; m.want = m.hold.hdg; return toBank(e);
+      }
+      // never fly on waiting for a point: after a full turn, or when it only gets further away, go to the next
+      if (m.names) {
+        const far = Math.hypot(p.x - m.legs[m.leg].x, p.y - m.legs[m.leg].y); if (m.leg !== m.legWas) { m.legWas = m.leg; m.legT = m.t; m.away = 0; m.dfTurned = 0; m.farWas = far; }
+        m.dfTurned += Math.abs(wrap(s.trk - (m.trkWas ?? s.trk))); m.trkWas = s.trk; m.away = far > m.farWas ? m.away + dt : 0; m.farWas = far;
+        if (m.leg < m.legs.length - 1 && ((m.df && m.dfTurned > 330) || (!m.df && m.t - m.legT > 45 && m.away > 4))) { m.lost = true; m.skip(s); }
       }
       if (m.df) {                                                                          // turning the told way until the next point is ahead
         const e = wrap(course(p, m.legs[m.leg]) - s.trk);
@@ -84,15 +94,17 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
       let g = leg(m.legs[m.leg - 1], m.legs[m.leg], p);
       while (m.leg < m.legs.length - 1) {
         const nx = leg(m.legs[m.leg], m.legs[m.leg + 1], p), turn = Math.min(120, Math.abs(wrap(nx.crs - g.crs))), v = s.gs * 0.5144;
-        if (m.legs[m.leg].over ? g.len - g.along >= v * 2 : g.len - g.along >= v * v / (9.81 * Math.tan(18 * rad)) * Math.tan(turn / 2 * rad) + v * (m.names?.[m.leg] === 'FINAL' ? 1.5 : 3)) break;
+        if (m.legs[m.leg].over ? g.len - g.along >= v * 2 : g.len - g.along >= v * v / (9.81 * Math.tan((m.names ? 22 : 18) * rad)) * Math.tan(turn / 2 * rad) + v * (m.names ? 1.5 : 3)) break;
         m.leg++; g = nx; const to = m.legs[m.leg]; if (to.turn) { m.df = to.turn; m.xtk = 0; return to.turn === 'left' ? -20 : 20; }
         if (to.down) m.cruise = to.down;
       }
       m.xtk = g.xtk;
       const last = m.leg === m.legs.length - 1;
-      const want = g.crs + (last ? clamp(-g.xtk * (m.names ? (g.len - g.along > A.len + 900 ? 0.2 : 0.1) : 0.08), -30, 30) : clamp(-g.xtk * 0.03, -35, 35));
-      m.want = (want + wrap(s.hdg - s.trk) + 360) % 360;                                    // as a heading, for the autopilot's bug
-      return toBank(wrap(want - s.trk));
+      const want = g.crs + (last ? clamp(-g.xtk * (m.names ? 0.2 : 0.08), -30, 30) : clamp(-g.xtk * 0.03, -35, 35));
+      // close to the runway a steady push to one side must not keep us beside the line
+      if (last && m.names && Math.abs(g.xtk) < 40 && g.len - g.along < A.len + 2500) m.ix = clamp((m.ix ?? 0) + g.xtk * 0.012 * dt, -4, 4); else m.ix = 0;
+      m.want = (want - m.ix + wrap(s.hdg - s.trk) + 360) % 360;                                    // as a heading, for the autopilot's bug
+      return toBank(wrap(want - m.ix - s.trk));
     };
     const A = m.arr, last = Boolean(m.legs) && m.leg === m.legs.length - 1, base = Boolean(m.legs) && m.leg === m.legs.length - 2;
     const aim = A && off(A.thr, A.hdg, Math.min(220, A.len * 0.12)), dist = last ? -leg(aim, A.far, p).along : Infinity;
@@ -156,10 +168,10 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
         if (dist < 4000 && s.ias < F[full - 1].max) flaps(full);
         const above = s.alt - A.elev;
         // the captain's eyes come first, the simulator's visibility only stands in for them (its in-cloud flag reads 1 on a clear runway)
-        if (above < 500 && !m.sight) { if (m.blind || s.vis < dist) { m.wait = (m.wait ?? 0) + dt; if (!r.asked) { r.asked = 1; say('Minimum. Do you see it?', true); } if (m.wait > 5) m.goAround('no runway in sight'); } else m.sight = true; } else m.wait = 0;
+        if (above < 500 && !m.sight) { if (m.blind || s.vis < dist) { m.wait = (m.wait ?? 0) + dt; if (!r.asked) { r.asked = 1; say('Minimum. Do you see it?', true); } if (m.wait > 5) { m.wait = 0; m.warn('sight', 'I have no runway in sight. Your decision, captain.'); } } else m.sight = true; } else m.wait = 0;
         if (m.phase === 'descent' && above < 300 && above > 60) {                       // turning onto final this low counts as off the line
-          const bad = Math.abs(m.xtk) > 20 + (above - 60) * 0.08 ? 'not on the centreline' : Math.abs(s.alt - gp) > 90 ? 'not on the glide path' : s.ias < Y.gate[0] || s.ias > Y.gate[1] ? 'the speed is off' : Math.abs(s.bank) > 15 ? 'too much bank' : null;
-          r.bad = bad ? (r.bad ?? 0) + dt : 0; if (r.bad > 1.5) m.goAround(bad);
+          const bad = Math.abs(m.xtk) > 20 + (above - 60) * 0.08 ? `${Math.round(Math.abs(m.xtk))} metres ${m.xtk > 0 ? 'right' : 'left'} of the line.` : Math.abs(s.alt - gp) > 90 ? `Too ${s.alt > gp ? 'high' : 'low'}.` : s.ias < Y.gate[0] ? 'Too slow.' : s.ias > Y.gate[1] ? 'Too fast.' : Math.abs(s.bank) > 15 ? 'Too much bank.' : null;
+          r.bad = bad ? (r.bad ?? 0) + dt : 0; if (r.bad > 1.5) m.warn('line', bad);
         }
         // height above the field as well: roofs under the approach also count as ground
         if (m.phase === 'descent' && s.agl < 22 && above < 60) { m.phase = 'flare'; r.thr = thr; }
@@ -167,16 +179,16 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
       if (s.ias < Y.slow + 8 && m.phase !== 'descent') pt = Math.min(pt, 1 + (s.ias - Y.slow) * 0.5);        // never pull into a stall
       pts = pts === undefined ? s.pitch : pts + clamp(pt - pts, -3 * dt, 3 * dt);
       o.ele = pitch(m.phase === 'descent' ? pt : pts); if (m.phase === 'descent') pts = pt;
-      o.ail = roll(bank); o.rud = s.ground && A ? steer(A.hdg) : clamp(s.bank * 0.003, -0.1, 0.1);
+      o.ail = m.phase === 'descent' && last && m.names ? roll(bank, K.ri * 2.5, 0.25) : roll(bank); o.rud = s.ground && A ? steer(A.hdg) : clamp(s.bank * 0.003, -0.1, 0.1);
     } else if (m.phase === 'flare') {
       const g = leg(A.thr, A.far, p), vt = -clamp(50 + s.agl * 14, 50, 330), low = s.agl < 10; m.xtk = g.xtk;
       r.fp = clamp((r.fp ?? s.pitch) + (vt - s.vs) * 0.012 * dt, s.agl < 4 ? 1 : -4, 9);
       o.ele = pitch(clamp(r.fp + (vt - s.vs) * 0.01, -4, 10)); thr = r.thr * clamp((s.agl - 2) / 14, 0, 1); o.thr = thr;
-      o.ail = roll(low ? clamp(-g.xtk * 0.7 - wrap(s.trk - A.hdg) * 2.5, -8, 8) : clamp(wrap(A.hdg - clamp(g.xtk * 0.3, -6, 6) - s.trk) * 1.2, -10, 10));
+      o.ail = roll(low ? clamp(-g.xtk * 0.7 - wrap(s.trk - A.hdg) * 2.5, -8, 8) : clamp(wrap(A.hdg - clamp(g.xtk * 0.3, -6, 6) - (m.ix ?? 0) - s.trk) * 1.2, -10, 10), m.names ? K.ri * 2.5 : K.ri, m.names ? 0.25 : 0.15);
       o.rud = low ? steer(A.hdg) : 0;
       if (s.ground) { m.phase = 'rollout'; r.down = m.t; m.td = { fpm: Math.round(-s.vs), xtk: +g.xtk.toFixed(1), past: Math.round(g.along) }; }
-      else if (s.agl > 5 && Math.abs(g.xtk) > Math.max(Math.min(9, (A.wid ?? 40) / 2 - 2), (A.wid ?? 40) / 2 - 5)) m.goAround('we are not over the middle');
-      else if (g.along > Math.max(g.len * 0.45, g.len - 600)) m.goAround('we floated too far');
+      else if (s.agl > 5 && Math.abs(g.xtk) > Math.max(Math.min(9, (A.wid ?? 40) / 2 - 2), (A.wid ?? 40) / 2 - 5)) m.warn('middle', `${Math.round(Math.abs(g.xtk))} metres ${g.xtk > 0 ? 'right' : 'left'}.`);
+      else if (g.along > Math.max(g.len * 0.45, g.len - 600)) m.warn('long', 'Long landing.');
     }
     return o;
   };
