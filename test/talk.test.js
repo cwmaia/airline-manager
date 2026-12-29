@@ -680,7 +680,7 @@ test('voice only: a radio to the flying program and the project, with nothing of
   assert.deepEqual(said, ['You have it', 'Runway in sight.']);
   await crew.ask('What is the weather there?'); assert.deepEqual(sent, ['Are you there?', 'What is the weather there?']); assert.equal(said.pop(), 'Sent to Claude.');
   await crew.ask('And the weather at home?'); assert.equal(said.pop(), 'That did not get through to Claude.');
-  why = 'Cloud sessions need a claude.ai sign-in. Run `claude auth login`'; await crew.ask('Hello?'); assert.match(said.pop(), /not signed in on this PC/);
+  why = 'Cloud sessions need a claude.ai sign-in. Run `claude auth login`'; await crew.ask('Any weather news?'); assert.match(said.pop(), /not signed in on this PC/);
   line.state(true, 'final'); await wait(() => crew.flyer.flying); line.close(); await wait(() => said.length === 3);
   assert.equal(said[2], 'The flying program has stopped.');
 });
