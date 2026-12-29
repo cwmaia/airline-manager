@@ -240,7 +240,7 @@ The same script flies the Cirrus Vision Jet with `src/bridge/msfs/jet.js`, and i
 
 ### Flying a visual pattern from a .PLN
 
-The file only names the runways, the pattern type, its distance and its height. `src/bridge/msfs/route.js` works out the points the way the simulator's planner does. The briefing logs where each point lies from its field, so it can be held against the map before takeoff.
+The file only names the runways, the pattern type, its distance and its height. `src/bridge/msfs/route.js` works out the points the way the simulator's planner does. All nine entries and eight departures of the planner are supported; a type it does not know is refused by name. The briefing logs where each point lies from its field, so it can be held against the map before takeoff.
 
 - Only the captain decides to go around. The pilot says what it sees ("5 metres left", "too fast") and keeps landing.
 - "I'll land" asks for a handover call at 200 feet, "you land" takes that back.

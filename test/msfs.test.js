@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createCopilot } from '../src/bridge/msfs/copilot.js';
 import { TYPES, typeOf } from '../src/bridge/msfs/types.js';
 import { planTaxi } from '../src/bridge/msfs/taxi.js';
-import { readPlan, planRoute } from '../src/bridge/msfs/route.js';
+import { readPlan, planRoute, ENTRIES, EXITS } from '../src/bridge/msfs/route.js';
 import { runwayEnd, plane2d, wrap } from '../src/bridge/msfs/pilot.js';
 
 const rad = Math.PI / 180, VARN = -10, FIELD = { icao: 'TEST', lat: 64, lon: -22, elevFt: 40, runways: [{ lat: 64, lon: -22, elevFt: 40, hdg: 180, len: 1600, wid: 40, names: [[19, 0], [1, 0]] }] };
@@ -144,7 +144,7 @@ test('a plan file becomes the points of the simulator\'s own pattern', () => {
   const xy = plane2d(64, -22), p = readPlan(PLN()); assert.equal(p.cruise, null); assert.equal(p.entry.side, null); p.entry.side = 'left'; p.exit.side = 'left';
   const r = planRoute(p, FIELD, FIELD, xy), at = Object.fromEntries(r.points.map(q => [q.name, q])); assert.deepEqual(r.points.map(q => q.name), ['ICLB', 'EDWND', 'DWIND', 'BASE', 'FINAL', 'RW19']);
   assert.ok(Math.abs(at.FINAL.y - (800 + 1759.4)) < 1 && Math.abs(at.BASE.x - 1759.4) < 1 && Math.abs(at.DWIND.y - (at.ICLB.y + 333.8)) < 1, JSON.stringify(at));      // southbound: left is east
-  assert.equal(at.BASE.alt, 1040); assert.equal(at.FINAL.alt, 540); assert.throws(() => planRoute({ ...p, entry: { ...p.entry, type: 'Teardrop' } }, FIELD, FIELD, xy), /Teardrop/);
+  assert.equal(at.BASE.alt, 1040); assert.equal(at.FINAL.alt, 540); assert.throws(() => planRoute({ ...p, entry: { ...p.entry, type: 'Spiral' } }, FIELD, FIELD, xy), /Spiral/);
 });
 
 test('reverse teardrop: the third point is 45 degrees back from the second, not from the first', () => {
@@ -196,4 +196,13 @@ test('never waits for a point: skips on the word, and by itself when a point onl
     else { const p = c.pilot, i = p.leg, q = plane2d(64, -22)(sim.s.lat, sim.s.lon), h = sim.s.hdg * Math.PI / 180; p.legs = p.legs.with(i - 1, { x: q.x, y: q.y }).with(i, { x: q.x + Math.sin(h) * 40000, y: q.y + Math.cos(h) * 40000 }); run(sim, c, 60); p.legs = p.legs.with(i, { x: q.x - Math.sin(h) * 3000, y: q.y - Math.cos(h) * 3000 }); run(sim, c, 20); assert.ok(!on('TRDP1'), 'still waiting for it'); }
     run(sim, c, 2400, () => c.mode === 'off'); assert.equal(c.pilot.phase, 'parked', said.join(' | '));
   }
+});
+
+test('every pattern type the simulator offers has its points, and an unknown one is refused by name', () => {
+  const xy = plane2d(64, -22), names = (exit, entry) => { const p = readPlan(PLN()); Object.assign(p.exit, { type: exit, side: 'left' }); Object.assign(p.entry, { type: entry, side: 'left' }); return planRoute(p, FIELD, FIELD, xy).points; };
+  for (const t of ENTRIES) assert.ok(names('Initial Climb', t).some(q => q.name === 'FINAL'), t);
+  for (const t of EXITS) assert.equal(names(t, 'Downwind')[0].name, 'ICLB', t);
+  const p = Object.fromEntries(names('Initial Climb', 'Teardrop').map(q => [q.name, q])); assert.deepEqual(Object.keys(p).filter(n => n.startsWith('TRDP')), ['TRDP1', 'TRDP2', 'TRDP3', 'TRDP4']);
+  assert.ok(Math.abs(p.TRDP2.x + p.TRDP1.x * 2) < 2 || Math.abs(p.TRDP2.x - p.TRDP1.x) > 3 * Math.abs(p.TRDP1.x) - 5, 'twice as far out on the other side'); assert.ok(p.TRDP1.alt > p.TRDP4.alt);
+  assert.throws(() => names('Spiral', 'Downwind'), /departure "Spiral"/); assert.throws(() => names('Initial Climb', 'Loop'), /entry "Loop"/);
 });

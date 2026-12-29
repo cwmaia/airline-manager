@@ -109,7 +109,7 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
     const A = m.arr, last = Boolean(m.legs) && m.leg === m.legs.length - 1, base = Boolean(m.legs) && m.leg === m.legs.length - 2;
     const aim = A && off(A.thr, A.hdg, Math.min(220, A.len * 0.12)), dist = last ? -leg(aim, A.far, p).along : Infinity;
     m.dist = last ? dist : null;
-    const angle = m.slope ?? 3, name = m.names?.[m.leg] ?? null, down = ['BASE', 'TRDP3', 'TRDP4', 'DWIND'].includes(name);                    // down: on the downwind, time to slow down
+    const angle = m.slope ?? 3, name = m.names?.[m.leg] ?? null, down = ['BASE', 'TRDP3', 'TRDP4', 'DWIND', 'DW45', 'DPROJ'].includes(name);                    // down: on the downwind, time to slow down
     // on the base leg of a plan the way down has begun: what is left of it, less the corner we cut, plus the final
     const togo = last ? dist : base && m.names ? (g => Math.max(0, g.len - g.along) - 100 + leg(aim, A.far, m.legs[m.leg]).along * -1)(leg(m.legs[m.leg - 1], m.legs[m.leg], p)) : Infinity;
 
@@ -144,7 +144,7 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
         if (m.phase === 'climb' && m.up) { m.up = null; if (A && m.again && m.round) { m.fly(m.round, m.roundSlope, A.thr); m.again = false; } else if (A && !m.names && (m.again || !m.hold)) { m.legs = approachLegs(p, A, m.again ? m.missed : null); m.leg = 1; m.hold = null; m.again = false; } else if (!m.hold && !m.legs) m.hold = { hdg: s.hdg }; }
         bank = lateral();
       }
-      const low = m.low = Boolean((base || last) && A), target = low && !(m.cruise < A.elev + 1170 && m.cruise > A.elev + 900) ? A.elev + 1170 : m.cruise, height = low ? s.alt : s.ialt;
+      const low = m.low = Boolean((last || (base && (!m.names || togo < 7000))) && A), target = low && !m.names && !(m.cruise < A.elev + 1170 && m.cruise > A.elev + 900) ? A.elev + 1170 : m.cruise, height = low ? s.alt : s.ialt;
       const gp = A ? A.elev + Math.max(0, togo) * Math.tan(angle * rad) * FT : Infinity;
       if (m.phase === 'climb') {
         lever(1, 0.5); pt = clamp(Y.climbPitch + (s.ias - (m.flaps ? Math.min(Y.climb, Y.flaps[0].max - 15) : Y.climb)) * 0.4, 2, Y.climbMax);
