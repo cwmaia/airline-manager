@@ -73,13 +73,23 @@ test('route, descent and approach to 05: the captain takes it at the minimum wit
   sim.event('AUTOPILOT_OFF'); const n = sim.log.length; run(sim, 5); assert.equal(c.mode, 'off'); assert.ok(sim.log.slice(n).every(l => /^(ELEVATOR|AILERON|RUDDER) POSITION 0$|^AUTOPILOT_OFF$/.test(l)), sim.log.slice(n).join(' | ')); assert.ok(logs.some(l => /safe 4000, minimum 2700/.test(l)), logs.join('|'));
 });
 
-test('cloud at the minimum: goes around and climbs, but the captain seeing the runway wins', async () => {
+test('only the captain goes around: unseen or untaken it says so, then stops the simulator with height left', async () => {
   const at = { lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125, cloud: 1, vis: 3600 };
-  const blind = jet(at), a = make(blind); await a.c.order({ do: 'resume' }); assert.ok((await a.c.order({ do: 'land', airport: 'PA88', runway: '05' })).ok); let low = 9e9;
-  run(blind, 1500, () => { low = Math.min(low, blind.s.alt); return a.c.pilot.phase === 'cruise'; });
-  assert.ok(a.said.some(t => /no runway in sight/.test(t)), a.said.join(' | ')); assert.ok(low > 2550, `${low}`); assert.ok(blind.s.alt > 3700 && !blind.paused, `${blind.s.alt}`);
-  const seen = jet(at), b = make(seen); await b.c.order({ do: 'resume' }); await b.c.order({ do: 'land', airport: 'PA88', runway: '05' });
-  run(seen, 1500, () => { if (seen.s.alt < 3000) b.c.order({ do: 'heard', text: 'I see it' }); return b.said.some(t => /Your landing|Going around/.test(t)); }); assert.match(b.said.at(-1), /Your landing/);
+  const sim = jet(at), a = make(sim); await a.c.order({ do: 'resume' }); assert.ok((await a.c.order({ do: 'land', airport: 'PA88', runway: '05' })).ok);
+  run(sim, 1500); assert.ok(sim.paused && sim.s.alt > 1997 + 200 && sim.s.alt < 1997 + 260, `${sim.s.alt}`); assert.ok(a.said.some(t => /Do you see the runway/.test(t)) && !a.said.some(t => /Going around/.test(t)), a.said.join(' | ')); assert.ok(sim.s.ap && a.c.mode === 'fly'); assert.ok(a.said.some(t => /^300\. Your landing/.test(t))); assert.ok(!sim.log.slice(-3).includes('AUTOPILOT_OFF')); sim.paused = false; sim.event('AUTOPILOT_OFF'); run(sim, 3); assert.equal(a.c.mode, 'off'); assert.ok(!sim.paused);
+  const go = jet(at), b = make(go); await b.c.order({ do: 'resume' }); await b.c.order({ do: 'land', airport: 'PA88', runway: '05' }); let asked = 0;
+  run(go, 1500, () => { if (!asked && go.s.alt < 2800) { asked = 1; b.c.order({ do: 'heard', text: 'go around' }); } return b.c.pilot.phase === 'cruise' && asked; }); assert.ok(go.s.alt > 3700 && !go.paused, `${go.s.alt}`);
+});
+
+test('briefed ILS: starts it alone, 3000 by the turn, uses the ILS when it captures and its own line when it does not', async () => {
+  for (const works of [true, false, 'lets go']) {
+    const sim = jet({ lat: 39.55, lon: -79.1, alt: 5000, hdg: 270, ias: 180 }), ev = sim.event, { c, said, logs } = make(sim), sw = {}; sim.s.ground = 1; sim.s.f1 = 0; sim.sw = (k, x) => { sw[k] = x; if (/FLAP/.test(k)) sim.s.flap = x; if (/GEAR/.test(k)) sim.s.gear = sim.s.gearOut = x; return true; }; sim.swRead = async k => sw[k]; sim.s.oat = 1;
+    sim.event = (e, x) => { ev(e, x); if (e === 'NAV1_RADIO_SET_HZ') { sim.s.f1 = x / 1e6; sim.s.loc = 1; } if (e === 'AP_APR_HOLD' && works) { sim.s.apr = 1; sim.s.apH = 0; } };
+    const K = ['KAAAA', 39.63, -79.71], o = await c.order({ do: 'brief', airport: 'PA88', runway: '05', route: [K], via: [K], ils: 110.1, cruise: 5000 }); assert.ok(o.ok, o.say); sim.s.ground = 0; await c.order({ do: 'resume' }); let hi = 0, seen = false, had = 0;
+    for (let i = 0; i < 40; i++) { run(sim, 50, () => { if (sim.s.apr && !sim.s.apH) { had++; const g = c.pilot.xtk; sim.s.apH = 0; sim.s.hdg += Math.max(-1, Math.min(1, ((220.05 - 180 - g * 0.05 - sim.s.hdg + 540) % 360 - 180))) * 0.05; if (works === 'lets go' && had > 600) sim.s.apr = 0; } if (!seen && said.some(t => /KAAAA\. Turning/.test(t))) { seen = true; hi = sim.s.alt; } return said.some(t => /Your landing/.test(t)); }); await null; await null; }
+    assert.ok(seen && hi < 4250, `${works} ${hi} ${said.join(' | ')}`); assert.ok(said.some(t => /Your landing/.test(t)), said.join(' | ')); assert.equal(said.some(t => /Localizer captured/.test(t)), Boolean(works)); if (works !== true) assert.ok(said.some(t => /fly the line myself/.test(t)), said.join(' | ')); if (works !== true) assert.ok(Math.abs(c.pilot.xtk) < 60, `${works} ${c.pilot.xtk}`);
+    assert.ok(sw.DEICE_PITOT_1 === 1 && sw.LIGHTING_STROBE_1 === 1 && !sw.SF50_DEICE_ENGINE); assert.ok(!said.some(t => /Going around/.test(t)));
+  }
 });
 
 test('practice: keeps the power for the captain, cuts it over the runway and brakes to a stop', async () => {

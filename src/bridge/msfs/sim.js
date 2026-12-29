@@ -13,6 +13,10 @@ export async function openSim(name, vars) {
   const first = new Promise((ok, no) => { subs.push(() => ok()); setTimeout(() => no(new Error('No data from Flight Simulator')), 6000).unref(); });
   h.requestDataOnSimObject(1, 1, C.OBJECT_ID_USER, P.SIM_FRAME);
   await first;
+  // the aircraft's own cockpit switches, by the maker's names; empty for aircraft that have none
+  const sws = {}, asks = {}; h.on('inputEventsList', r => { for (const d of r.inputEventDescriptors ?? []) sws[d.name] = BigInt(d.inputEventIdHash); });
+  h.on('getInputEvent', r => { asks[r.requestID]?.(r.value); delete asks[r.requestID]; });
+  const listSwitches = () => { try { h.enumerateInputEvents(50); } catch { /* an older simulator */ } }; listSwitches();
   return {
     s, on: f => subs.push(f), onStop: f => { stopped = f; },
     set(v, u, x) {
@@ -25,6 +29,9 @@ export async function openSim(name, vars) {
       if (!(e in events)) h.mapClientEventToSimEvent(events[e] = next++, e);
       h.transmitClientEvent(C.OBJECT_ID_USER, events[e], x >>> 0, 1, F.EVENT_FLAG_GROUPID_IS_PRIORITY);
     },
+    hasSwitch: k => k in sws, listSwitches,
+    sw(k, x) { if (k in sws) h.setInputEvent(sws[k], x); return k in sws; },
+    swRead: k => new Promise(ok => { if (!(k in sws)) return ok(null); const id = next++; asks[id] = ok; h.getInputEvent(id, sws[k]); setTimeout(() => { delete asks[id]; ok(null); }, 1500).unref(); }),
     // the loaded aircraft's name, asked anew each time: it changes with every flight
     title: () => new Promise((ok, no) => {
       if (!titled) { titled = true; h.addToDataDefinition(2, 'TITLE', null, T.STRING256); }
