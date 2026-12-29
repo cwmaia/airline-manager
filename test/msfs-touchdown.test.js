@@ -29,6 +29,9 @@ export function land({ xt = 0, h = 400, across = () => 0, gust = 0, me = 1, lr =
 }
 const good = (r, name, sink = 330) => { const l = `${name} ${JSON.stringify(r)}`; assert.equal(r.phase, 'done', l); assert.ok(r.sink > 20 && r.sink < sink, l); assert.ok(Math.abs(r.x) < 9 && r.off < 14, l); assert.ok(r.at > 100 && r.at < 1000 && r.stop < 2000, l); assert.ok(r.bank < 22, l); };
 test('calm, from 50 metres beside the runway, and with the jet answering half or twice as hard', () => { good(land(), 'calm'); for (const slope of [-0.012, 0.012]) good(land({ slope }), `slope ${slope}`); for (const xt of [-55, 55]) good(land({ xt }), `off ${xt}`); for (const me of [0.5, 1.8]) for (const lr of [0.5, 1.8]) good(land({ me, lr, xt: 20 }), `me ${me} lr ${lr}`); });
+test('takeoff: a nose that does not come up and a run off the centreline both end in a stop', () => {
+  for (const bad of ['nose', 'line']) { const said = [], c = createTouchdown({ rwy: RWY, takeoff: true, say: t => said.push(t) }); let v = 0, o = {}; for (let t = 0; t < 40 && c.phase === 'takeoff'; t += 0.05) { v += 4 * 0.05; o = c.step({ along: v * t * 0.25, xt: bad === 'line' ? t : 0, h: 0, ias: v, gs: v, vs: 0, pitch: 0, bank: 0, hdg: 28, trk: 28, ground: true }, 0.05); } assert.equal(c.phase, 'roll'); assert.ok(o.idle); assert.match(said.at(-1), bad === 'nose' ? /nose does not come up/ : /off the centreline/); }
+});
 test('crosswind up to 20 knots, gusts, and the wind that dies in the last mile', () => {
   for (const w of [-20, -10, 10, 20]) good(land({ across: () => w }), `wind ${w}`);
   for (let seed = 1; seed <= 12; seed++) good(land({ across: h => 12 * Math.min(1, 0.5 + h / 200), gust: 5, seed }), `gusts ${seed}`, 400);

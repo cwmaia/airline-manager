@@ -237,7 +237,7 @@ The same script flies the Cirrus Vision Jet with `src/bridge/msfs/jet.js`, and i
 - Spoken words arrive as `{"do":"heard","text":"..."}` and only this program decides (`heard.js`). What is not about flying gets `pass: true`. It flies only after "your controls" or "resume"; until then heading, altitude, speed and landing are refused.
 - An order passed on from a chat needs `"from":"chat"` (`--order` adds it) and `"at"`, the time it was written. Old, overtaken or low-altitude ones are refused, and "my controls" is never taken from there.
 - It never climbs or descends by itself before the captain says it is cleared ("we have clearance", "cleared for the approach", or an altitude). It asks, holds the height, and asks again.
-- `--practice --lesson KRIC,34,110.7,4000` flies a whole practice circuit without a word: the captain takes off and lets go of the stick, and it does the rest to a full stop. The stick or "my controls" ends it, and it does not take the jet back.
+- `--practice --lesson KRIC,34,110.7,4000` flies a whole practice circuit without a word: lined up on the runway it takes off by itself (otherwise the captain does, and lets go of the stick), and it does the rest to a full stop. The stick or "my controls" ends it, and it does not take the jet back.
 - With `--practice` it switches the autopilot off at about 400 feet, lands and brakes. Say "test the controls" above 3,000 feet first: it measures how the jet answers. The stick or "my controls" ends the landing at once, "I land" keeps it for the captain.
 - Going around is announced as untried until `proven` in `types.js` says otherwise. `terrain.js` reads ground heights from public elevation tiles; without them an approach needs a `safe` altitude.
 

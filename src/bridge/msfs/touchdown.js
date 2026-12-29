@@ -1,12 +1,12 @@
-// The last 400 feet of the Vision Jet by hand: centreline, glide, flare, idle, straight on the wheels, brakes.
+// The first 600 and the last 400 feet of the Vision Jet by hand. Takeoff: straight, rotate, climb. Landing: centreline, glide, flare, idle, straight on the wheels, brakes.
 // No simulator calls here, so landings can be tested offline. Numbers are for the simulator only.
 //   step(state, dt) -> { ele, ail, rud, idle, left, right }      state: along xt(+right, m) h(ft above the runway, wheels) terrain(ft, optional) ias gs vs pitch(+up) bank(+right) hdg trk ground
 import { clamp, wrap } from './pilot.js';
 const rad = Math.PI / 180, FT = 3.28084;
 // how hard the jet answers: degrees a second for full aileron, and how far the nose settles for full elevator. Measured by feel(), below.
 export const JET_FEEL = { roll: 45, pitch: 14 };
-export function createTouchdown({ rwy, feel = JET_FEEL, say = () => {} }) {
-  const m = { phase: 'glide', t: 0, td: null }; let ei = 0, ai = 0, vi = null, was = null, q = 0, p = 0, r = 0, bi = 0, sink = 0, rise = 0, ter = null, cap = 9, hs = null, told = {}, top = 0;
+export function createTouchdown({ rwy, feel = JET_FEEL, say = () => {}, takeoff = false }) {
+  const m = { phase: takeoff ? 'takeoff' : 'glide', t: 0, td: null }; let ei = 0, ai = 0, vi = null, was = null, q = 0, p = 0, r = 0, bi = 0, sink = 0, rise = 0, ter = null, cap = 9, base = null, rot = 0, hs = null, told = {}, top = 0;
   const warn = (k, t, gapS = 4) => { if (m.t - (told[k] ?? -99) > gapS) { told[k] = m.t; say(t); } };
   m.climb = () => { m.phase = 'climb'; vi = null; };
   m.step = (s, dt) => {
@@ -22,10 +22,19 @@ export function createTouchdown({ rwy, feel = JET_FEEL, say = () => {} }) {
     // a runway that slopes up comes to meet us: its climb, in feet a minute, is taken off the sink we ask for
     if (s.terrain !== undefined) { if (ter !== null && s.along > 0) rise += (clamp((s.terrain - ter) / dt * 60, -300, 300) - rise) * Math.min(1, dt / 1.5); ter = s.terrain; }
     if (!s.ground) sink = s.vs - rise;
+    if (m.phase === 'takeoff') {
+      const e = wrap(clamp(-s.xt * 0.45 - side * 0.8, -5, 5) - off), turn = clamp(e * 0.05 - r * 0.045, -0.7, 0.7); o.power = clamp(m.t / 4, 0, 1); o.rud = turn; o.ail = clamp(-s.bank * 0.03, -0.3, 0.3);
+      if (s.gs < 45 && Math.abs(e) > 1.5) { const b = clamp(turn * 0.5, -0.25, 0.25); o.left = Math.max(0, -b); o.right = Math.max(0, b); }
+      const no = vi !== null && s.ground && m.t - rot > 4 && s.pitch < base + 1.5 ? 'the nose does not come up' : s.ias < 92 && (m.t > 13 && s.gs < 25 ? 'the speed is not coming' : Math.abs(s.xt) > 14 ? 'we are off the centreline' : s.along > rwy.len * 0.6 ? 'the runway is running out' : null);
+      if (no) { m.why = no; m.phase = 'roll'; m.td = { t: m.t }; vi = 0; o.idle = true; o.power = undefined; say(`Stopping, ${no}.`); return o; }
+      if (s.ias >= 92) { if (vi === null) { vi = base = s.pitch; rot = m.t; say('Rotate.'); } vi = Math.min(8, vi + 2.5 * dt); o.ele = Math.min(nose(vi), 0.6); }
+      if (!s.ground && s.h > 15) m.phase = 'up'; return o;
+    }
+    if (m.phase === 'up') { o.power = 1; vi = clamp(vi + clamp(clamp(8 + (s.ias - 115) * 0.25, 5, 12) - vi, -2 * dt, 2 * dt), 4, 12); o.ele = nose(vi); o.ail = roll(s.h > 40 ? line(10) : 0); return o; }
     if (m.phase === 'climb') { o.ele = nose(clamp(8 + (s.ias - 105) * 0.2, 4, 10)); o.ail = roll(s.h > 40 ? line(10) : 0); return o; }
     if (m.phase === 'glide') {
-      const path = 50 + Math.max(0, -s.along) * FT * Math.tan(3 * rad), e = path - s.h;
-      o.ele = nose(down(clamp(-s.gs * 5.31 + clamp(e * 7, -350, 350), -1000, -150), -8, 8));
+      base ??= s.pitch; const path = 50 + Math.max(0, -s.along) * FT * Math.tan(3 * rad), e = path - s.h;
+      o.ele = nose(down(clamp(-s.gs * 5.31 + clamp(e * 7, -350, 350), -1000, -150), base - 8, base + 8));
       o.ail = roll(line(s.h > 80 ? 18 : 12)); o.rud = 0;
       if (s.h < 300 && Math.abs(s.xt) > 12 + s.h * 0.06) warn('line', `${Math.round(Math.abs(s.xt))} metres ${s.xt > 0 ? 'right' : 'left'}.`);
       if (s.h < 72) { m.phase = 'flare'; top = Math.min(-s.vs, 750); hs = s.h; cap = clamp(s.pitch + 9, 7, 12); say('Flare.'); }
