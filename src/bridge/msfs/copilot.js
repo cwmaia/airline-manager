@@ -216,7 +216,7 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
     if (kind === 'nav') { if (!s.apN) sim.event('AP_NAV1_HOLD_ON'); } else if (!s.apH) sim.event('AP_PANEL_HEADING_ON');
     if (!s.apA) sim.event('AP_PANEL_ALTITUDE_ON');
   }
-  const radio = createRadio({ orders, limits: LIMITS, log, clock, state: () => ({ asked: m()?.wait > 0, low: c.mode === 'fly' && s.agl < 1000, busy: c.mode === 'fly' && (s.agl < 700 || !AIR.includes(m().phase) || Boolean(m().low)) }) });
+  const radio = createRadio({ orders, limits: LIMITS, log, clock, state: () => ({ alt: s.ialt ?? s.alt, asked: m()?.wait > 0, low: c.mode === 'fly' && s.agl < 1000, busy: c.mode === 'fly' && (s.agl < 700 || !AIR.includes(m().phase) || Boolean(m().low)) }) });
   c.order = radio.order;
 
   sim.on(() => {

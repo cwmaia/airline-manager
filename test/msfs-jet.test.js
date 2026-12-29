@@ -131,3 +131,15 @@ test('a narrow peak between two samples is found', async () => {
   globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => png });
   try { const { heights } = await import('../src/bridge/msfs/terrain.js'); assert.ok(Math.abs((await heights([[0.05, 0.05]], 20000))[0] - 1299) < 2); } finally { globalThis.fetch = was; }
 });
+
+test('the words of air traffic control, as a captain passes them on', () => {
+  const hear = (t, alt = 2480) => hearJet(t, { limits: { speed: [70, 110], altitude: [1000, 10000] }, alt }), both = [{ do: 'heading', to: 40 }, { do: 'altitude', to: 2500 }];
+  assert.deepEqual(hear('345 heading'), [{ do: 'heading', to: 345 }]);
+  for (const t of ['maintain 040 and current altitude', 'we maintain 040 and current altitude', 'fly heading 040 and maintain current altitude']) assert.deepEqual(hear(t), both, t);
+  assert.deepEqual(hear('left 270'), [{ do: 'heading', to: 270, turn: 'left' }]);
+  assert.deepEqual(hear('maintain 2500'), [{ do: 'altitude', to: 2500 }]);
+  assert.deepEqual(hear('speed not above 90'), [{ do: 'speed', to: 85 }]);
+  assert.equal(hear('maintain 040 and current altitude', null), null);          // no height known: nothing is guessed
+  for (const t of ['did you turn to 345 heading?', 'what is the heading 345', "don't turn heading 120", 'we were at 345 heading']) assert.ok(!Array.isArray(hear(t)), t);
+  assert.throws(() => hear('speed not above 60'));
+});

@@ -11,14 +11,32 @@ const SAME = [
   [/^(?:resume|resume (?:own )?(?:navigation|route|the route|the plan)|own navigation|(?:follow|back to|continue on) (?:the )?(?:route|plan|flight plan)|direct|take it|it's yours|your (?:plane|jet|aircraft))$/, { do: 'resume' }],
   [/^(?:take ?off|cleared (?:for )?take ?off|let's (?:go|take off)|take us (?:up|off))$/, { do: 'takeoff' }],
   [/^(?:land|land (?:it|us|the jet|the plane)|(?:start|begin|fly|do|continue)(?: the| our)? (?:approach|landing)|take us (?:in|down)|bring (?:us|it|her) (?:in|down)|let's land)$/, { do: 'land' }],
-  [/^(?:i(?:'ll| will)? land(?: it| this one)?|(?:hand over|give me the controls) at (?:200|two hundred)(?: feet)?)$/, { do: 'handover', to: 'captain' }],
+  [/^(?:i(?:'ll| will)? land(?: it| this one)?|(?:hand over|handover|give me the controls) at (?:200|two hundred)(?: feet)?)$/, { do: 'handover', to: 'captain' }],
   [/^(?:next (?:point|waypoint)|(?:skip|go to the next)(?: (?:it|this|that|point|waypoint|one))?)$/, { do: 'next_point' }],
   [/^(?:you land(?: it| this one)?)$/, { do: 'handover', to: 'copilot' }],
   [/^(?:brakes?|test (?:the |your )?brakes?|brake (?:test|check)|check (?:the |your )?brakes?)$/, { do: 'brake_test' }],
   [/^(?:status|report|say status|where are we|how are we doing|what(?:'s| is) our (?:status|altitude|speed|heading)|who has (?:the )?controls?)$/, { do: 'status' }],
 ];
+// Air traffic control's words as a captain passes them on: "345 heading", "maintain 040 and current altitude",
+// "speed not above 90" (flown 5 knots slower, to stay under it). Rewritten into the plain form that hearOrders knows.
+const HERE = /\b(?:(?:maintain|hold|stay at|keep)\s+)?(?:the |our |my |this )?(?:current|present|this) altitude\b/, H3 = '(0\\d{2}|[1-3]\\d{2}|\\d{2})(?: degrees)?';
+const PASSED_ON = [
+  [new RegExp(`^(?:turn |fly |set )?(left |right )?(?:to )?${H3} heading$`), m => `${m[1] ? `turn ${m[1]}` : ''}heading ${m[2]}`],
+  [new RegExp(`^(?:maintain|hold|keep) (?:the )?heading (?:of |to )?${H3}$`), m => `heading ${m[1]}`],
+  [/^(?:maintain|hold|keep) (0\d{2}|[1-3]\d{2})(?: degrees)?$/, m => `heading ${m[1]}`],
+  [new RegExp(`^(left|right) (?:to )?${H3}$`), m => `turn ${m[1]} heading ${m[2]}`],
+  [/^maintain (\d{4,5})$/, m => `altitude ${m[1]}`],
+  [/^(?:keep |maintain )?(?:the )?speed (?:not above|no more than|not more than|below|under|at most|maximum|max) (\d{2,3})(?: knots)?$|^(?:not above|no more than|maximum) (\d{2,3}) knots$|^(?:speed )?(\d{2,3}) (?:knots )?or (?:less|below)$/, m => `speed ${Number(m[1] ?? m[2] ?? m[3]) - 5}`],
+  [/^(?:reduce|increase|slow) (?:the |your |our )?speed (?:to )?(\d{2,3})(?: knots)?$/, m => `speed ${m[1]}`],
+];
+function passedOn(t, alt) {
+  const say = t.replace(/^(?:we|we'll|we will|we should|we need to) (?=maintain|hold|keep|turn|fly)/, ''), parts = say.split(/ (?:and|then) /);
+  if (parts.length > 3) return null;
+  const all = parts.map(p => { if (p.replace(HERE, '').trim() === '' && Number.isFinite(alt)) return `climb to ${Math.round(alt / 100) * 100}`; for (const [re, f] of PASSED_ON) { const m = p.match(re); if (m) return f(m); } return p; });
+  return all.join(', ') === parts.join(', ') ? null : all.join(', ');
+}
 const LAND = /^(?:land|(?:start |begin |fly )?(?:the )?approach|make (?:the )?approach|go)(?: (?:on|to|for|at))?(?: the)? runway (\d{1,2})(?: ?(left|right|center|centre))?$/;
-export function hearJet(text, { limits = {}, asked = false, low = false } = {}) {
+export function hearJet(text, { limits = {}, asked = false, low = false, alt = null } = {}) {
   const t = clean(text.replace(/[’`]/g, "'"));
   for (const [re, o] of SAME) if (re.test(t)) return [{ ...o }];
   const m = t.match(LAND); if (m) return [{ do: 'land', runway: m[1].padStart(2, '0') + ({ left: 'L', right: 'R', center: 'C', centre: 'C' }[m[2]] ?? '') }];
@@ -29,7 +47,7 @@ export function hearJet(text, { limits = {}, asked = false, low = false } = {}) 
     if (/\bgo around\b/.test(t)) return [{ do: 'go_around' }];
     if (/\bi see (?:it|the runway)\b/.test(t)) return [{ do: 'runway_in_sight' }];
   }
-  const all = hearOrders(text, limits); if (all) return all;
+  const other = /\?\s*$/.test(text) ? null : passedOn(t, alt), all = hearOrders(text, limits) ?? (other && hearOrders(other, limits)); if (all) return all;
   if (/\b(?:controls?|go around|turn|climb|descend|heading)\b/.test(t) && (low || t.split(' ').length <= 4) && !/\?\s*$/.test(text)) return 'again';
   return null;
 }
