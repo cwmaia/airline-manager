@@ -12,6 +12,7 @@ const off = (p, hdg, m) => ({ x: p.x + Math.sin(hdg * rad) * m, y: p.y + Math.co
 const course = (a, b) => (Math.atan2(b.x - a.x, b.y - a.y) / rad + 360) % 360, gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
 export const JET_VARS = {
+  prk: ['BRAKE PARKING POSITION', 'bool'], bl: ['BRAKE LEFT POSITION', 'position'], br: ['BRAKE RIGHT POSITION', 'position'],
   apV: ['AUTOPILOT VERTICAL HOLD', 'bool'], apF: ['AUTOPILOT FLIGHT LEVEL CHANGE', 'bool'], gear: ['GEAR HANDLE POSITION', 'bool'], gc: ['GEAR CENTER POSITION', 'percent'], gl: ['GEAR LEFT POSITION', 'percent'], gr: ['GEAR RIGHT POSITION', 'percent'],
   ail: ['AILERON POSITION', 'position'], rud: ['RUDDER POSITION', 'position'], cloud: ['AMBIENT IN CLOUD', 'bool'], vis: ['AMBIENT VISIBILITY', 'meters'],
   apr: ['AUTOPILOT APPROACH HOLD', 'bool'], gsA: ['AUTOPILOT GLIDESLOPE ACTIVE', 'bool'], loc: ['NAV HAS LOCALIZER:1', 'bool'], f1: ['NAV ACTIVE FREQUENCY:1', 'MHz'], gpsd: ['GPS DRIVES NAV1', 'bool'], cdi: ['NAV CDI:1', 'number'], att: ['AUTOPILOT THROTTLE ARM', 'bool'], oat: ['AMBIENT TEMPERATURE', 'celsius'],
@@ -37,7 +38,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   // the jet's own autothrottle, where it has one: only its switches move the real lever
   const AT = 'SF50_AUTOPILOT_AUTOTHROTTLE_ARM', hasAT = () => Boolean(sim.hasSwitch?.(AT));
   const setThr = p => { power.cmd = clamp(p, 0, 100); if (hasAT()) sim.sw('SF50_ENGINE_THROTTLE', power.cmd / 100); else sim.set('GENERAL ENG THROTTLE LEVER POSITION:1', 'percent', power.cmd); };
-  const brakes = (l, r) => { const k = `${l.toFixed(2)},${r.toFixed(2)}`; if (sent.brk === k || (sent.brk === undefined && !l && !r)) return; sent.brk = k; sim.set('BRAKE LEFT POSITION', 'position', l); sim.set('BRAKE RIGHT POSITION', 'position', r); };
+  // seen in the jet: writing the brake positions and the simulator's own parking brake command do nothing; the pedal axes and the lever work
+  const parking = x => { if (!sim.sw?.('SF50_HANDLING_PARKING_BRAKE', x)) sim.event('PARKING_BRAKE_SET', x); };
+  const brakes = (l, r) => { const k = `${l.toFixed(2)},${r.toFixed(2)}`; if (sent.brk === k || (sent.brk === undefined && !l && !r)) return; sent.brk = k; sim.event('AXIS_LEFT_BRAKE_SET', Math.round(l * 32766 - 16383)); sim.event('AXIS_RIGHT_BRAKE_SET', Math.round(r * 32766 - 16383)); };
   const pause = why => { sim.event('PAUSE_ON'); say(`I paused the simulator: ${why}.`, true); log(`pause: ${why}`); };
 
   // lights and heaters by phase of flight. Written only when the phase asks for something new, so the captain's own switch stays as it is.
@@ -330,8 +333,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   const FEEL_R = 1.28, FEEL_P = 1.18;                          // from short pulses to the steady answer, worked out on the test model
   const put = (e, a, r) => { sim.set('ELEVATOR POSITION', 'position', e); sim.set('AILERON POSITION', 'position', a); sim.set('RUDDER POSITION', 'position', r); };
   function depart(r) {
+    brakes(0, 0);
     td = createTouchdown({ rwy: r, say: t => say(t, true), takeoff: true }); td.last = s.t; td.on = r; sent = {}; at.apOff = s.t; power = { cmd: 0, mine: true, rate: 0, was: s.ias, moved: 0 }; if (s.ap) sim.event('AUTOPILOT_OFF');
-    centre(); sim.event('PARKING_BRAKE_SET', 0); c.mode = 'hand'; phase('takeoff'); log(`takeoff ${r.name}`);
+    centre(); c.mode = 'hand'; phase('takeoff'); log(`takeoff ${r.name}`);
   }
   // the autopilot takes over while the elevator goes back to the middle slowly: it has not been trimmed for us
   const ease = ele => { c.ease = { ele, t: s.t }; };
@@ -345,7 +349,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (td.phase === 'up' && s.agl > 600 && s.ias > Y.slow + 8 && Math.abs(bank()) < 10) { log(`by hand to ${Math.round(s.agl)} ft, ${g.xtk.toFixed(0)} m off, elevator ${o.ele.toFixed(2)}`); c.mode = 'off'; td = null; return; }
     if (o.idle && !td.idle) { td.idle = true; if (hasAT()) sim.sw(AT, 0); setThr(0); } if (td.idle && s.thr > 3 && td.phase !== 'climb' && every('idle', 0.5)) setThr(0);
     if (td.phase === 'climb') { if (s.thr < Y.away - 5 && every('awayThr', 1)) setThr(Y.away); if (s.agl > 600 && s.ias > Y.slow && Math.abs(bank()) < 10) { ease(o.ele); sim.event('AUTOPILOT_ON'); at.ap = settle = s.t; offT = 0; c.mode = 'fly'; td = null; away('as you asked'); } }
-    if (td?.phase === 'done') { put(0, 0, 0); brakes(0, 0); sim.event('PARKING_BRAKE_SET', 1); part = null; say(`${td.why ? `I stopped the takeoff, ${td.why}` : 'Stopped'}, and the parking brake is set. Your jet, captain.`, true); free(); }
+    if (td?.phase === 'done') { put(0, 0, 0); brakes(0, 0); parking(1); part = null; say(`${td.why ? `I stopped the takeoff, ${td.why}` : 'Stopped'}, and the parking brake is set. Your jet, captain.`, true); free(); }
   }
   // how hard the jet answers, measured high up with small movements: one wing, the other, nose up, nose down
   function feeling() {
@@ -362,7 +366,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
 
   // a practice flight without a word from the captain, who only takes off: { airport, runway, ils, alt }
   // It takes the jet once, after the stick was let go. When the captain takes it back, it stays the captain's.
-  let dep = null, depT = 0, flewIt = false, lessonField = null, part = lesson ? 'brief' : null, busy = false, freeT = 0;
+  let dep = null, depT = 0, rel = false, flewIt = false, lessonField = null, part = lesson ? 'brief' : null, busy = false, freeT = 0;
   const run = (p, f) => { busy = true; f.then(a => { log(`lesson: ${a.ok ? 'ok' : 'no'} ${a.say}`); if (a.ok) { if (part) part = p; } else { part = null; say(`I stop the practice here. ${a.say}`, true); } }).catch(e => { part = null; log(`lesson failed: ${e.stack}`); say('My practice plan failed. Your jet, captain.', true); }).finally(() => { busy = false; }); };
   function teach() {
     if (!part || busy || !every('teach', 0.5)) return;
@@ -371,8 +375,10 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
       sim.sw?.('SF50_HANDLING_FLAP_SELECTOR', 1); if (no) { dep = null; say(`I can not take off by myself, ${no}. You take off, let go of the stick by a thousand feet, and I do the rest.`); } else { depT = s.t; say('My jet. Taking off in ten seconds. Hands off the stick, please.', true); } return a;
     })); return; }
     if (part === 'takeoff') {
-      if (dep && s.ground && c.mode === 'off') { if (stick.held) { depT = s.t; return; } const k = s.t - depT; if (k > 3 && k < 4.5) put(0.15, 0.15, 0.15); else if (k > 5) centre();
+      if (dep && s.ground && c.mode === 'off') { if (stick.held) { depT = s.t; if (rel) { rel = false; parking(1); brakes(0, 0); } return; } const k = s.t - depT; if (k > 3 && k < 4.5) put(0.15, 0.15, 0.15); else if (k > 5) centre();
         if (k > 4 && k < 4.5 && Math.min(s.ele, s.ail, s.rud) < 0.08) { part = null; centre(); say('The controls do not follow me, so I do not take off. Your jet, captain.', true); return; }
+        if (k > 5.5 && !rel) { rel = true; brakes(0.5, 0.5); parking(0); }
+        const bad = k > 8.5 && (s.prk > 0.5 ? 'The parking brake does not come off' : Math.min(s.bl, s.br) < 0.3 ? 'The wheel brakes do not follow me' : null); if (bad) { part = null; parking(1); brakes(0, 0); say(`${bad}, so I do not take off. Your jet, captain.`, true); return; }
         if (k > 10 && s.flap > 0.5 && s.flap < 1.5) { depart(dep); dep = null; } return; }
       if (c.mode === 'hand') { flewIt = true; return; }
       if (flewIt) { if (s.ground || stick.held) { part = null; return; } const e = s.ele, a = orders.resume(); log(`lesson: ${a.say}`); if (!a.ok) { part = null; say(`The autopilot is not mine yet, ${a.say} Your jet, captain.`, true); return; } ease(e); part = 'climb'; say(`Autopilot on. Climbing to ${lesson.alt} feet.`); return; }

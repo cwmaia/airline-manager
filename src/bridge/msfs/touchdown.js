@@ -25,7 +25,7 @@ export function createTouchdown({ rwy, feel = JET_FEEL, say = () => {}, takeoff 
     if (m.phase === 'takeoff') {
       const e = wrap(clamp(-s.xt * 0.45 - side * 0.8, -5, 5) - off), turn = clamp(e * 0.05 - r * 0.045, -0.7, 0.7); o.power = clamp(m.t / 4, 0, 1); o.rud = turn; o.ail = clamp(-s.bank * 0.03, -0.3, 0.3);
       if (s.gs < 45 && Math.abs(e) > 1.5) { const b = clamp(turn * 0.5, -0.25, 0.25); o.left = Math.max(0, -b); o.right = Math.max(0, b); }
-      const no = vi !== null && s.ground && m.t - rot > 4 && s.pitch < base + 1.5 ? 'the nose does not come up' : s.ias < 92 && (m.t > 13 && s.gs < 25 ? 'the speed is not coming' : Math.abs(s.xt) > 14 ? 'we are off the centreline' : s.along > rwy.len * 0.6 ? 'the runway is running out' : null);
+      const no = vi !== null && s.ground && m.t - rot > 4 && s.pitch < base + 1.5 ? 'the nose does not come up' : s.ias < 92 && (m.t > 18 && s.gs < 25 ? 'the speed is not coming' : Math.abs(s.xt) > 14 ? 'we are off the centreline' : s.along > rwy.len * 0.6 ? 'the runway is running out' : null);
       if (no) { m.why = no; m.phase = 'roll'; m.td = { t: m.t }; vi = 0; o.idle = true; o.power = undefined; say(`Stopping, ${no}.`); return o; }
       if (s.ias >= 92) { if (vi === null) { vi = base = s.pitch; rot = m.t; say('Rotate.'); } vi = Math.min(8, vi + 2.5 * dt); o.ele = Math.min(nose(vi), 0.6); }
       if (!s.ground && s.h > 15) m.phase = 'up'; return o;
