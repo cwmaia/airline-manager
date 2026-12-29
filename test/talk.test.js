@@ -660,7 +660,7 @@ test('a pause before speaking goes out, and invented names are not believed', as
 });
 
 test('voice only: a radio to the flying program and the project, with nothing of its own', async t => {
-  const path = pipeName(), got = [], sent = [];
+  const path = pipeName(), got = [], sent = [], spoken = [];
   const NOW = { simTime: 10, lat: 64.13, lon: -21.94, altFt: 2600, aglFt: 2500, iasKt: 60, gsKt: 95, vsFpm: -1500, headingMag: 300, onGround: false, engines: [true] };
   const line = await openLine({ path, hello: { aircraft: 'Vision Jet', can: ['heading'] }, onOrder: async o => { got.push(o); return o.text === 'My controls' ? { ok: true, say: 'You have it' } : /weather/.test(o.text) ? { ok: false, pass: true } : { ok: true }; } });
   const beat = setInterval(() => { NOW.simTime += 1; NOW.altFt -= 5; NOW.aglFt -= 5; line.readings(NOW); }, 20);
@@ -668,7 +668,8 @@ test('voice only: a radio to the flying program and the project, with nothing of
   crew.options.voiceOnly = true; crew.watch = null; crew.sims = [() => joinMsfs({ path })];
   crew.notebook.ask = async (to, q) => { if (sent.length > 1) throw new Error(why); sent.push(q); }; let why = 'offline';
   t.after(() => { clearInterval(beat); crew.close(); line.close(); });
-  await crew.ask('Are you there?'); assert.equal(said.pop(), 'Sent to Claude.');         // no simulator: it still reaches the project
+  crew.speech = { speak: async text => { spoken.push(text); return null; } };
+  await crew.ask('Are you there?'); assert.equal(said.pop(), 'Sent to Claude.'); assert.deepEqual(spoken, []);         // no simulator: it still reaches the project
   for (const w of ['Heading 270', 'My controls', 'Stop']) { await crew.ask(w); assert.equal(said.pop(), 'No flying program is running.'); }
   crew.run(); await wait(() => crew.watch);
   await crew.ask('Heading 270'); assert.equal(said.pop(), 'The flying program does not take spoken words yet.'); assert.equal(got.length, 0);
@@ -679,7 +680,7 @@ test('voice only: a radio to the flying program and the project, with nothing of
   await new Promise(r => setTimeout(r, 1500));                                          // low, slow and sinking, and still no word of its own
   assert.deepEqual(said, ['You have it', 'Runway in sight.']);
   await crew.ask('What is the weather there?'); assert.deepEqual(sent, ['Are you there?', 'What is the weather there?']); assert.equal(said.pop(), 'Sent to Claude.');
-  await crew.ask('And the weather at home?'); assert.equal(said.pop(), 'That did not get through to Claude.');
+  await crew.ask('And the weather at home?'); assert.equal(said.pop(), 'That did not get through to Claude.'); await wait(() => spoken.at(-1) === 'That did not get through to Claude.'); assert.ok(!spoken.includes('Sent to Claude.'));
   why = 'Cloud sessions need a claude.ai sign-in. Run `claude auth login`'; await crew.ask('Any weather news?'); assert.match(said.pop(), /not signed in on this PC/);
   line.state(true, 'final'); await wait(() => crew.flyer.flying); line.close(); await wait(() => said.length === 3);
   assert.equal(said[2], 'The flying program has stopped.');

@@ -209,7 +209,7 @@ export class Crew {
     if (!this.notebook.linked) return;
     while (!this.closed) {
       try { await this.notebook.sync(); this.shareError = null; } catch (e) { if (this.shareError !== e.message) console.error(this.shareError = e.message); }
-      if (this.voiceOnly) for (const a of this.notebook.answers()) this.tell(a.text);   // word for word
+      if (this.voiceOnly) for (const a of this.notebook.answers()) { if (a.text !== '-') this.tell(a.text); }   // word for word; "-" means nothing to say
       else for (const a of this.notebook.answers()) this.news.push({ brief: `The project answered the question "${a.question}". Tell the captain, starting with what it is about. The answer: ${a.text}`, fallback: `The project answered: ${a.text}` });
       for (const text of this.notebook.messages()) this.tell(text);
       if (this.voiceOnly) { for (const q of this.notebook.overdue(3 * 60_000)) this.say(`No answer yet to: ${q.question.slice(0, 80)}`); }
@@ -269,7 +269,7 @@ export class Crew {
     } else if (this.watch ? await this.#direct(text) : (isStop(text) || isOrder(text)) && (this.say('No flying program is running.'), true)) return;
     try {
       await this.notebook.ask(this.options.project, text, describe(this.watch?.state(), this.#now()));
-      this.say('Sent to Claude.');
+      this.send('line', { who: 'crew', text: 'Sent to Claude.' });   // written in the window, not spoken
     } catch (e) { this.#time({ error: `to the project: ${e.message}`.slice(0, 400) }); console.error(e.message); this.say(/sign-in|auth login/i.test(e.message) ? 'That did not get through: Claude Code is not signed in on this PC.' : 'That did not get through to Claude.', { keep: true }); }
   }
 
