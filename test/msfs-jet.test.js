@@ -248,6 +248,21 @@ test('landing in a mission: only with --land, only after the clearance, and the 
     else assert.ok(sim.s.gs < 2 && sim.s.prk === 1 && sim.s.tdv * 60 < 300 && Math.abs(c.td.xt) < 8, `${sim.s.tdv * 60} ${JSON.stringify(c.td)} ${l()}`);
   }
 });
+test('started and briefed in the air: touches nothing until "your controls", then the Atlanta arrival, down in steps, and lands in the crosswind', async () => {
+  for (const [works, w] of [[true, 18], [false, 18], [true, 10], [true, 26]]) {
+    const F = { icao: 'KATL', lat: 33.634712, lon: -84.427622, elevFt: 1997, runways: [{ lat: 33.634712, lon: -84.427622, elevFt: 1997, hdg: 90, len: 3777.6, wid: 45.5, names: [[9, 1], [27, 2]] }] };
+    const sim = jet({ lat: 33.2166, lon: -83.62, alt: 8000, hdg: 263, ias: 200, ap: 1, thr: 75, wind: [310, w], windAt: h => w * Math.min(1, 0.75 + h / 800), phys: { me: 1, lr: 1 }, gusts: 1 }), T = withAT(sim), ev = sim.event; sim.s.oat = 8; sim.s.f1 = 111.3; sim.s.loc = 1; sim.s.apN = 1; sim.s.sel = 8000; sim.airport = async () => F;
+    const { c, said, logs } = make(sim, { land: true, heights: async p => p.map(() => 2100) }), l = () => `${works} ${w} ${c.mode} D${c.pilot.xtk} alt ${Math.round(sim.s.alt)} ${said.join(' | ')} | ${logs.slice(-6).join(' | ')}`;
+    sim.event = (e, x) => { if (e === 'AP_APR_HOLD') { if (works) { sim.s.apr = 1; sim.s.apH = 0; } return; } ev(e, x); }; const n = sim.log.length; c.start(); await go(sim, 5);
+    const b = await c.order({ do: 'brief', air: true, airport: 'KATL', runway: '27R', ils: 111.3, safe: 5000, flat: 10.5, route: [['CHWEE', 33.20018, -83.74413], ['JJEDI', 33.19039, -83.82271], ['DAFII', 33.29357, -83.94561], ['GRHAM', 33.36302, -84.02874], ['POOBA', 33.46164, -84.0308], ['YOUYU', 33.63388, -83.99112]], via: [['YOUYU', 33.63388, -83.99112]] }); assert.ok(b.ok, b.say);
+    await go(sim, 20); assert.deepEqual(sim.log.slice(n).filter(x => !/^(sw |SW)/.test(x) && !/LIGHT|DEICE|OXYGEN/.test(x)), [], 'it wrote something before the handover'); assert.equal(c.mode, 'off');
+    assert.ok((await c.order({ do: 'heard', text: 'your controls' })).ok, l()); assert.ok(sim.s.ap, l()); let told = false; const at = {};
+    await go(sim, 3000, () => { if (works && sim.s.apr) { const g = c.pilot.xtk; sim.s.apH = 0; sim.s.hdg += Math.max(-1, Math.min(1, ((270 + Math.asin(sim.s.wv * Math.sin(40 * Math.PI / 180) / Math.max(90, sim.s.ias)) * 57.3 - g * 0.05 - sim.s.hdg + 540) % 360 - 180))) * 0.05; }
+      const D = (sim.s.lon + 84.40725) * 49.95; for (const d of [17.3, 13.9, 10.1]) if (Math.abs(sim.s.lat - 33.6347) < 0.02 && D < d && !at[d]) at[d] = Math.round(sim.s.alt); if (!told && said.some(t => /cleared .*approach\?/.test(t))) { told = true; c.order({ do: 'heard', text: 'cleared for the approach' }); } return said.some(t => /^Stopped, and|You land this one/.test(t)); });
+    assert.ok(told, l()); assert.ok(at[17.3] > 6700 && at[13.9] > 5700 && at[10.1] > 4800, `${JSON.stringify(at)} ${l()}`); assert.ok(said.some(t => /knots across from the right/.test(t)) && said.some(t => /^Two hundred/.test(t)), l());
+    assert.ok(sim.s.gs < 2 && sim.s.prk === 1 && Math.abs(c.td?.xt) < 9 && c.td.along < 1100, `${JSON.stringify(c.td)} ${l()}`); if (process.env.SHOW) console.log(works, w, JSON.stringify(at), JSON.stringify(c.td), said.join(' | '), logs.join(' | '));
+  }
+});
 test('the whole circuit alone: takeoff from the runway, autopilot, control test, approach, landing, full stop', async () => {
   for (const [me, lr, w] of [[1, 1, 0], [0.7, 1.5, 8], [1.5, 0.7, -10]]) {
     const F = { ...PA88, runways: [{ ...PA88.runways[0], len: 2700, wid: 45 }] }, stick = { held: false }, sim = jet({ lat: 39.80738 - 0.0082, lon: -79.54754 - 0.0090, alt: 2000, hdg: 40, ias: 0, thr: 0, gear: 1, flap: 1, vs: 0, wind: [310, 0], windAt: () => w, phys: { me, lr } }); const T = withAT(sim); sim.s.oat = 15; sim.s.ground = 1; sim.s.pit = 0; sim.airport = async () => F;
