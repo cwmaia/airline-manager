@@ -640,6 +640,8 @@ test('radio phrases heard almost right are put right, and other talk is left alo
   assert.equal(repair('Climber maintains sixteen thousand.'), 'climb and maintain sixteen thousand.');
   assert.equal(repair('December maintained ten thousand.'), 'descend and maintain ten thousand.');
   assert.equal(repair('Then sent and maintained eight thousand.'), 'descend and maintain eight thousand.');
+  assert.deepEqual(hearOrders(repair('Descent to 8,000 now.')), [{ do: 'altitude', to: 8000 }]);
+  assert.deepEqual(hearOrders(repair('December maintained ten thousand.')), [{ do: 'altitude', to: 10000 }]);
   assert.equal(repair('Old short of runway one night.'), 'hold short of runway one niner.');
   assert.equal(repair('Squat 4621.'), 'squawk 4621.');
   for (const t of ['I had the runway lights last night.', 'We walk for 20 minutes.', 'What a climb.', 'Turn on navigation lights.']) assert.equal(repair(t), t);
