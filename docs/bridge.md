@@ -242,6 +242,8 @@ The same script flies the Cirrus Vision Jet with `src/bridge/msfs/jet.js`, and i
 - In cruise the captain may turn the altitude knob and set vertical speed or climb by speed on the panel: the program flies to that altitude and keeps that rate. The heading knob and the power lever also win. On an approach the altitudes are the program's.
 - A clearance that the radio half understood ("December maintained ten thousand") is flown at once and said back; a bare altitude is asked back and needs a yes.
 - Below 3,000 feet the log names the aircraft nearby, and the captain's levers whenever one moves.
+- `--autopilot-to 200` (with `--practice`) leaves the autopilot on to that height instead of about 420 feet. When it goes off by itself earlier, the height is logged and the landing goes on by hand.
+- "Cruising speed" holds the plan's true airspeed (`tas` in the briefing, else 250 knots). "Start the engines" is answered: the start is the captain's.
 - `--land` lets it land by hand outside practice. Not in a career mission until several good landings in free flight.
 - Going around is announced as untried until `proven` in `types.js` says otherwise. `terrain.js` reads ground heights from public elevation tiles; without them an approach needs a `safe` altitude.
 

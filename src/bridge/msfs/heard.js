@@ -25,6 +25,9 @@ const JET = [
   [/^(?:(?:we're|we are) )?clear(?:ed)? (?:for (?:the )?)?(?:ils|i l s|visual|rnav)(?: approach)?(?: (?:runway )?\d{1,2}(?: ?(?:left|right|center|centre))?)?(?: approach)?$/, () => ({ do: 'cleared', what: 'approach' })],
   [/^(?:we're |we are )?not cleared(?: yet)?$|^no clearance(?: yet)?$/, () => ({ do: 'not_cleared' })],
   [/^(?:(?:you )?(?:take|have|got)(?: the)?|your) (?:power|throttle|thrust)$/, () => ({ do: 'power' })],
+  // the speed of the flight plan, true airspeed; and the one thing in the start that stays with the captain
+  [/^(?:(?:set|fly|go to|maintain|hold|use|back to) )?(?:the |our )?(?:cruise|cruising) speed$/, () => ({ do: 'cruise_speed' })],
+  [/^(?:start|start up) (?:the |our |your )?engines?$|^engines? start$/, () => ({ do: 'engine_start' })],
   [/^(?:test|check|feel) (?:the |your )?(?:controls|hands)$/, () => ({ do: 'feel' })],
   [/^(?:i(?:'ve got| have| got|'ll take| take)(?: the| my)?|my) (?:power|throttle|thrust)$/, () => ({ do: 'my_power' })],
 ];

@@ -121,6 +121,19 @@ test('practice: lands by hand, in crosswind that dies low, on the lever or the a
   const career = make(jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125 })); await career.c.order({ do: 'resume' }); await career.c.order({ do: 'land', airport: 'PA88', runway: '05', cleared: true }); assert.equal((await career.c.order({ do: 'handover', to: 'copilot' })).ok, false); assert.equal((await career.c.order({ do: 'feel' })).ok, false);
 });
 
+test('practice with the autopilot down to 200 feet, and when it leaves by itself at 400 the landing goes on by hand', async () => {
+  for (const cut of [0, 400]) {
+    const sim = jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125, phys: { me: 1, lr: 1 }, wind: [310, 0], windAt: () => 6, gusts: 1 }), T = withAT(sim), { c, said, logs } = make(sim, { practice: true, apTo: 200 }); await c.order({ do: 'resume' }); await c.order({ do: 'land', airport: 'PA88', runway: '05', cleared: true }); let off = null;
+    assert.ok(await go(sim, 1500, () => { if (cut && sim.s.ap && sim.s.alt - 1997 < cut && c.mode === 'fly') { sim.s.ap = sim.s.apH = sim.s.apV = sim.s.apA = 0; T.arm = 0; } if (off === null && c.mode === 'hand') off = sim.s.alt - 1997; return c.mode === 'off'; }), said.join(' | '));
+    const l = `${cut} ${off} ${JSON.stringify(c.td)} ${said.join(' | ')} | ${logs.slice(-6).join(' | ')}`; assert.ok(cut ? off > 340 && off < 401 : off > 150 && off < 201, l); assert.equal(said.some(t => /went off by itself/.test(t)), Boolean(cut), l); assert.ok(said.some(t => /^Stopped, and/.test(t)) && !sim.paused && sim.s.tdv * 60 < 330 && Math.abs(c.td.xt) < 7, l);
+  }
+});
+test('"cruising speed" holds the true airspeed of the plan, also after a climb', async () => {
+  const sim = jet({ alt: 8000, ias: 190 }), T = withAT(sim); Object.defineProperty(sim.s, 'tas', { get: () => sim.s.ias * (1 + sim.s.alt / 1000 * 0.017), enumerable: true }); const { c } = make(sim); await c.order({ do: 'resume' });
+  assert.equal((await c.order({ do: 'heard', text: 'Cruising Speed' })).say, 'Cruise speed, 250 true.'); await go(sim, 120); assert.ok(Math.abs(sim.s.tas - 250) < 6, `${sim.s.tas} ${T.spd}`); await c.order({ do: 'altitude', to: 11000 }); await go(sim, 300); assert.ok(Math.abs(sim.s.tas - 250) < 6 && Math.abs(sim.s.alt - 11000) < 150, `${sim.s.tas} ${T.spd}`);
+  assert.match((await c.order({ do: 'heard', text: 'Okay, start the engines.' })).say, /engine is running/);
+});
+
 test('landing by hand: the stick ends it at once, "go around" climbs away, and the control test measures the jet', async () => {
   const make2 = async stick => { const sim = jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125, phys: { me: 1, lr: 1 } }); withAT(sim); const a = make(sim, { practice: true, stick }); await a.c.order({ do: 'resume' }); await a.c.order({ do: 'land', airport: 'PA88', runway: '05', cleared: true }); await go(sim, 900, () => sim.s.agl < 250 && a.c.mode === 'hand'); assert.equal(a.c.mode, 'hand', a.said.join(' | ')); return { sim, ...a }; };
   const stick = { held: false }, a = await make2(stick); stick.held = true; const n = a.sim.log.length; a.sim.step(0.05); a.sim.step(0.05); assert.equal(a.c.mode, 'off'); assert.ok(!a.sim.log.slice(n).some(l => /ELEVATOR|AILERON/.test(l)), a.sim.log.slice(n).join());
