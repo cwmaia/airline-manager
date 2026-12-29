@@ -666,7 +666,7 @@ test('voice only: a radio to the flying program and the project, with nothing of
   const beat = setInterval(() => { NOW.simTime += 1; NOW.altFt -= 5; NOW.aglFt -= 5; line.readings(NOW); }, 20);
   const { crew, said } = await crewWith({ client: { messages: { stream: () => assert.fail('Claude was asked') } } });
   crew.options.voiceOnly = true; crew.watch = null; crew.sims = [() => joinMsfs({ path })];
-  crew.notebook.ask = async (to, q) => { if (sent.length > 1) throw new Error('offline'); sent.push(q); };
+  crew.notebook.ask = async (to, q) => { if (sent.length > 1) throw new Error(why); sent.push(q); }; let why = 'offline';
   t.after(() => { clearInterval(beat); crew.close(); line.close(); });
   await crew.ask('Are you there?'); assert.equal(said.pop(), 'Sent to Claude.');         // no simulator: it still reaches the project
   for (const w of ['Heading 270', 'My controls', 'Stop']) { await crew.ask(w); assert.equal(said.pop(), 'No flying program is running.'); }
@@ -680,6 +680,7 @@ test('voice only: a radio to the flying program and the project, with nothing of
   assert.deepEqual(said, ['You have it', 'Runway in sight.']);
   await crew.ask('What is the weather there?'); assert.deepEqual(sent, ['Are you there?', 'What is the weather there?']); assert.equal(said.pop(), 'Sent to Claude.');
   await crew.ask('And the weather at home?'); assert.equal(said.pop(), 'That did not get through to Claude.');
+  why = 'Cloud sessions need a claude.ai sign-in. Run `claude auth login`'; await crew.ask('Hello?'); assert.match(said.pop(), /not signed in on this PC/);
   line.state(true, 'final'); await wait(() => crew.flyer.flying); line.close(); await wait(() => said.length === 3);
   assert.equal(said[2], 'The flying program has stopped.');
 });
