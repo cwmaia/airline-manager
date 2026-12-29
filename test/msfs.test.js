@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createCopilot } from '../src/bridge/msfs/copilot.js';
 import { TYPES, typeOf } from '../src/bridge/msfs/types.js';
 import { planTaxi } from '../src/bridge/msfs/taxi.js';
+import { readPlan, planRoute } from '../src/bridge/msfs/route.js';
 import { runwayEnd, plane2d, wrap } from '../src/bridge/msfs/pilot.js';
 
 const rad = Math.PI / 180, VARN = -10, FIELD = { icao: 'TEST', lat: 64, lon: -22, elevFt: 40, runways: [{ lat: 64, lon: -22, elevFt: 40, hdg: 180, len: 1600, wid: 40, names: [[19, 0], [1, 0]] }] };
@@ -134,5 +135,38 @@ test('cloud at the minimum: goes around, unless the captain sees the runway', as
     const sim = air(), said = [], c = createCopilot({ type: C172, sim, joystick: true, say: t => said.push(t) }); await c.order({ do: 'resume' }); await c.order({ do: 'land', airport: 'TEST', runway: '19' }); sim.s.cloud = 1; sim.s.vis = 1000;
     run(sim, c, 1500, () => c.pilot.phase === 'descent' && sim.s.agl < 520); if (see) assert.ok((await c.order({ do: 'heard', text: 'I see it' })).ok); run(sim, c, 1500, () => said.some(t => /Going around/.test(t)) || c.mode === 'off');
     assert.equal(said.some(t => /no runway in sight/.test(t)), !see, said.join(' | ')); if (see) assert.ok(c.pilot.td);
+  }
+});
+
+const PLN = (entry = 'Downwind', side = '', extra = '') => `<SimBase.Document><FlightPlan.FlightPlan><DepartureID>TEST</DepartureID><DestinationID>TEST</DestinationID><CruisingAlt>500000.000</CruisingAlt><DepartureDetails><RunwayNumberFP>19</RunwayNumberFP><DepartureVisualPattern><DepartureVisualPatternType>Initial Climb</DepartureVisualPatternType><VisualPatternDistance>0.950</VisualPatternDistance><VisualPatternAltitude>1000.000</VisualPatternAltitude></DepartureVisualPattern></DepartureDetails>${extra}<ArrivalDetails><RunwayNumberFP>19</RunwayNumberFP></ArrivalDetails><ApproachDetails><ApproachVisualPattern><ApproachVisualPatternType>${entry}</ApproachVisualPatternType><VisualPatternDistance>0.950</VisualPatternDistance><VisualPatternAltitude>1000.000</VisualPatternAltitude>${side}</ApproachVisualPattern></ApproachDetails></FlightPlan.FlightPlan></SimBase.Document>`;
+
+test('a plan file becomes the points of the simulator\'s own pattern', () => {
+  const xy = plane2d(64, -22), p = readPlan(PLN()); assert.equal(p.cruise, null); assert.equal(p.entry.side, null); p.entry.side = 'left'; p.exit.side = 'left';
+  const r = planRoute(p, FIELD, FIELD, xy), at = Object.fromEntries(r.points.map(q => [q.name, q])); assert.deepEqual(r.points.map(q => q.name), ['ICLB', 'EDWND', 'DWIND', 'BASE', 'FINAL', 'RW19']);
+  assert.ok(Math.abs(at.FINAL.y - (800 + 1759.4)) < 1 && Math.abs(at.BASE.x - 1759.4) < 1 && Math.abs(at.DWIND.y - (at.ICLB.y + 333.8)) < 1, JSON.stringify(at));      // southbound: left is east
+  assert.equal(at.BASE.alt, 1040); assert.equal(at.FINAL.alt, 540); assert.throws(() => planRoute({ ...p, entry: { ...p.entry, type: 'Teardrop' } }, FIELD, FIELD, xy), /Teardrop/);
+});
+
+test('flies the plan: every corner in turn, downwind level, then base and final; refuses a leg near a hill', async () => {
+  const plan = hill => ({ type: C172, joystick: true, read: async () => PLN(), heights: async pts => pts.map(() => hill) });
+  const high = createCopilot({ ...plan(900), sim: cessna(lined()) }); assert.match((await high.order({ do: 'brief', plan: 'x.PLN' })).say, /will not fly/);
+  const sim = cessna({ ...lined(), wind: [200, 5] }), said = [], legs = [], c = createCopilot({ ...plan(40), sim, say: t => said.push(t) }); const b = await c.order({ do: 'brief', plan: 'x.PLN' }); assert.ok(b.ok, b.say); assert.match(b.say, /downwind, base, final/); assert.ok((await c.order({ do: 'heard', text: 'take off' })).ok);
+  let brakes = 0, off = 0; const was = sim.set; sim.set = (n, u, x) => { if (n === 'BRAKE LEFT POSITION' && x > 0) brakes++; was(n, u, x); };
+  sim.on(s => { const p = c.pilot, n = p.names?.[p.leg]; if (n && legs.at(-1) !== n) legs.push(n); if (p.phase === 'descent' && s.alt < 340) off = Math.max(off, Math.abs(p.xtk)); }); run(sim, c, 2400, () => c.mode === 'off');
+  assert.equal(c.pilot.phase, 'parked', said.join(' | ')); assert.deepEqual(legs, ['ICLB', 'EDWND', 'DWIND', 'BASE', 'FINAL', 'RW19']); assert.ok(off < 30, `${off}`); assert.ok(brakes > 60, 'one lost command must not cost us the brakes');
+});
+
+test('brakes that do nothing: says so and falls back on the parking brake; the ground test tells it too', async () => {
+  for (const dead of [false, true]) {
+    const sim = cessna({ ...lined(), wind: [200, 5] }), said = [], c = createCopilot({ type: C172, sim, joystick: true, say: t => said.push(t) }), was = sim.set; if (dead) sim.set = (n, u, x) => { if (!n.startsWith('BRAKE')) was(n, u, x); };
+    await c.order({ do: 'takeoff', from: 'TEST', to: 'TEST', dep: '19', arr: '19' }); run(sim, c, 2400, () => c.mode === 'off'); assert.equal(c.pilot.phase, 'parked'); assert.equal(said.some(t => /Mine are not working/.test(t)), dead, said.join(' | ')); assert.ok(plane2d(64, -22)(sim.s.lat, sim.s.lon).y > -800, 'still on the runway');
+  }
+});
+
+test('brake test: the captain rolls, we stop, and it says what it measured', async () => {
+  for (const dead of [false, true]) {
+    const sim = cessna(lined()), said = [], c = createCopilot({ type: C172, sim, joystick: true, say: t => said.push(t) }), was = sim.set; if (dead) sim.set = (n, u, x) => { if (!n.startsWith('BRAKE')) was(n, u, x); };
+    assert.equal((await c.order({ do: 'brake_test' })).ok, false); sim.s.park = 0; was('GENERAL ENG', '', 100); run(sim, c, 30, () => sim.s.gs > 15); assert.ok((await c.order({ do: 'heard', text: 'brake test' })).ok); run(sim, c, 10, () => c.mode === 'off');
+    assert.equal(c.mode, 'off'); assert.match(said.at(-1), dead ? /too weak/ : /brakes work/);
   }
 });

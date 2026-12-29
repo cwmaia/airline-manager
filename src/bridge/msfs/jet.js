@@ -216,7 +216,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (s.alt < app.min + 700) once('look', 'Look for the runway. Tell me when you see it.');
     if (s.alt < app.min + 60) {
       // the captain's eyes come first, the simulator's cloud and visibility only stand in for them
-      if (!app.sight && !app.blind && s.cloud < 0.5 && s.vis > Math.max(1, app.D) * NM * 1.05) app.sight = true;
+      if (!app.sight && !app.blind && s.vis > Math.max(1, app.D) * NM * 1.05) app.sight = true;
       if (!app.sight) { app.wait = (app.wait ?? 0) + dt; once('min', 'Minimum. Do you see it?', true); if (app.wait > 5) return away('no runway in sight'); }
     }
     if (up < 1000 && (s.gear < 0.5 || s.gearOut < 0.95)) return away('the gear is not down');
@@ -233,7 +233,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (power.mine && s.t - assist.t0 > 2 && Math.abs(s.thr - power.cmd) > 9) { if (++power.moved >= 3) { power.mine = false; say('Power is yours.'); } } else power.moved = 0;
     if (s.ground) {
       if (!assist.down) { assist.down = s.t; say('Down. Braking.'); log(`touchdown ${Math.round(s.ias)} kt, ${x.toFixed(1)} m off the line, ${Math.round(s.tdv * 60)} fpm`); } if (power.mine && power.cmd > 0) setThr(0);
-      const q = s.t - assist.down < 1 || s.gs > 105 ? -1 : s.gs < 4 ? 0 : s.gs > 70 ? 0.45 : 0.7; if (q !== assist.brk && q >= 0) { assist.brk = q; sim.set('BRAKE LEFT POSITION', 'position', q); sim.set('BRAKE RIGHT POSITION', 'position', q); }
+      const q = s.t - assist.down < 1 || s.gs > 105 ? -1 : s.gs < 4 ? 0 : s.gs > 70 ? 0.45 : 0.7; if (q > 0 || (q === 0 && assist.brk !== 0)) { assist.brk = q; sim.set('BRAKE LEFT POSITION', 'position', q); sim.set('BRAKE RIGHT POSITION', 'position', q); }
       if (q === 0) { say('Stopped. Your jet, captain.'); free(); } return;
     }
     if (assist.brk > 0) { assist.brk = -1; sim.set('BRAKE LEFT POSITION', 'position', 0); sim.set('BRAKE RIGHT POSITION', 'position', 0); }

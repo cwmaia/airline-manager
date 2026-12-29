@@ -18,7 +18,7 @@ import { openLine, MSFS_PIPE } from '../src/bridge/msfs/line.js';
 
 const i = process.argv.indexOf('--order');
 if (i > 0) {
-  const c = connect(MSFS_PIPE, () => c.write(`${JSON.stringify({ ...JSON.parse(process.argv[i + 1]), id: 'cli', from: 'chat' })}\n`));
+  const c = connect(MSFS_PIPE, () => c.write(`${JSON.stringify({ ...JSON.parse(process.argv[i + 1]), id: 'cli', source: 'chat' })}\n`));
   let b = ''; c.on('data', d => { b += d; for (const l of b.split('\n').slice(0, -1)) { const m = JSON.parse(l); if (m.id === 'cli') { console.log(m.ok ? 'ok:' : 'refused:', m.say); process.exit(0); } } b = b.slice(b.lastIndexOf('\n') + 1); });
   c.on('error', e => { console.error('No copilot running:', e.message); process.exit(1); });
   setTimeout(() => { console.error('No answer'); process.exit(1); }, 8000);
@@ -45,12 +45,12 @@ if (i > 0) {
   const tell = () => { const phase = c.mode === 'fly' ? c.pilot.phase : c.mode === 'taxi' ? 'taxi' : 'idle', now = `${c.flying()} ${phase}`; if (now !== told) { told = now; line.state(c.flying(), phase); } };
   c.onPhase = p => { log(`phase ${p}`); tell(); };
   const dir = join(homedir(), '.afk-crew'); mkdirSync(dir, { recursive: true });
-  const csv = createWriteStream(join(dir, `msfs-flight-${Date.now()}.csv`)); csv.write('t,phase,lat,lon,alt,agl,ias,vs,pitch,bank,hdg,gs,xtk,thr,ap,flap,g,touchdownFpm,landingLight,strobe,navLight,beacon,parkingBrake,ground\n');
+  const csv = createWriteStream(join(dir, `msfs-flight-${Date.now()}.csv`)); csv.write('t,phase,lat,lon,alt,agl,ias,vs,pitch,bank,hdg,gs,xtk,thr,ap,flap,g,touchdownFpm,landingLight,strobe,navLight,beacon,parkingBrake,ground,brake\n');
   setInterval(() => { line.readings(c.readings()); tell(); }, 250);
   // another aircraft needs other numbers, so never carry on with the old ones
   setInterval(async () => { const now = inFlight() ? await sim.title().catch(() => title) : title; if (now !== title) end(`the aircraft changed to ${now}`); }, 10000);
   let n = 0;
-  sim.on(s => { if (((watch && inFlight()) || c.mode !== 'off') && n++ % 5 === 0) csv.write(`${[s.t.toFixed(2), c.mode === 'fly' ? c.pilot.phase : c.mode, s.lat.toFixed(6), s.lon.toFixed(6), s.alt.toFixed(1), s.agl.toFixed(1), s.ias.toFixed(1), s.vs.toFixed(0), (-s.pit).toFixed(2), (-s.bnk).toFixed(2), s.hdg.toFixed(1), s.gs.toFixed(1), (c.pilot?.xtk ?? 0).toFixed(1), s.thr.toFixed(0), s.ap, s.flap, s.g.toFixed(2), (s.tdv * 60).toFixed(0), s.land, s.strobe, s.nav, s.bcn, s.park, s.ground].join()}\n`); });
+  sim.on(s => { if (((watch && inFlight()) || c.mode !== 'off') && n++ % 5 === 0) csv.write(`${[s.t.toFixed(2), c.mode === 'fly' ? c.pilot.phase : c.mode, s.lat.toFixed(6), s.lon.toFixed(6), s.alt.toFixed(1), s.agl.toFixed(1), s.ias.toFixed(1), s.vs.toFixed(0), (-s.pit).toFixed(2), (-s.bnk).toFixed(2), s.hdg.toFixed(1), s.gs.toFixed(1), (c.pilot?.xtk ?? 0).toFixed(1), s.thr.toFixed(0), s.ap, s.flap, s.g.toFixed(2), (s.tdv * 60).toFixed(0), s.land, s.strobe, s.nav, s.bcn, s.park, s.ground, s.brk?.toFixed(2)].join()}\n`); });
   const end = why => { c.fail(why); log(`ending: ${why}`); setTimeout(() => process.exit(1), 600); };
   process.on('uncaughtException', e => { console.error(e); end('my program failed'); });
   process.on('SIGINT', () => end('my program was stopped')); process.on('SIGTERM', () => end('my program was stopped'));

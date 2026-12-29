@@ -102,8 +102,8 @@ test('the stick takes over at once, and nothing is taken back while it is held',
 });
 
 test('orders from the chat: fresh ones work, late, overtaken or low ones do not', async () => {
-  let wall = Date.parse('2026-01-01T12:00:00Z'); const at = secs => new Date(wall - secs * 1000).toISOString(), sim = jet({ alt: 9000 }), { c } = make(sim, { clock: () => wall }), chat = (o, secs) => c.order({ ...o, from: 'chat', at: at(secs) }); wall -= 60000; await c.order({ do: 'resume' }); wall += 60000;
-  assert.ok((await chat({ do: 'heading', to: 90 }, 40)).ok); assert.equal((await chat({ do: 'heading', to: 180 }, 100)).ok, false); assert.equal((await c.order({ do: 'heading', to: 180, from: 'chat' })).ok, false);
+  let wall = Date.parse('2026-01-01T12:00:00Z'); const at = secs => new Date(wall - secs * 1000).toISOString(), sim = jet({ alt: 9000 }), { c } = make(sim, { clock: () => wall }), chat = (o, secs) => c.order({ ...o, source: 'chat', at: at(secs) }); wall -= 60000; await c.order({ do: 'resume' }); wall += 60000;
+  assert.ok((await chat({ do: 'heading', to: 90 }, 40)).ok); assert.equal((await chat({ do: 'heading', to: 180 }, 100)).ok, false); assert.equal((await c.order({ do: 'heading', to: 180, source: 'chat' })).ok, false);
   wall += 30000; assert.ok((await c.order({ do: 'heading', to: 10 })).ok); assert.match((await chat({ do: 'heading', to: 180 }, 20)).say, /newer/); assert.equal((await chat({ do: 'my_controls' }, 1)).ok, false); assert.equal(c.mode, 'fly');
   wall += 60000; sim.s.agl = 1500; assert.match((await chat({ do: 'heading', to: 180 }, 5)).say, /close to the ground/); assert.ok((await chat({ do: 'status' }, 500)).ok);
 });

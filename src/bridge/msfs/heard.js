@@ -11,6 +11,7 @@ const SAME = [
   [/^(?:resume|resume (?:own )?(?:navigation|route|the route|the plan)|own navigation|(?:follow|back to|continue on) (?:the )?(?:route|plan|flight plan)|direct|take it|it's yours|your (?:plane|jet|aircraft))$/, { do: 'resume' }],
   [/^(?:take ?off|cleared (?:for )?take ?off|let's (?:go|take off)|take us (?:up|off))$/, { do: 'takeoff' }],
   [/^(?:land|land (?:it|us|the jet|the plane)|(?:start|begin|fly|do|continue)(?: the| our)? (?:approach|landing)|take us (?:in|down)|bring (?:us|it|her) (?:in|down)|let's land)$/, { do: 'land' }],
+  [/^(?:brakes?|test (?:the |your )?brakes?|brake (?:test|check)|check (?:the |your )?brakes?)$/, { do: 'brake_test' }],
   [/^(?:status|report|say status|where are we|how are we doing|what(?:'s| is) our (?:status|altitude|speed|heading)|who has (?:the )?controls?)$/, { do: 'status' }],
 ];
 const LAND = /^(?:land|(?:start |begin |fly )?(?:the )?approach|make (?:the )?approach|go)(?: (?:on|to|for|at))?(?: the)? runway (\d{1,2})(?: ?(left|right|center|centre))?$/;
@@ -31,7 +32,7 @@ export function hearJet(text, { limits = {}, asked = false, low = false } = {}) 
 }
 
 // The one way orders reach the pilot: spoken words ({ do: 'heard', text }), orders passed on from the chat
-// ({ from: 'chat', at: when the captain wrote it }, only while they still make sense), and plain ones.
+// ({ source: 'chat', at: when the captain wrote it }, only while they still make sense), and plain ones.
 // state() -> { asked: waiting for "do you see it?", low: near the ground, busy: no order from the chat now }
 export function createRadio({ orders, limits, state, log = () => {}, clock = Date.now }) {
   let spoke = 0; const no = say => ({ ok: false, say });
@@ -54,11 +55,13 @@ export function createRadio({ orders, limits, state, log = () => {}, clock = Dat
   }
   return {
     touched: () => { spoke = clock(); },
-    order: async o => {
-      const old = o.from === 'chat' ? stale(o) : null; if (old) { log(`late order refused: ${o.do}`); return no(old); }
-      if (o.do !== 'heard' && !Object.hasOwn(orders, o.do)) return cannot(o.do);
-      if (o.do !== 'status') spoke = Math.max(spoke, o.from === 'chat' ? Date.parse(o.at) : clock());
-      return o.do === 'heard' ? heard(o.text) : orders[o.do](o);
-    },
+    // an order that fails is an answer too, and always lands in the log
+    order: async o => { try { return await take(o); } catch (e) { log(`order failed: ${o.do}: ${e.stack ?? e}`); return no(`That did not work: ${e.message}`); } },
   };
+  async function take(o) {
+    const old = o.source === 'chat' ? stale(o) : null; if (old) { log(`late order refused: ${o.do}`); return no(old); }
+    if (o.do !== 'heard' && !Object.hasOwn(orders, o.do)) return cannot(o.do);
+    if (o.do !== 'status') spoke = Math.max(spoke, o.source === 'chat' ? Date.parse(o.at) : clock());
+    return o.do === 'heard' ? heard(o.text) : orders[o.do](o);
+  }
 }
