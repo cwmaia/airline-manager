@@ -92,6 +92,12 @@ test('briefed ILS: starts it alone, 3000 by the turn, uses the ILS when it captu
   }
 });
 
+test('air traffic control wins: its heading drops the approach, and led in close, "land" does not turn back to the first point', async () => {
+  const K = ['KAAAA', 39.63, -79.71], sim = jet({ lat: 39.55, lon: -79.1, alt: 5000, hdg: 270, ias: 180 }), { c, said } = make(sim); sim.s.ground = 1; await c.order({ do: 'brief', airport: 'PA88', runway: '05', route: [K], via: [K], cruise: 5000 }); sim.s.ground = 0; await c.order({ do: 'resume' });
+  run(sim, 20); await null; await c.order({ do: 'heading', to: 300 }); const alt = await c.order({ do: 'altitude', to: 4500 }); assert.ok(alt.ok, alt.say); run(sim, 60); assert.ok(Math.abs(wrap(sim.s.hm - 300)) < 4 && Math.abs(sim.s.alt - 4500) < 200, `${sim.s.hm} ${sim.s.alt} ${sim.s.sel} ${sim.s.vs} ${said.join(' | ')} ${sim.log.slice(-12).join(' , ')}`);
+  const near = jet({ lat: 39.68, lon: -79.72, alt: 4000, hdg: 60, ias: 150 }), b = make(near); near.s.ground = 1; await b.c.order({ do: 'brief', airport: 'PA88', runway: '05', route: [K], via: [K] }); near.s.ground = 0; near.s.alt = 4000; await b.c.order({ do: 'resume' }); await b.c.order({ do: 'heading', to: 60 }); const o = await b.c.order({ do: 'land' }); assert.ok(o.ok, o.say); run(near, 900, () => b.said.some(t => /Your landing/.test(t))); assert.ok(b.said.some(t => /Your landing/.test(t)) && !b.said.some(t => /KAAAA. Turning/.test(t)), b.said.join(' | '));
+});
+
 test('practice: keeps the power for the captain, cuts it over the runway and brakes to a stop', async () => {
   const sim = jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125 }), { c, said } = make(sim, { practice: true }); await c.order({ do: 'resume' }); await c.order({ do: 'land', airport: 'PA88', runway: '05' });
   run(sim, 1500, () => said.some(t => /Your landing/.test(t))); sim.event('AUTOPILOT_OFF'); let slow = 999, fast = 0;

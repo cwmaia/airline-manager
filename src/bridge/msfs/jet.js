@@ -124,7 +124,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
       o = { ...(plan ? { airport: plan.airport, runway: plan.runway, ils: plan.ils, via: plan.via } : {}), ...o }; if (!o.airport || !o.runway) return no('Tell me the airport and the runway.');
       const e0 = mine() ?? (app?.stage === 'final' ? 'We are on final already.' : null); if (e0) return no(e0);
       if (looking) return no('One moment, I am still checking the ground around the runway.');
-      looking = true;
+      looking = true; const before = nav;
       try {
         const a = await sim.airport(o.airport), r = runwayEnd(a, o.runway, xy); if (!r) return no(`I find no runway ${digits(o.runway)} there.`);
         if (r.len < Y.minRunway) return no('That runway is too short for this jet.');
@@ -133,11 +133,13 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
         const wrong = g.along > -7 * NM || Math.abs(wrap(course(p, ff) - r.hdg)) > 100;
         if (wrong) { const side = g.xtk >= 0 ? 90 : -90; if (g.along > -4 * NM && Math.abs(g.xtk) < 2 * NM) pts.push(off(off(r.thr, r.hdg, Math.max(g.along, -2 * NM)), r.hdg + side, 2.6 * NM)); pts.push(off(ff, r.hdg + side, 2.6 * NM)); } else pts.push(ff);
         // the chart's own way in: these points, then the final
-        const via = (o.via ?? []).map(([name, lat, lon]) => ({ name, ...xy(lat, lon) })); if (via.length) pts.splice(0, pts.length, ...via, ff);
+        const via = (o.via ?? []).map(([name, lat, lon]) => ({ name, ...xy(lat, lon) })); while (via.length && Math.abs(g.xtk) < 6 * NM && leg(r.thr, r.far, via[0]).along < g.along - NM) via.shift();   // led in closer than the chart's point: no turning back
+        if (via.length) pts.splice(0, pts.length, ...via, ff);
         const ways = [p, ...pts, ff]; let top = null;
         try { top = await highest(ways.slice(1).flatMap((q, i) => along(ways[i], q)).concat(along(ff, r.thr), along(r.far, off(r.far, r.hdg, 6 * NM)))); } catch { /* said below */ }
         if (top === null && !o.safe) return no('I can not read the ground heights, so I will not plan an approach. Give me a safe altitude.');
         const safe = Math.ceil(Math.max(o.safe ?? 0, (top ?? 0) + 1000, r.elev + 2000) / 100) * 100, e = mine(); if (e) return no(e);
+        if (nav !== before && nav?.route === undefined) return no('A newer order came in, so I follow that. Say land when you want the approach.');
         app = { icao: o.airport, name: r.name, hdg: r.hdg, elev: r.elev, thr: r.thr, far: r.far, pts, i: 0, stage: 'to', safe, min: Math.ceil((r.elev + 700) / 10) * 10, take: r.elev + (practice || o.ils ? 450 : 700), ils: o.ils ?? null, flat: 11, cap: null, sight: false };
         if (via.length) app.flat = [...via, ff, r.thr].reduce((d, q, i, l) => i ? d + gap(l[i - 1], q) : 0, 0) / NM + 3;
         warned = {}; nav = { app: true }; phase('descent'); log(`approach ${o.airport} ${r.name}: safe ${safe}, minimum ${app.min}, highest ground ${top === null ? 'unknown' : Math.round(top)}`);
