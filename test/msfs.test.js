@@ -170,3 +170,10 @@ test('brake test: the captain rolls, we stop, and it says what it measured', asy
     assert.equal(c.mode, 'off'); assert.match(said.at(-1), dead ? /too weak/ : /brakes work/);
   }
 });
+
+test('reverse teardrop: over the field, round, down into the downwind, and lands', async () => {
+  const sim = cessna({ ...lined(), wind: [200, 5] }), said = [], legs = [], c = createCopilot({ type: C172, sim, joystick: true, say: t => said.push(t), read: async () => PLN('Reverse Teardrop'), heights: async pts => pts.map(() => 40) });
+  const b = await c.order({ do: 'brief', plan: 'x.PLN' }); assert.ok(b.ok, b.say); assert.match(b.say, /across the field at 1540/); assert.ok((await c.order({ do: 'takeoff' })).ok); let left = 0;
+  sim.on(s => { const p = c.pilot, n = p.names?.[p.leg]; if (n && legs.at(-1) !== n) { legs.push(n); if (n === 'TRDP3') assert.ok(s.alt > 1440, `${s.alt}`); } if (p.df) left = Math.max(left, s.bnk); }); run(sim, c, 2400, () => c.mode === 'off');
+  assert.equal(c.pilot.phase, 'parked', said.join(' | ')); assert.deepEqual(legs, ['ICLB', 'TRDP1', 'TRDP2', 'TRDP3', 'TRDP4', 'BASE', 'FINAL', 'RW19']); assert.ok(left > 10, 'turned back to the left');
+});

@@ -18,8 +18,8 @@ export const VARS = {
 };
 const AIR = ['climb', 'cruise', 'descent'];
 export const CAN = ['heard', 'brief', 'runway_in_sight', 'go_around', 'my_controls', 'stop', 'heading', 'altitude', 'speed', 'takeoff', 'land', 'taxi', 'status', 'resume', 'brake_test'];
-const SPOKEN = { ICLB: 'initial climb', PTRN1: 'pattern turn', STRHT: 'straight out', EDWND: 'pattern entry', EDW45: 'pattern entry', DW45: 'downwind', DWIND: 'downwind', BASE: 'base', FINAL: 'final' };
-const CALL = { PTRN1: 'Pattern turn.', EDWND: 'Now to the pattern entry.', DWIND: 'Pattern entry.', DW45: 'Pattern entry.', BASE: 'Downwind.', FINAL: 'Turning base.' };
+const SPOKEN = { ICLB: 'initial climb', PTRN1: 'pattern turn', STRHT: 'straight out', EDWND: 'pattern entry', EDW45: 'pattern entry', DW45: 'downwind', DWIND: 'downwind', BASE: 'base', FINAL: 'final', TRDP1: 'teardrop entry', TRDP2: 'across the field', TRDP3: 'turn back', TRDP4: 'join downwind' };
+const CALL = { PTRN1: 'Pattern turn.', EDWND: 'Now to the pattern entry.', DWIND: 'Pattern entry.', DW45: 'Pattern entry.', BASE: 'Downwind.', FINAL: 'Turning base.', TRDP1: 'Now to the teardrop.', TRDP2: 'Crossing the field.', TRDP3: 'Turning back.', TRDP4: 'Down to the pattern, joining downwind.' };
 const digits = n => String(n).split('').join(' ');
 const no = say => ({ ok: false, say }), yes = say => ({ ok: true, say });
 
@@ -70,7 +70,7 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
       if (plan?.route) {
         const q = planRoute(plan.route, a, c.airport, map), k = corners(arr, plan.route.entry), up = { name: 'ICLB', ...k.iclb }, end = q.points.slice(-2);
         const slope = Math.atan((end[0].alt - arr.elev) / 3.28084 / (Math.hypot(end[0].x - arr.thr.x, end[0].y - arr.thr.y) + Math.min(220, arr.len * 0.12))) * 180 / Math.PI;
-        m().round = [up, { name: 'DWIND', ...k.down }, { name: 'BASE', ...k.base }, ...end]; m().roundSlope = slope; m().fly(q.points, slope, dep.thr);
+        m().round = [up, { name: 'DWIND', ...k.down }, { name: 'BASE', ...k.base }, ...end]; m().roundSlope = slope; m().fly(steps(q.points), slope, dep.thr);
       }
       sim.event('PARKING_BRAKE_SET', 0); c.pilot.takeoff(); c.mode = 'fly';
       return yes(`Taking off, runway ${digits(dep.name)}.`);
@@ -168,19 +168,21 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
       return yes(`${{ takeoff: 'Taking off', climb: 'Climbing', cruise: 'Cruising', descent: 'On final', flare: 'Landing', rollout: 'Slowing down' }[m().phase] ?? 'On the ground'}, ${Math.round(s.ialt / 100) * 100} feet, ${Math.round(s.ias)} knots, heading ${digits(String(toMag(s.hdg)).padStart(3, '0'))}${ap ? ', on the autopilot' : ''}.`);
     },
   };
+  // the point where the way down to the pattern height begins
+  const steps = points => points.map(q => q.name === 'TRDP4' ? { ...q, down: plan.height } : q);
   // the captain's own .PLN: its points, every leg checked against the ground, and said aloud before we go
   async function planned(o) {
     if (!s.ground || c.mode === 'fly') return no('That belongs before takeoff.');
     const p = readPlan(await read(o.plan)); if (p.exit) p.exit.side ??= o.depSide ?? 'left'; if (p.entry) p.entry.side ??= o.side ?? 'left';
     const a = await airport(p.from), b = await airport(p.to), map = plane2d(b.lat, b.lon), k = map(b.lat + 1, b.lon + 1);
-    const q = planRoute(p, a, b, map), cruise = Math.round(p.cruise ?? q.height); if (q.arr.len < type.minRunway) return no('That runway is too short for me.');
-    if (!p.entry.type.startsWith('Downwind') && p.entry.type !== 'Base') return no(`I cannot fly the pattern entry ${p.entry.type} yet.`);
-    if (Math.abs(cruise - q.height) > 150) return no('I cannot change height between the plan and its pattern yet.'); if (cruise < LIMITS.altitude[0]) return no(`I stay above ${LIMITS.altitude[0]} feet.`);
+    const q = planRoute(p, a, b, map), cruise = Math.round(p.cruise ?? q.high); if (q.arr.len < type.minRunway) return no('That runway is too short for me.');
+    if (!p.entry.type.startsWith('Downwind') && !['Base', 'Reverse Teardrop'].includes(p.entry.type)) return no(`I cannot fly the pattern entry ${p.entry.type} yet.`);
+    if (Math.abs(cruise - q.high) > 150) return no('I cannot change height between the plan and its pattern yet.'); if (cruise < LIMITS.altitude[0]) return no(`I stay above ${LIMITS.altitude[0]} feet.`);
     const legs = await checkRoute(q, z => [b.lat + z.y / k.y, b.lon + z.x / k.x], heights, { reach: 555, cruise }), low = legs.slice(1, -1).find(l => l.least < 400);
     for (const l of legs) log(`${l.from} to ${l.to}: ${l.km} km, course ${l.crs}, ground up to ${l.ground} ft, least room ${l.least} ft`);
     if (low) return no(`The leg from ${low.from} to ${low.to} is only ${low.least} feet above the ground nearby. I will not fly that.`);
-    plan = { from: p.from, dep: q.dep.name, airport: p.to, runway: q.arr.name, cruise, route: p, points: q.points, alternate: o.alternate };
-    return yes(`${p.from}, runway ${digits(q.dep.name)}. ${q.points.slice(0, -1).map(z => SPOKEN[z.name] ?? z.name).join(', ')}, runway ${digits(q.arr.name)} at ${p.to}. ${p.entry.side} hand pattern at ${Math.round(q.height / 10) * 10} feet. You have the brakes after landing. If we go around: straight ahead, then round the same pattern.`);
+    plan = { from: p.from, dep: q.dep.name, airport: p.to, runway: q.arr.name, cruise, route: p, points: q.points, height: Math.round(q.height), alternate: o.alternate };
+    return yes(`${p.from}, runway ${digits(q.dep.name)}. ${q.points.slice(0, -1).map(z => SPOKEN[z.name] ?? z.name).join(', ')}, runway ${digits(q.arr.name)} at ${p.to}. ${p.entry.side} hand pattern at ${Math.round(q.height / 10) * 10} feet${q.high > q.height ? `, across the field at ${Math.round(q.high / 10) * 10}` : ''}. You have the brakes after landing. If we go around: straight ahead, then round the same pattern.`);
   }
   function take(map) {
     if (c.mode === 'fly') { apDrop(); return; }
@@ -191,11 +193,11 @@ export function createCopilot({ sim, say = () => {}, log = () => {}, joystick = 
   // back onto the plan's pattern from wherever we are, if nothing high stands in between
   async function rejoin(map, rwy) {
     if (['takeoff', 'descent', 'flare', 'rollout'].includes(m()?.phase) || s.agl < 500) return no('Not now. Ask me again when we are higher.');
-    const p = map(s.lat, s.lon), i = plan.points.findIndex(q => ['EDWND', 'EDW45', 'BASE'].includes(q.name)), k = map(s.lat + 0.1, s.lon + 0.1), list = planRoute(plan.route, await airport(plan.from), await airport(plan.airport), map).points.slice(i);
+    const p = map(s.lat, s.lon), i = plan.points.findIndex(q => ['TRDP1', 'EDWND', 'EDW45', 'BASE'].includes(q.name)), k = map(s.lat + 0.1, s.lon + 0.1), list = planRoute(plan.route, await airport(plan.from), await airport(plan.airport), map).points.slice(i);
     const line = Array.from({ length: 21 }, (_, n) => [s.lat + (list[0].y - p.y) * n / 20 / (k.y - p.y) * 0.1, s.lon + (list[0].x - p.x) * n / 20 / (k.x - p.x) * 0.1]), top = Math.max(...await heights(line, Math.max(555, Math.hypot(list[0].x - p.x, list[0].y - p.y) / 40)));
     if (Math.min(s.ialt, plan.cruise) - top < 400) return no('There is high ground between us and the pattern. Give me a heading round it first.');
-    take(map); m().arr = rwy; m().cruise = plan.cruise; m().phase = 'cruise'; m().round ??= [{ name: 'ICLB', ...corners(rwy, plan.route.entry).iclb }, ...list.slice(1)]; const f = list.at(-2);
-    m().roundSlope ??= Math.atan((f.alt - rwy.elev) / 3.28084 / (Math.hypot(f.x - rwy.thr.x, f.y - rwy.thr.y) + Math.min(220, rwy.len * 0.12))) * 180 / Math.PI; m().fly(list, m().roundSlope, p);
+    take(map); m().arr = rwy; m().cruise = plan.cruise; m().phase = 'cruise'; const w = corners(rwy, plan.route.entry); m().round ??= [{ name: 'ICLB', ...w.iclb }, { name: 'DWIND', ...w.down }, { name: 'BASE', ...w.base }, ...list.slice(-2)]; const f = list.at(-2);
+    m().roundSlope ??= Math.atan((f.alt - rwy.elev) / 3.28084 / (Math.hypot(f.x - rwy.thr.x, f.y - rwy.thr.y) + Math.min(220, rwy.len * 0.12))) * 180 / Math.PI; m().fly(steps(list), m().roundSlope, p);
     return yes('Back to the pattern entry.');
   }
   function engage(kind) {

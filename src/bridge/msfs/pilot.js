@@ -52,7 +52,7 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
   m.land = (rwy, s) => { m.names = m.slope = null; m.arr = rwy; m.legs = approachLegs(at(s), rwy); m.leg = 1; m.hold = null; m.speed = null; if (m.phase === 'descent') m.phase = 'cruise'; r = {}; };
   m.goAround = why => { m.sight = false; m.phase = 'climb'; m.up = m.arr; m.legs = null; m.hold = { hdg: m.arr.hdg }; m.names = null; m.again = true; r = {}; st = undefined; say(`Going around, ${why}.`); };
   // the plan's own points, in order; the last one is the runway. Down one steady slope from BASE through FINAL to the runway.
-  m.fly = (points, slope, from) => { m.names = [null, ...points.map(q => q.name)]; m.legs = [from, ...points.slice(0, -1), m.arr.far]; m.leg = 1; m.hold = null; m.slope = slope; };
+  m.fly = (points, slope, from) => { m.names = [null, ...points.map(q => q.name)]; m.legs = [from, ...points.slice(0, -1), m.arr.far]; m.leg = 1; m.hold = null; m.slope = slope; m.df = null; };
   m.see = yes => { m.sight = yes; m.blind = !yes; };
   m.heading = (hdg, turn) => { m.hold = { hdg: (hdg + 360) % 360, turn }; m.legs = null; if (m.phase === 'descent') m.phase = 'cruise'; };
 
@@ -77,11 +77,16 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
         if (m.hold.turn) e = m.hold.turn === 'left' ? -90 : 90;
         m.xtk = 0; m.want = m.hold.hdg; return toBank(e);
       }
+      if (m.df) {                                                                          // turning the told way until the next point is ahead
+        const e = wrap(course(p, m.legs[m.leg]) - s.trk);
+        if (Math.abs(e) < 15) { m.legs = m.legs.with(m.leg - 1, p); m.df = null; } else { m.xtk = 0; const t = m.df === 'left' ? -1 : 1; m.want = (s.hdg + t * 80 + 360) % 360; return t * 20; }
+      }
       let g = leg(m.legs[m.leg - 1], m.legs[m.leg], p);
       while (m.leg < m.legs.length - 1) {
         const nx = leg(m.legs[m.leg], m.legs[m.leg + 1], p), turn = Math.min(120, Math.abs(wrap(nx.crs - g.crs))), v = s.gs * 0.5144;
-        if (g.len - g.along >= v * v / (9.81 * Math.tan(18 * rad)) * Math.tan(turn / 2 * rad) + v * (m.names?.[m.leg] === 'FINAL' ? 1.5 : 3)) break;
-        m.leg++; g = nx;
+        if (m.legs[m.leg].over ? g.len - g.along >= v * 2 : g.len - g.along >= v * v / (9.81 * Math.tan(18 * rad)) * Math.tan(turn / 2 * rad) + v * (m.names?.[m.leg] === 'FINAL' ? 1.5 : 3)) break;
+        m.leg++; g = nx; const to = m.legs[m.leg]; if (to.turn) { m.df = to.turn; m.xtk = 0; return to.turn === 'left' ? -20 : 20; }
+        if (to.down) m.cruise = to.down;
       }
       m.xtk = g.xtk;
       const last = m.leg === m.legs.length - 1;
@@ -92,7 +97,7 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
     const A = m.arr, last = Boolean(m.legs) && m.leg === m.legs.length - 1, base = Boolean(m.legs) && m.leg === m.legs.length - 2;
     const aim = A && off(A.thr, A.hdg, Math.min(220, A.len * 0.12)), dist = last ? -leg(aim, A.far, p).along : Infinity;
     m.dist = last ? dist : null;
-    const angle = m.slope ?? 3, name = m.names?.[m.leg] ?? null, down = name === 'BASE';                    // down: on the downwind, time to slow down
+    const angle = m.slope ?? 3, name = m.names?.[m.leg] ?? null, down = ['BASE', 'TRDP3', 'TRDP4', 'DWIND'].includes(name);                    // down: on the downwind, time to slow down
     // on the base leg of a plan the way down has begun: what is left of it, less the corner we cut, plus the final
     const togo = last ? dist : base && m.names ? (g => Math.max(0, g.len - g.along) - 100 + leg(aim, A.far, m.legs[m.leg]).along * -1)(leg(m.legs[m.leg - 1], m.legs[m.leg], p)) : Infinity;
 
@@ -136,7 +141,7 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
         if (height > target - 120) { m.phase = 'cruise'; ti = 0.75; st = s.ias; }
       }
       if (m.phase === 'cruise') {
-        const e = target - height, vt = clamp(e * 4, -500, 500);
+        const e = target - height, vt = clamp(e * 4, m.names ? -700 : -500, 500);
         pt = clamp(1 + (vt - s.vs) * 0.006 + clamp(e * 0.01, -2, 2), -6, 9);
         lever(speed(low || down ? Y.base : m.speed ?? Y.cruise), 0.05);
         if ((low || down) && s.ias < F[0].max - 5) flaps(Math.max(m.flaps, 1)); else if (!low && !down) flaps(0);
@@ -170,7 +175,7 @@ export function createPilot({ xy, dep = null, arr = null, cruise = 2000, type: Y
       o.ail = roll(low ? clamp(-g.xtk * 0.7 - wrap(s.trk - A.hdg) * 2.5, -8, 8) : clamp(wrap(A.hdg - clamp(g.xtk * 0.3, -6, 6) - s.trk) * 1.2, -10, 10));
       o.rud = low ? steer(A.hdg) : 0;
       if (s.ground) { m.phase = 'rollout'; r.down = m.t; m.td = { fpm: Math.round(-s.vs), xtk: +g.xtk.toFixed(1), past: Math.round(g.along) }; }
-      else if (s.agl > 5 && Math.abs(g.xtk) > Math.max(9, (A.wid ?? 40) / 2 - 5)) m.goAround('we are not over the middle');
+      else if (s.agl > 5 && Math.abs(g.xtk) > Math.max(Math.min(9, (A.wid ?? 40) / 2 - 2), (A.wid ?? 40) / 2 - 5)) m.goAround('we are not over the middle');
       else if (g.along > Math.max(g.len * 0.45, g.len - 600)) m.goAround('we floated too far');
     }
     return o;
