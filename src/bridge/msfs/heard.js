@@ -87,7 +87,8 @@ export function createRadio({ orders, limits, state, log = () => {}, clock = Dat
     if (o.do === 'my_controls') return 'Not from the chat. Move the stick, or switch the autopilot off.';
     if (t < spoke) return 'You told me something newer since.';
     if (o.do === 'go_around' || o.do === 'runway_in_sight') return age > 15 ? 'That came too late.' : null;
-    if (state().busy) return 'Too close to the ground for an order from the chat.';
+    // the clearance it is asking for, and taking the jet after takeoff, also work from the chat (Miami: 90 seconds lost on final)
+    const st = state(); if (st.busy && !(st.clears && o.do === 'cleared' && o.what === 'approach') && !(st.takes && o.do === 'resume')) return 'Too close to the ground for an order from the chat.';
     return age > 75 ? 'That order is too old. Say it again if you still want it.' : null;
   }
   async function heard(text) {

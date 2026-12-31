@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createTouchdown, JET_FEEL } from '../src/bridge/msfs/touchdown.js';
 const R = Math.PI / 180, clamp = (v, a, b) => Math.max(a, Math.min(b, v)), RWY = { hdg: 28, len: 2150, wid: 43 };
 // across: knots of wind from the left at a height; me/lr: how strongly the nose and the wings answer; lag: engine
-export function land({ xt = 0, h = 400, across = () => 0, gust = 0, me = 1, lr = 1, kt = 106, seed = 1, brake = 1, slope = 0, real = false, ge = 1, up2 = 1, every = 2, trace = null, push = 0, from = 125 } = {}) {
+export function land({ xt = 0, h = 400, across = () => 0, gust = 0, me = 1, lr = 1, kt = 106, seed = 1, brake = 1, slope = 0, real = false, ge = 1, up2 = 1, every = 2, trace = null, push = 0, from = 125, yaw = null, wag = null } = {}) {
   let rnd = seed; const noise = () => { rnd = (rnd * 16807) % 2147483647; return rnd / 2147483647 - 0.5; };
   // real: as measured at Richmond, with less damping, more cushion near the ground, and a nose that rises when the power goes
   const M = real ? { A: 1.485, B: 22.2, C: 1.36, L: 0.118, e0: 0.03, ge: 0.21, tq: 0.97 } : { A: 2.2, B: 2.2 * JET_FEEL.pitch, C: 2.4, L: 0.11, e0: 0, ge: 0, tq: 0 };
@@ -21,7 +21,7 @@ export function land({ xt = 0, h = 400, across = () => 0, gust = 0, me = 1, lr =
     if (!ground) {
       const k = (V / V0) ** 2; q += ((-M.A * (al - trim) - 0.6 * up + M.B * me * (ele - M.e0) + (o.idle ? M.tq : 0)) * k - M.C * q) * dt; th += q * dt;
       const lift = k * (1 + (al - trim) * M.L * up2 + ge * (M.ge ? M.ge * Math.max(0, 1 - h / 30) : h < 25 ? 0.03 : 0)); gam += (lift * Math.cos(bank * R) - Math.cos(gam * R)) * 9.81 / v / R * dt; al = th - gam;
-      p += ((real ? 17 : JET_FEEL.roll) * lr * ail * k - p + gx * 0.4 + pushed()) * dt / 0.35; bank += p * dt; chi += 9.81 * Math.tan(bank * R) / v / R * dt; r += ((chi - psi) * 0.9 - 1.6 * r + rud * 22 * k) * dt; psi += r * dt; chi += (psi - chi) * 0.06 * dt;
+      p += ((real ? 17 : JET_FEEL.roll) * lr * ail * k - p + gx * 0.4 + pushed()) * dt / 0.35; bank += p * dt; chi += 9.81 * Math.tan(bank * R) / v / R * dt; r += ((chi - psi) * (yaw?.k ?? 0.9) - (yaw?.c ?? 1.6) * r + rud * (yaw?.b ?? 22) * k) * dt; if (h < 9) wag?.push(psi); psi += r * dt; chi += (psi - chi) * 0.06 * dt;
       V += ((thrust - 1) * 2.6 - (gam + 3) * 0.34 + (V0 - V) * 0.12 * thrust) * dt; h += (V * 1.688 * Math.sin(gam * R) + up) * dt; along += gsy * dt; x += gsx * dt;
       worst = Math.max(worst, Math.abs(bank)); if (h < 18) c.low = (c.low ?? 0) + dt; if (h < 85) trace?.push([t, h, V, V * 101.27 * Math.sin(gam * R), th, ele]); if (h <= Math.max(0, along) * slope * 3.28084) { ground = true; c.sink = -(V * 101.27 * Math.sin(gam * R) + up * 60) + V * 101.27 * slope; c.x = x; c.at = along; c.nose = th - (real ? -2.5 : 2); }
     } else {
@@ -44,6 +44,15 @@ test('a push from outside, as at Atlanta: held up to 15 degrees a second, and ca
   // the real one was stronger than full stick: the same 30 to 40 degrees of bank here, so it is the captain's call
   for (const push of [-30, 30]) for (const r of at(push, 125)) assert.ok(r.bank > 28 && /Something pushes us (right|left)\. Take it, or say go around\./.test(r.said) && r.said.includes(push > 0 ? 'us right' : 'us left'), JSON.stringify(r));
 });
+// Miami, 7 knots across: the nose swung 296, 308, 286 degrees in the last three seconds, because the rudder pushed along with the swing.
+// The real jet springs back into the wind much harder than the rough model and hardly damps the swing itself: one swing takes 2.8 seconds.
+test('the nose does not swing on the rudder just before the wheels touch', () => {
+  for (const k of [3, 5, 7]) for (const c of [0.3, 0.8]) for (const b of [12, 25, 40]) for (const w of [-15, -7, 7, 15]) for (const every of [2, 5]) {
+    const wag = [], x = land({ real: true, across: () => w, gust: 1.5, yaw: { k, c, b }, every, wag }), l = JSON.stringify({ k, c, b, w, every, wag: [Math.min(...wag), Math.max(...wag)], x });
+    let turns = 0, last = wag[0], dir = 0; for (const y of wag) if (Math.abs(y - last) > 2) { const d = Math.sign(y - last); if (d !== dir) { turns++; dir = d; } last = y; }
+    assert.ok(turns <= 2 && Math.max(...wag) - Math.min(...wag) < 6, l); assert.ok(x.phase === 'done' && x.off < 14, l);
+  }
+});
 test('takeoff: a nose that does not come up and a run off the centreline both end in a stop', () => {
   for (const bad of ['nose', 'line']) { const said = [], c = createTouchdown({ rwy: RWY, takeoff: true, say: t => said.push(t) }); let v = 0, o = {}; for (let t = 0; t < 40 && c.phase === 'takeoff'; t += 0.05) { v += 4 * 0.05; o = c.step({ along: v * t * 0.25, xt: bad === 'line' ? t : 0, h: 0, ias: v, gs: v, vs: 0, pitch: 0, bank: 0, hdg: 28, trk: 28, ground: true }, 0.05); } assert.equal(c.phase, 'roll'); assert.ok(o.idle); assert.match(said.at(-1), bad === 'nose' ? /nose does not come up/ : /off the centreline/); }
 });
@@ -52,4 +61,12 @@ test('crosswind up to 20 knots, gusts, and the wind that dies in the last mile',
   for (let seed = 1; seed <= 12; seed++) good(land({ across: h => 12 * Math.min(1, 0.5 + h / 200), gust: 5, seed }), `gusts ${seed}`, 400);
   for (const xt of [0, 55]) good(land({ xt, across: h => (h > 280 ? 20 : 3) }), `dies ${xt}`);
   good(land({ across: h => (h > 120 ? -18 : 2), gust: 3 }), 'dies low');
+});
+test('from the chat near the ground: only the clearance it waits for, and taking the jet', async () => {
+  const { createRadio } = await import('../src/bridge/msfs/heard.js'), did = [], now = Date.parse('2026-01-01T12:00:00Z'); let st = {};
+  const ok = () => ({ ok: true }), r = createRadio({ limits: {}, clock: () => now, state: () => st, orders: { cleared: o => { did.push(o.what); return ok(); }, resume: () => { did.push('resume'); return ok(); }, heading: ok } });
+  const chat = o => r.order({ ...o, source: 'chat', at: new Date(now).toISOString() });
+  st = { busy: true }; for (const o of [{ do: 'cleared', what: 'approach' }, { do: 'resume' }, { do: 'heading', to: 90 }]) assert.equal((await chat(o)).ok, false, o.do);
+  st = { busy: true, clears: true }; assert.ok((await chat({ do: 'cleared', what: 'approach' })).ok); assert.equal((await chat({ do: 'cleared', what: 'descent' })).ok, false); assert.equal((await chat({ do: 'heading', to: 90 })).ok, false);
+  st = { busy: true, takes: true }; assert.ok((await chat({ do: 'resume' })).ok); assert.deepEqual(did, ['approach', 'resume']);
 });

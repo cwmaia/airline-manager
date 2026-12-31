@@ -47,7 +47,7 @@ export function createTouchdown({ rwy, feel = JET_FEEL, say = () => {}, takeoff 
       // the sink dies away with the height, to about two feet a second at the wheels
       o.ele = nose(hold(rise - (F.sink + (top - F.sink) * clamp((s.h - F.end) / (hs - F.end), 0, 1)), base - 1, cap)); o.idle = s.h < F.idle;
       const low = s.h < 5; o.ail = roll(line(low ? 6 : 8));                       // straightened late: it drifts as soon as the nose leaves the wind
-      o.rud = low ? clamp(-(off * 0.05) + r * 0.03, -0.5, 0.5) : 0;
+      o.rud = low ? clamp(-(off * 0.05) - r * 0.045, -0.5, 0.5) : 0;                   // against the swing: with a plus it fed it, at Miami
       if (s.along > rwy.len * 0.45 && s.h > 6) warn('long', 'Long landing.');
       if (s.ground) { m.phase = 'roll'; m.td = { t: m.t, fpm: Math.round(-sink), xt: +s.xt.toFixed(1), along: Math.round(s.along), kt: Math.round(s.ias), crab: +off.toFixed(1), bank: +s.bank.toFixed(1) }; say('Down. Braking.'); vi = s.pitch; }
     } else {

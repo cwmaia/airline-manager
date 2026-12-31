@@ -199,7 +199,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     status() { return yes(c.mode === 'off' ? 'You have the controls.' : `${{ cruise: 'Flying', descent: 'Going to the runway', final: 'On final', away: 'Going around', landing: 'Landing', takeoff: 'Taking off' }[c.pilot.phase] ?? 'Flying'}, ${Math.round(s.ialt / 100) * 100} feet, ${Math.round(s.ias)} knots, heading ${hdg3(s.hm)}.`); },
   };
   orders.nav = orders.resume;
-  const radio = createRadio({ orders, limits: Y.limits, log, clock, state: () => ({ jet: true, alt: s.ialt ?? s.alt, asked: app?.wait > 0 ? 'sight' : asking() || pend || (app && !app.ok) ? 'clear' : false, low: c.mode !== 'off' && s.agl < 2000, busy: !s.ground && (c.mode === 'hand' || app?.stage === 'final' || c.pilot.phase === 'away' || s.agl < 2000) }) });
+  const radio = createRadio({ orders, limits: Y.limits, log, clock, state: () => ({ jet: true, alt: s.ialt ?? s.alt, asked: app?.wait > 0 ? 'sight' : asking() || pend || (app && !app.ok) ? 'clear' : false, low: c.mode !== 'off' && s.agl < 2000, clears: c.mode === 'fly' && app && !app.ok && s.agl > 800, takes: c.mode === 'off' && s.agl > 500, busy: !s.ground && (c.mode === 'hand' || app?.stage === 'final' || c.pilot.phase === 'away' || s.agl < 2000) }) });
   c.order = radio.order;
 
   function away(why) {
