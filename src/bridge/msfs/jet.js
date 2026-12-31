@@ -240,8 +240,12 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     }
     if (hand) return;
     // the captain's own turn of the knob wins
-    if (sent.bug !== undefined && s.t - at.bug > 2.5 && Math.abs(wrap(s.bug - sent.bug)) > 3) { log('heading knob moved by the captain'); say(`Your heading, ${hdg3(s.bug)}.${app ? ' The approach is off.' : ''}`); if (app) vert = { alt: Math.max(app.safe, Math.round(s.ialt / 100) * 100) }; app = null; nav = { hdg: s.bug }; sent.bug = Math.round(s.bug); phase('cruise'); return; }
-    if (every('steer', 1)) setBug(want);
+    if (sent.bug !== undefined && s.t - at.bug > 2.5 && (at.turn || Math.abs(wrap(s.bug - sent.bug)) > 3)) {
+      // hands off while it turns, one short call when it has rested; every few degrees was a flood of words over Cuba
+      if (at.turn?.bug !== s.bug) at.turn = { bug: s.bug, t: s.t }; if (s.t - at.turn.t < 1.5) return; at.turn = undefined; if (Math.abs(wrap(s.bug - sent.bug)) <= 3) return;
+      log('heading knob moved by the captain'); say(`Your heading, ${hdg3(s.bug)}.${app ? ' The approach is off.' : ''}`); if (app) vert = { alt: Math.max(app.safe, Math.round(s.ialt / 100) * 100) }; app = null; nav = { hdg: s.bug, own: true }; sent.bug = Math.round(s.bug); phase('cruise'); return; }
+    // the autopilot remembers which way the knob went round and can turn the long way, so the bug only leads the nose by 60 degrees
+    if (every('steer', 1)) { const d = wrap(want - s.hm); setBug(Math.abs(d) > 70 && !nav?.own ? s.hm + Math.sign(d) * 60 : want); }
     if (!s.apH && every('hdgMode', 3)) sim.event('AP_PANEL_HEADING_HOLD');
   }
 

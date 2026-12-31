@@ -343,3 +343,8 @@ test('a heading and a height in one clearance, and flight level 310, climbed to 
   const sim = jet({ alt: 5000, ias: 170 }), { c, said } = make(sim); withAT(sim); await c.order({ do: 'resume' }); const a = await c.order({ do: 'heard', text: 'Turn left heading 350, climb and maintain 6000.' }); assert.ok(a.ok, a.say); await go(sim, 90);
   assert.ok(Math.abs(sim.s.alt - 6000) < 160, `${sim.s.alt}`); assert.ok((await c.order({ do: 'heard', text: 'Climb and maintain FL310.' })).ok); let low = 999; await go(sim, 2400, () => { low = Math.min(low, sim.s.ias); return sim.s.alt > 30850; }); assert.ok(sim.s.alt > 30800 && low > 110, `${sim.s.alt} ${low} ${said.join(' | ')}`);
 });
+
+test('the heading knob turned round by the captain: nothing said or steered while it moves, one call when it rests', async () => {
+  const sim = jet({ alt: 5000, ias: 170, hdg: 40 }), { c, said } = make(sim); withAT(sim); await c.order({ do: 'resume' }); await go(sim, 10); const n = said.length;
+  for (let i = 0; i < 60; i++) { sim.s.bug = (sim.s.bug + 355) % 360; await go(sim, 0.5); } const want = sim.s.bug; await go(sim, 5); const got = said.slice(n).filter(t => /^Your heading/.test(t)); assert.equal(got.length, 1, said.join(' | ')); assert.equal(Math.round(sim.s.bug), Math.round(want)); await go(sim, 90); assert.ok(Math.abs(wrap(sim.s.hm - want)) < 4);
+});
