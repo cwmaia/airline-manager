@@ -33,10 +33,10 @@ export function land({ xt = 0, h = 400, across = () => 0, gust = 0, me = 1, lr =
 }
 const good = (r, name, sink = 330) => { const l = `${name} ${JSON.stringify(r)}`; assert.equal(r.phase, 'done', l); assert.ok(r.sink > 20 && r.sink < sink, l); assert.ok(Math.abs(r.x) < 9 && r.off < 14, l); assert.ok(r.at > 100 && r.at < 1000 && r.stop < 2000, l); assert.ok(r.bank < 22, l); };
 test('calm, from 50 metres beside the runway, and with the jet answering half or twice as hard', () => { good(land(), 'calm'); for (const slope of [-0.012, 0.012]) good(land({ slope }), `slope ${slope}`); for (const xt of [-55, 55]) good(land({ xt }), `off ${xt}`); for (const me of [0.5, 1.8]) for (const lr of [0.5, 1.8]) good(land({ me, lr, xt: 20 }), `me ${me} lr ${lr}`); });
-test('the jet as measured at Richmond: no float, the nose up, soft', () => {
+test('the jet as measured at Richmond: no float, the nose up, firm but not hard', () => {
   const S = []; for (let s = 1; s <= 80; s++) S.push(land({ real: true, kt: 102 + s % 4 * 2, h: 300, ge: 0.5 + (s % 5) * 0.25, up2: 0.85 + s % 3 * 0.15, every: 2 + s % 4, slope: (s % 3 - 1) * 0.008, across: () => (s % 4 - 1.5) * 5, gust: s % 3 * 1.5, seed: s * 104729, me: 0.75 + s % 7 * 0.1 }));
-  const by = S.map(r => r.sink).sort((a, b) => a - b); assert.ok(by[40] < 190 && by[72] < 230 && by[79] < 300, `${by[40]} ${by[72]} ${by[79]}`);
-  for (const r of S) assert.ok(r.phase === 'done' && r.nose > 1.5 && r.low < 8 && r.at < 700 && Math.abs(r.x) < 9 && r.off < 14, JSON.stringify(r));
+  const by = S.map(r => r.sink).sort((a, b) => a - b); assert.ok(by[40] < 215 && by[72] < 300 && by[79] < 350, `${by[40]} ${by[72]} ${by[79]}`);
+  for (const r of S) assert.ok(r.phase === 'done' && r.nose > 1.5 && r.low < 8.5 && r.at < 700 && Math.abs(r.x) < 9 && r.off < 14, JSON.stringify(r));
 });
 test('a push from outside, as at Atlanta: held up to 15 degrees a second, and called out in time when it is stronger', () => {
   const at = (push, from) => [1, 2, 3, 4, 5, 6].map(s => land({ real: true, lr: 0.85, kt: 104 + s % 3 * 3, h: 300, push, from, across: h => 14 * Math.min(1, 0.7 + h / 600), gust: 2, seed: s * 104729 }));
@@ -52,6 +52,18 @@ test('the nose does not swing on the rudder just before the wheels touch', () =>
     let turns = 0, last = wag[0], dir = 0; for (const y of wag) if (Math.abs(y - last) > 2) { const d = Math.sign(y - last); if (d !== dir) { turns++; dir = d; } last = y; }
     assert.ok(turns <= 2 && Math.max(...wag) - Math.min(...wag) < 6, l); assert.ok(x.phase === 'done' && x.off < 14, l);
   }
+});
+// Fitted to both recordings. The old flare came down here like it did for real: 99 ft/min and 571 metres at Miami, with 5 seconds in the last 12 feet.
+test('Miami and Richmond again, and 300 other evenings: down firmly, near the start of the runway, on the line', async () => {
+  const { fly } = await import('./jetmodel.mjs'), S = [];
+  const mia = fly({ fit: 'mia', kt: 107, thr: 48, xt: -6, gust: 1, across: h => -(h < 160 ? 15 : 7), yaw: { k: 5, c: 0.4, b: 25 } }), ric = fly({ fit: 'ric', kt: 105 });
+  for (const r of [mia, ric]) assert.ok(r.sink > 110 && r.sink < 220 && r.at < 480 && r.low < 4.4 && Math.abs(r.x) < 3 && r.wag < 4, JSON.stringify(r));
+  for (let s = 1; s <= 300; s++) S.push(fly({ fit: s % 2 ? 'ric' : 'mia', seed: s * 104729, gust: s % 4 * 1.5, across: (w => h => w * Math.min(1, 0.6 + h / 500))((s % 7 - 3) * 5), head: () => (s % 5 - 1) * 4, kt: 98 + s % 6 * 3, xt: (s % 9 - 4) * 5, me: [0.8, 1, 1.25][s % 3], lr: [0.7, 1, 1.4][s % 3], geX: [0.6, 1, 1.4][s % 4 % 3], every: 2 + s % 4, trimX: (s % 5 - 2) * 6, thr: 20 + s % 5 * 12, slope: (s % 3 - 1) * 0.005 }));
+  const at = (k, q) => S.map(r => Math.abs(r[k])).sort((a, b) => a - b)[Math.floor(q * 299)], l = ['sink', 'at', 'low', 'x', 'wag'].map(k => `${k} ${at(k, 0.05)} ${at(k, 0.5)} ${at(k, 0.95)} ${at(k, 1)}`).join(', ');
+  assert.ok(at('sink', 0.5) > 120 && at('sink', 0.95) < 240 && at('sink', 1) < 340 && at('at', 1) < 580 && at('low', 1) < 6 && at('x', 1) < 7 && at('wag', 1) < 5, l);
+});
+test('the power by hand holds the speed from any lever the autopilot leaves behind', async () => {
+  const { fly } = await import('./jetmodel.mjs'); for (const thr of [15, 48, 67, 85]) for (const fit of ['ric', 'mia']) { const r = fly({ fit, thr, h: 300, kt: 107 }); assert.ok(Math.abs(r.v50 - 98) < 5, `${thr} ${JSON.stringify(r)}`); }
 });
 test('takeoff: a nose that does not come up and a run off the centreline both end in a stop', () => {
   for (const bad of ['nose', 'line']) { const said = [], c = createTouchdown({ rwy: RWY, takeoff: true, say: t => said.push(t) }); let v = 0, o = {}; for (let t = 0; t < 40 && c.phase === 'takeoff'; t += 0.05) { v += 4 * 0.05; o = c.step({ along: v * t * 0.25, xt: bad === 'line' ? t : 0, h: 0, ias: v, gs: v, vs: 0, pitch: 0, bank: 0, hdg: 28, trk: 28, ground: true }, 0.05); } assert.equal(c.phase, 'roll'); assert.ok(o.idle); assert.match(said.at(-1), bad === 'nose' ? /nose does not come up/ : /off the centreline/); }
