@@ -294,7 +294,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (own(e)) return;
     // hold at the wrong height is what "climb" looked like when we crashed, so the mode is always checked
     if (c.pilot.phase === 'away') return vsMode(s.t - vert.since < 6 || s.ias < Y.slow ? 400 : s.ias > 135 ? 1700 : 1000);
-    vsMode(e > 0 ? (s.ias > 150 ? 1500 : s.ias > 125 ? 800 : 400) : clamp(e * 2, -1800, -300));
+    vsMode(e > 0 ? (s.ias > 150 ? 1500 : s.ias > 125 ? 800 : s.ias > 115 ? 400 : 100) : clamp(e * 2, -1800, -300));
   }
 
   function speed() {

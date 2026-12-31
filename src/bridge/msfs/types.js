@@ -21,7 +21,7 @@ export const TYPES = [
     flaps: [{ name: '50', max: 185 }, { name: '100', max: 145 }], gearMax: 205, top: 235, cruise: 190, slow: 100, floor: 88, minRunway: 1000, cross: 15,
     approach: { far: 170, mid: 125, final: 104, over: 97 }, climbPower: 88, away: 90,
     proven: { goAround: false },
-    limits: { speed: [110, 230], altitude: [1500, 28000] },
+    limits: { speed: [110, 230], altitude: [1500, 31000] },
   },
 ];
 export const typeOf = title => TYPES.find(t => t.match.test(title ?? '')) ?? null;

@@ -338,3 +338,8 @@ test('the whole circuit alone: takeoff from the runway, autopilot, control test,
   const F = { ...PA88, runways: [{ ...PA88.runways[0], len: 2700, wid: 45 }] }, stick = { held: false }, sim = jet({ lat: 39.80738 - 0.0082, lon: -79.54754 - 0.0090, alt: 2000, hdg: 40, ias: 0, thr: 0, gear: 1, flap: 1, wind: [310, 0], phys: { me: 1, lr: 1 } }); withAT(sim); sim.s.ground = 1; sim.airport = async () => F; const { c, said } = make(sim, { practice: true, stick, lesson: { airport: 'PA88', runway: '05', alt: 6000 } });
   assert.ok(await go(sim, 60, () => sim.s.ias > 50), said.join(' | ')); stick.held = true; await go(sim, 1); assert.ok(c.mode === 'off' && sim.s.thr === 0, 'the stick in the roll: power off, the captain has it'); stick.held = false; await go(sim, 30); assert.equal(c.mode, 'off');
 });
+
+test('a heading and a height in one clearance, and flight level 310, climbed to without losing the speed', async () => {
+  const sim = jet({ alt: 5000, ias: 170 }), { c, said } = make(sim); withAT(sim); await c.order({ do: 'resume' }); const a = await c.order({ do: 'heard', text: 'Turn left heading 350, climb and maintain 6000.' }); assert.ok(a.ok, a.say); await go(sim, 90);
+  assert.ok(Math.abs(sim.s.alt - 6000) < 160, `${sim.s.alt}`); assert.ok((await c.order({ do: 'heard', text: 'Climb and maintain FL310.' })).ok); let low = 999; await go(sim, 2400, () => { low = Math.min(low, sim.s.ias); return sim.s.alt > 30850; }); assert.ok(sim.s.alt > 30800 && low > 110, `${sim.s.alt} ${low} ${said.join(' | ')}`);
+});

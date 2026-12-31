@@ -49,6 +49,10 @@ function passedOn(t, alt) {
 }
 const LAND = /^(?:land|(?:start |begin |fly )?(?:the )?approach|make (?:the )?approach|go)(?: (?:on|to|for|at))?(?: the)? runway (\d{1,2})(?: ?(left|right|center|centre))?$/;
 export function hearJet(text, { limits = {}, asked = false, low = false, alt = null, jet = false } = {}) {
+  // two orders in one clearance: "left heading 360, climb and maintain 4000". Both halves must make sense, else it is asked again
+  const two = jet && !/\?\s*$/.test(text) && text.replace(/\bFL ?(?=\d{3}\b)/gi, 'flight level ').match(/^(.*\b(?:heading|direct|left|right|speed|knots)\b.*?)[,.;]?\s+(?:and |then )?((?:climb|descend|maintain)\b.*)$/i);
+  if (two) { const q = [two[1], two[2]].map(w => hearJet(w, { limits, alt, jet })); if (q.every(Array.isArray)) return q.flat(); return 'again'; }
+  if (jet) text = text.replace(/\bFL ?(?=\d{3}\b)/gi, 'flight level ');
   const t = clean(text.replace(/[’`]/g, "'"));
   for (const [re, o] of SAME) if (re.test(t)) return [{ ...o }];
   if (jet) for (const [re, f] of JET) { const j = t.match(re); if (j) return [f(j)]; }
