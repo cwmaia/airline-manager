@@ -397,7 +397,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (td.phase === 'up' && s.agl > 600 && s.ias > Y.slow + 8 && Math.abs(bank()) < 10) { log(`by hand to ${Math.round(s.agl)} ft, ${g.xtk.toFixed(0)} m off, elevator ${o.ele.toFixed(2)}`); c.mode = 'off'; td = null; return; }
     if (o.idle && !td.idle) { td.idle = true; if (hasAT()) sim.sw(AT, 0); setThr(0); } if (td.idle && s.thr > 3 && td.phase !== 'climb' && every('idle', 0.5)) setThr(0);
     if (td.phase === 'climb') { if (s.thr < Y.away - 5 && every('awayThr', 1)) setThr(Y.away); if (s.agl > 600 && s.ias > Y.slow && Math.abs(bank()) < 10) { ease(o.ele); sim.event('AUTOPILOT_ON'); at.ap = settle = s.t; offT = 0; c.mode = 'fly'; td = null; away('as you asked'); } }
-    if (td?.phase === 'done') { put(0, 0, 0); brakes(0, 0); parking(1); parkT = s.t; part = null; say(`${td.why ? `I stopped the takeoff, ${td.why}` : 'Stopped'}, and the parking brake is set. Your jet, captain.`, true); free(); }
+    // the captain sees the taxi instructions, so at walking pace the jet is theirs, rolling and with the brakes free
+    if (td?.phase === 'done' && !td.why) { put(0, 0, 0); brakes(0, 0); part = null; say('Taxi speed. Your controls, captain.', true); free(); }
+    else if (td?.phase === 'done') { put(0, 0, 0); brakes(0, 0); parking(1); parkT = s.t; part = null; say(`I stopped the takeoff, ${td.why}, and the parking brake is set. Your jet, captain.`, true); free(); }
   }
   // how hard the jet answers, measured high up with small movements: one wing, the other, nose up, nose down
   function feeling() {

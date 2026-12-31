@@ -56,7 +56,7 @@ export function createTouchdown({ rwy, feel = JET_FEEL, say = () => {}, takeoff 
       // the nose wheel only follows, so below rudder speed the brakes steer
       const b = since < 1.2 ? 0 : s.gs > 80 ? 0.3 : 0.45, steer = clamp(turn * (s.gs < 60 ? 0.7 : 0.25), -0.35, 0.35); if (b) { o.left = clamp(b - steer, 0, 1); o.right = clamp(b + steer, 0, 1); }
       if (Math.abs(s.xt) > Math.max(4, rwy.wid / 2 - 6)) warn('edge', `${Math.round(Math.abs(s.xt))} metres ${s.xt > 0 ? 'right' : 'left'} of the middle.`);
-      if (s.gs < 1.5) { m.phase = 'done'; o.left = o.right = o.rud = o.ele = o.ail = 0; }
+      if (s.gs < (m.why ? 1.5 : 12)) { m.phase = 'done'; o.left = o.right = o.rud = o.ele = o.ail = 0; }
     }
     return o;
   };
