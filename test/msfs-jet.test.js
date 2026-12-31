@@ -128,6 +128,13 @@ test('practice with the autopilot down to 200 feet, and when it leaves by itself
     const l = `${cut} ${off} ${JSON.stringify(c.td)} ${said.join(' | ')} | ${logs.slice(-6).join(' | ')}`; assert.ok(cut ? off > 340 && off < 401 : off > 150 && off < 201, l); assert.equal(said.some(t => /went off by itself/.test(t)), Boolean(cut), l); assert.ok(said.some(t => /^Stopped, and/.test(t)) && !sim.paused && sim.s.tdv * 60 < 330 && Math.abs(c.td.xt) < 7, l);
   }
 });
+test('a speed the jet drops is set again, the captain\'s speed knob wins, and each call comes once', async () => {
+  const sim = jet({ alt: 6000, ias: 160 }); sim.shows = true; const T = withAT(sim), { c, said } = make(sim); await c.order({ do: 'resume' }); await c.order({ do: 'speed', to: 150 }); await go(sim, 1); T.spd = 165; await go(sim, 40);
+  assert.equal(T.spd, 150); assert.ok(Math.abs(sim.s.ias - 150) < 6, `${sim.s.ias}`); T.spd = 180; await go(sim, 60);
+  assert.equal(T.spd, 180); assert.ok(Math.abs(sim.s.ias - 180) < 6 && said.filter(t => t === 'Your speed, 180.').length === 1, said.join(' | '));
+  assert.ok(!said.some(t => /Ten thousand/.test(t)), said.join(' | ')); await c.order({ do: 'heading', to: 250 }); const n = said.length; for (let i = 0; i < 80; i++) { sim.s.bnk = i % 9 < 7 ? 30 : 24; await go(sim, 0.3); } assert.equal(said.slice(n).filter(t => /^Bank/.test(t)).length, 1, said.join(' | '));
+  const hi = jet({ alt: 11000, ias: 180 }); withAT(hi); const b = make(hi); await b.c.order({ do: 'resume' }); await b.c.order({ do: 'altitude', to: 8000 }); await go(hi, 240); assert.equal(b.said.filter(t => /Ten thousand/.test(t)).length, 1, b.said.join(' | '));
+});
 test('"cruising speed" holds the true airspeed of the plan, also after a climb', async () => {
   const sim = jet({ alt: 8000, ias: 190 }), T = withAT(sim); Object.defineProperty(sim.s, 'tas', { get: () => sim.s.ias * (1 + sim.s.alt / 1000 * 0.017), enumerable: true }); const { c } = make(sim); await c.order({ do: 'resume' });
   assert.equal((await c.order({ do: 'heard', text: 'Cruising Speed' })).say, 'Cruise speed, 250 true.'); await go(sim, 120); assert.ok(Math.abs(sim.s.tas - 250) < 6, `${sim.s.tas} ${T.spd}`); await c.order({ do: 'altitude', to: 11000 }); await go(sim, 300); assert.ok(Math.abs(sim.s.tas - 250) < 6 && Math.abs(sim.s.alt - 11000) < 150, `${sim.s.tas} ${T.spd}`);
@@ -200,9 +207,9 @@ function withAT(sim) {
   const sw = {}, st = sim.step, ev = sim.event; let spd = 150, arm = 0, plan = false, slow = 0; const wrote = [];
   sim.hasSwitch = () => true; sim.swRead = async k => (/AUTOTHROTTLE_ARM/.test(k) ? arm : sw[k] ?? 0);
   sim.sw = (k, x) => { sw[k] = x; wrote.push(`${k} ${x}`); if (/ARM/.test(k)) { if (x && !arm) slow = sim.s.t + (sim.slowAT ?? 0); arm = x; } if (/MAN_SPEED/.test(k)) plan = !x; if (/PARKING/.test(k)) sim.s.prk = x; if (/ENGINE_THROTTLE/.test(k)) sim.s.thr = x * 100; if (/FLAP/.test(k)) sim.s.flap = x; if (/GEAR/.test(k)) { sim.s.gear = x; sim.s.gc = sim.s.gl = sim.s.gr = x * 100; } return true; };
-  sim.event = (e, x) => { ev(e, x); if (e === 'AP_SPD_VAR_SET') spd = x; }; let was = sim.s.ias;
+  sim.event = (e, x) => { ev(e, x); if (e === 'AP_SPD_VAR_SET') { spd = x; if (sim.shows) sim.s.spdv = x; } }; let was = sim.s.ias;
   sim.step = dt => { if (arm && sim.s.t > slow) sim.s.thr = Math.max(3, Math.min(95, sim.s.thr + Math.max(-8, Math.min(8, ((plan ? 200 : spd) - sim.s.ias) * 1.2 - (sim.s.ias - was) / dt * 9)) * dt)); was = sim.s.ias; st(dt); };
-  return { sw, wrote, get arm() { return arm; }, set arm(v) { arm = v; }, get spd() { return spd; }, planSpeed() { plan = true; sw.SF50_AUTOPILOT_MAN_SPEED_MODE = 0; } };
+  return { sw, wrote, get arm() { return arm; }, set arm(v) { arm = v; }, get spd() { return spd; }, set spd(v) { spd = v; sim.s.spdv = v; }, planSpeed() { plan = true; sw.SF50_AUTOPILOT_MAN_SPEED_MODE = 0; } };
 }
 const go = async (sim, secs, f) => { for (let t = 0; t < secs; t += 0.5) { run(sim, 0.5); await null; await null; if (f?.()) return true; } return false; };
 

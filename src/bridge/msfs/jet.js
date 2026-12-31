@@ -14,7 +14,7 @@ const course = (a, b) => (Math.atan2(b.x - a.x, b.y - a.y) / rad + 360) % 360, g
 export const JET_VARS = {
   prk: ['BRAKE PARKING POSITION', 'bool'], bl: ['BRAKE LEFT POSITION', 'position'], br: ['BRAKE RIGHT POSITION', 'position'],
   apV: ['AUTOPILOT VERTICAL HOLD', 'bool'], vsv: ['AUTOPILOT VERTICAL HOLD VAR', 'feet per minute'], apF: ['AUTOPILOT FLIGHT LEVEL CHANGE', 'bool'], gear: ['GEAR HANDLE POSITION', 'bool'], gc: ['GEAR CENTER POSITION', 'percent'], gl: ['GEAR LEFT POSITION', 'percent'], gr: ['GEAR RIGHT POSITION', 'percent'],
-  tas: ['AIRSPEED TRUE', 'knots'], ail: ['AILERON POSITION', 'position'], rud: ['RUDDER POSITION', 'position'], cloud: ['AMBIENT IN CLOUD', 'bool'], vis: ['AMBIENT VISIBILITY', 'meters'],
+  tas: ['AIRSPEED TRUE', 'knots'], spdv: ['AUTOPILOT AIRSPEED HOLD VAR', 'knots'], ail: ['AILERON POSITION', 'position'], rud: ['RUDDER POSITION', 'position'], cloud: ['AMBIENT IN CLOUD', 'bool'], vis: ['AMBIENT VISIBILITY', 'meters'],
   apr: ['AUTOPILOT APPROACH HOLD', 'bool'], gsA: ['AUTOPILOT GLIDESLOPE ACTIVE', 'bool'], loc: ['NAV HAS LOCALIZER:1', 'bool'], f1: ['NAV ACTIVE FREQUENCY:1', 'MHz'], gpsd: ['GPS DRIVES NAV1', 'bool'], cdi: ['NAV CDI:1', 'number'], att: ['AUTOPILOT THROTTLE ARM', 'bool'], oat: ['AMBIENT TEMPERATURE', 'celsius'],
 };
 // how the jet answered the control test at Richmond, for a landing without a test before it
@@ -25,6 +25,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   const s = sim.s, c = { mode: 'off', pilot: { phase: 'idle', xtk: 0 }, practice };
   let last = s.t, seen = now(), tick = 0, dt = 1, xy = plane2d(s.lat, s.lon), nav = null, vert = null, app = null, route = null, power = null, td = null, feel = null;
   let sent = {}, at = {}, warned = {}, bankT = 0, speedT = 0, offT = 0, settle = 0, ground = null, looking = false, plan = null;
+  let high = false, banked = false;                                                          // above ten thousand feet, and in a turn that was called
   let quiz = null; const asking = () => quiz && s.t - quiz.t < 25 ? quiz : null;
   let okAlt = null, pend = null, hand = null, hadH = false, low = null;                    // what the captain cleared, what still waits for it, NAV or APR pressed by the captain
   const mag = tru => tru + s.hm - s.hdg, tru = m => (m + s.hdg - s.hm + 360) % 360, bank = () => -s.bnk, pos = () => xy(s.lat, s.lon), geo = p => [s.lat + (p.y - pos().y) / 111412, s.lon + (p.x - pos().x) / (111412 * Math.cos(s.lat * rad))];
@@ -309,7 +310,15 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
 
   // speed by the jet's autothrottle: armed, watched, and believed only when the switch reads on and the lever or the speed follows
   function auto(v) {
-    const p = power; if (sent.spd !== v) { sent.spd = v; p.refT = s.t; sim.event('AP_SPD_VAR_SET', v); }
+    const p = power; if (sent.spd !== v) { sent.spd = v; p.setT = p.refT = s.t; sim.event('AP_SPD_VAR_SET', v); }
+    // the jet can drop our speed and keep its own (165 instead of 150 at Richmond), so look at what it holds. Long after our order, in cruise, it is the captain's knob.
+    if (s.spdv > 0 && Math.abs(s.spdv - v) > 1 && p.on && c.mode === 'fly') {
+      const k = Math.round(s.spdv); if (p.odd !== k) { p.odd = k; p.oddT = s.t; }
+      if (s.t - p.oddT > 1.5 && s.t - Math.max(p.setT ?? -99, p.armT ?? -99) > 2.5) {
+        p.odd = undefined; if (!app && !lesson && p.took && k >= Y.limits.speed[0]) { p.want = sent.spd = k; p.tas = undefined; say(`Your speed, ${k}.`); return; }
+        log(`the jet held ${k} kt, not ${v}: speed set again`); p.setT = s.t; sim.event('AP_SPD_VAR_SET', v);
+      }
+    } else { p.odd = undefined; p.took = Math.abs((s.spdv ?? -99) - v) <= 1 && s.t - (p.setT ?? -99) > 10; }
     if (every('armRead', 1)) sim.swRead(AT).then(x => { if (x !== null) { p.armed = x > 0.5; p.readT = s.t; } });
     // in its own plan speed the autothrottle ignores ours, so look at the mode and not only at the arming
     if (every('modeRead', 2)) sim.swRead('SF50_AUTOPILOT_MAN_SPEED_MODE').then(x => { if (x === 0 && p.armed && c.mode === 'fly') { log('autothrottle was in plan speed'); sim.sw('SF50_AUTOPILOT_MAN_SPEED_MODE', 1); sent.spd = undefined; } });
@@ -329,7 +338,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   // flaps and gear: ask the jet, look, then ask the captain. Never above the limit.
   function config() {
     const need = (k, when, done, ask, words) => { if (!when || done) return; if (!at[k]) { at[k] = s.t; ask(); say(words[0]); } else if (s.t - at[k] > 5 && every(`${k}2`, 25) && (k !== 'f2' || (warned.f2n = (warned.f2n ?? 0) + 1) <= 2)) say(words[1], true); };
-    if (s.alt < 10000) once('lights', s.land || sim.sw ? 'Ten thousand.' : 'Ten thousand. Landing lights on, please.');
+    if (s.ialt > 10150) high = true; else if (high && s.ialt < 10000) { high = false; say(s.land || sim.sw ? 'Ten thousand, going down.' : 'Ten thousand, going down. Landing lights on, please.'); }
     if (!app) return; if (s.flap > 1.5) at.full = s.t;
     // the jet warns about full flaps once ice protection was used, so flaps fifty is the landing flap then
     if (c.iced && s.flap > 1.5 && s.alt - app.elev > 1000 && every('lessFlap', 60)) { sim.sw?.('SF50_HANDLING_FLAP_SELECTOR', 1); say('Ice protection was on, so back to flaps fifty. That is our landing flap.'); }
@@ -439,7 +448,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
 
   function guard() {
     const b = Math.abs(bank()), low = s.agl < 1500;
-    if (b > 28 && every('bankSay', 6)) say('Bank. I am watching it.', true);
+    if (b > 28 && !banked) { banked = true; say('Bank.', true); } else if (b < 8) banked = false;
     bankT = b > 33 ? bankT + dt : 0; speedT = s.ias < Y.floor ? speedT + dt : 0;
     // early, with height left, and with the simulator stopped: never "take it" into a falling jet
     const why = bankT > 0.4 ? `we are banking ${Math.round(b)} degrees to the ${bank() < 0 ? 'left' : 'right'}` : speedT > 0.8 ? `we are at ${Math.round(s.ias)} knots, too slow` : s.vs < -3500 && low ? 'we are falling too fast' : null;
