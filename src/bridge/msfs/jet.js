@@ -345,6 +345,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
       // it reads on, and the power stands at the captain's full lever: 251 knots before Richmond. Our speed written again is what brought it back.
       if (s.ias > v + 8 && s.thr > 88) { p.hot ??= s.t; if (s.t - p.hot > 2 && every('hot', 4)) { log(`autothrottle is on, but at full power and ${Math.round(s.ias)} kt: set again`); setThr(50); sim.sw('SF50_AUTOPILOT_MAN_SPEED_MODE', 1); sim.event('AP_SPD_VAR_SET', v); p.setT = s.t; } } else p.hot = undefined;
       p.on = true; p.tries = 0; if (p.tell && (Math.abs(s.thr - p.thr0) > 2 || Math.abs(s.ias - v) < 5)) { p.tell = false; say(`I have the power. ${v} knots.`); }
+      // armed and standing still while the speed runs away: 68 power and 235 knots instead of 150 at Richmond. Arming it again is what woke it up there, if that fails less power by hand.
+      if (Math.abs(s.thr - (p.stillThr ?? -99)) > 1 || s.ias < (p.stillIas ?? 999) - 2) { p.stillThr = s.thr; p.stillIas = s.ias; p.stillT = s.t; }
+      if (s.ias > v + 8 && s.thr > 35 && s.thr <= 88 && s.t - p.stillT > 6 && every('stuckFast', 8)) { log(`autothrottle is on, but stands still at ${Math.round(s.thr)} power and ${Math.round(s.ias)} kt: set again`); if (p.woken && s.t - p.woken < 40) setThr(Math.max(35, s.thr - 15)); p.woken = s.t; sim.sw('SF50_AUTOPILOT_MAN_SPEED_MODE', 1); sim.event('AP_SPD_VAR_SET', v); sim.sw(AT, 1); p.setT = p.armT = s.t; return; }
       if (!(v - s.ias > 8 && s.t - p.refT > 6 && s.thr < 85)) return; log('autothrottle is on, but the power does not move');      // seen after a low power setting
     } else if (c.mode !== 'hand' && p.on && s.t - (p.jumpT ?? -9) < 4 && s.t - (p.armT ?? -99) > 6) { p.mine = false; log('power released'); return say('You moved the power, so it is yours. Say take the power to give it back.'); }
     if (p.on) { p.on = false; p.drops++; log(`autothrottle dropped out, ${Math.round(s.ias)} kt`); }

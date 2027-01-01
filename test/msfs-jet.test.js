@@ -140,6 +140,13 @@ test('on, but standing at full power: the autothrottle is set again before it ge
   const sim = jet({ alt: 6000, ias: 190 }), T = withAT(sim), { c, logs } = make(sim); await c.order({ do: 'resume' }); await c.order({ do: 'speed', to: 190 }); await go(sim, 20); let stuck = true, top = 0; const sw = sim.sw; sim.sw = (k, x) => { if (/ENGINE_THROTTLE/.test(k)) stuck = false; return sw(k, x); };
   await go(sim, 60, () => { if (stuck) sim.s.thr = 100; top = Math.max(top, sim.s.ias); return false; }); assert.ok(!stuck && logs.some(x => /at full power/.test(x)) && top < 215 && Math.abs(sim.s.ias - 190) < 8, `${top} ${sim.s.ias} ${T.arm}`);
 });
+// Richmond, second landing: armed, but standing still at 68 power after the control test, 235 knots on the way down instead of 150
+test('on, but standing still while the speed runs away: armed again, and less power when that does not help', async () => {
+  for (const wakes of [true, false]) { const sim = jet({ alt: 6000, ias: 150 }), T = withAT(sim), { c, said, logs } = make(sim); await c.order({ do: 'resume' }); await c.order({ do: 'speed', to: 150 }); await go(sim, 30);
+    let held = 68, top = 0; const sw = sim.sw, st = sim.step; sim.sw = (k, x) => { const r = sw(k, x); if (/THROTTLE_ARM/.test(k) && x && wakes) held = null; if (/ENGINE_THROTTLE/.test(k) && held !== null) held = x * 100; return r; };
+    sim.step = dt => { st(dt); if (held !== null) sim.s.thr = held; }; await go(sim, 90, () => { top = Math.max(top, sim.s.ias); return false; });
+    const l = `${wakes} top ${top} now ${sim.s.ias} thr ${sim.s.thr} | ${logs.slice(-8).join(' | ')}`; assert.ok(logs.some(x => /stands still at/.test(x)), l); assert.ok(top < 185 && sim.s.ias < 165, l); assert.ok(!said.some(x => /moved the power|power is yours/.test(x)), `${l} ${said.join()}`); }
+});
 test('a speed the jet drops is set again, the captain\'s speed knob wins, and each call comes once', async () => {
   const sim = jet({ alt: 6000, ias: 160 }); sim.shows = true; const T = withAT(sim), { c, said } = make(sim); await c.order({ do: 'resume' }); await c.order({ do: 'speed', to: 150 }); await go(sim, 1); T.spd = 165; await go(sim, 40);
   assert.equal(T.spd, 150); assert.ok(Math.abs(sim.s.ias - 150) < 6, `${sim.s.ias}`); T.spd = 180; await go(sim, 60);
