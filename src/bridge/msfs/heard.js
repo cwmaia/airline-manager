@@ -28,6 +28,7 @@ const JET = [
   // the speed of the flight plan, true airspeed; and the one thing in the start that stays with the captain
   [/^(?:(?:set|fly|go to|maintain|hold|use|back to) )?(?:the |our )?(?:cruise|cruising) speed$/, () => ({ do: 'cruise_speed' })],
   [/^(?:start|start up) (?:the |our |your )?engines?$|^engines? start$/, () => ({ do: 'engine_start' })],
+  [/^(?:(?:you )?(?:hold|keep|set|give me|take)(?: the| our)? )?(?:taxi|taxi speed|taxiing)(?: (?:please|now|mode|speed))*$|^(?:let's|start|ready to|start the) taxi(?:ing)?$|^clean (?:up(?: the (?:jet|plane|aircraft))?|(?:the jet|it|us|her|the plane) up)$/, () => ({ do: 'taxi' })],
   [/^(?:test|check|feel) (?:the |your )?(?:controls|hands)$/, () => ({ do: 'feel' })],
   [/^(?:i(?:'ve got| have| got|'ll take| take)(?: the| my)?|my) (?:power|throttle|thrust)$/, () => ({ do: 'my_power' })],
 ];

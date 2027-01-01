@@ -222,6 +222,15 @@ test('the words of air traffic control, as a captain passes them on', () => {
 });
 
 // the jet's own autothrottle, as we met it: only its switches move the lever, and moving the slider switches it off
+test('taxi: cleaned up after a landing, 18 knots, slower in a turn, and the lever or my controls end it', async () => {
+  const make3 = async () => { const sim = jet({ alt: 1999, ias: 20, flap: 2, gear: 1, thr: 0, phys: { me: 1, lr: 1 } }); withAT(sim); sim.s.ground = 1; sim.s.prk = 0; sim.s.alt = 2000; const a = make(sim), h = sim.step; a.top = 0; a.turn = 0; /* at Richmond 10 power held 8 knots, and it slowed by half a knot a second from 12 at idle */ sim.step = dt => { const v = sim.s.ias; h(dt); sim.s.gs = sim.s.ias = Math.max(0, v + ((sim.s.thr - 10) * 0.05 - ((sim.s.bL ?? 0) + (sim.s.bR ?? 0)) * 3.5 - sim.s.prk * 9) * dt); if (a.turn) sim.s.hdg = (sim.s.hdg + a.turn * dt) % 360; a.top = Math.max(a.top, sim.s.gs); }; await go(sim, 1); a.c.flew = true; return { ...a, sim, a }; };
+  const { sim, c, said, a } = await make3(), l = () => `${sim.s.gs} thr ${sim.s.thr} top ${a.top} | ${said.join(' | ')}`;
+  assert.ok((await c.order({ do: 'heard', text: 'taxi' })).ok); await go(sim, 40); assert.equal(sim.s.flap, 0, l()); assert.ok(Math.abs(sim.s.gs - 18) < 2.5 && a.top < 24, l());
+  a.turn = 9; await go(sim, 25); assert.ok(sim.s.gs < 14 && sim.s.gs > 6, l()); a.turn = 0; await go(sim, 25); assert.ok(Math.abs(sim.s.gs - 18) < 2.5, l());
+  assert.ok((await c.order({ do: 'stop' })).ok); await go(sim, 25); assert.ok(sim.s.gs < 1 && sim.s.prk === 1 && said.some(x => /^Stopped/.test(x)), l());
+  const b = await make3(); await b.c.order({ do: 'taxi' }); await go(b.sim, 10); b.sim.s.thr = 80; await go(b.sim, 3); assert.ok(b.said.includes('Your power, captain.') && b.sim.s.thr === 80, b.said.join());
+  const d = await make3(); d.c.flew = false; d.sim.s.flap = 1; await d.c.order({ do: 'taxi' }); await go(d.sim, 5); assert.equal(d.sim.s.flap, 1); assert.ok((await d.c.order({ do: 'my_controls' })).ok); const n = d.sim.s.thr; d.sim.s.thr = 30; await go(d.sim, 3); assert.equal(d.sim.s.thr, 30, `${n}`);
+});
 function withAT(sim) {
   const sw = {}, st = sim.step, ev = sim.event; let spd = 150, arm = 0, plan = false, slow = 0, jump = null; const wrote = [];
   sim.hasSwitch = () => true; sim.swRead = async k => (/AUTOTHROTTLE_ARM/.test(k) ? arm : sw[k] ?? 0);
