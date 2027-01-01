@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crew</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;600;700&family=Press+Start+2P&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/hub.css">
+<style>
+  .hero .t{position:static;padding:16px}
+  main{padding-top:20px;gap:20px;max-width:760px}
+  .pills{display:flex;flex-wrap:wrap;gap:8px}
+  .pill{border:3px solid var(--line);padding:2px 10px;font-weight:600;font-size:15px;background:var(--bg)}
+  .pill.ok{background:var(--ok);color:#fff}.pill.bad{background:var(--bad);color:#fff}
+  #talk{width:100%;min-height:84px;font-size:24px;touch-action:none;user-select:none}
+  #talk.on{background:var(--ok);color:#fff}
+  #log{max-height:320px}
+  #log .you b{color:var(--acc)}
+  form.say{display:flex;gap:10px;margin-top:12px}form.say input{flex:1}
+  #logbook li{display:flex;gap:10px;justify-content:space-between;align-items:start}
+  .checks li{padding:4px 0}
+  .dev{display:flex;gap:10px;align-items:end}.dev label{flex:1;min-width:0}.dev select{width:100%}
+  #level,#live{width:100%;height:16px;margin-top:12px;accent-color:var(--ok)}
+  .msg{min-height:1.5em;font-weight:600}
+</style>
+</head>
+<body>
+<header class="hero"><div class="t"><h1>Crew</h1><p>Claude in the cockpit. Say what you need: I do it, or say why not.</p></div></header>
+<main>
+  <section aria-label="Talk">
+    <div class="pills" id="pills" role="status"></div>
+    <p class="note" id="plan"></p>
+    <button id="talk" class="p">Hold to talk</button>
+    <meter id="live" aria-label="Your voice" min="0" max="1" value="0"></meter>
+    <p class="msg" id="heard" role="status"></p>
+    <p class="note" id="hint">Hold this button or the space bar here, or your talk key while the simulator is in front.</p>
+    <form class="say" id="type"><input id="text" aria-label="Type a question" placeholder="Or type a question" autocomplete="off" maxlength="1000"><button>Ask</button></form>
+  </section>
+  <section aria-labelledby="lh"><div class="head"><h2 id="lh">Intercom</h2><span class="note" id="speed"></span></div><ul class="log" id="log" aria-live="polite"></ul></section>
+  <section id="checkbox" hidden aria-labelledby="ch"><div class="head"><h2 id="ch">Last check</h2></div><ul class="log checks" id="checks"></ul></section>
+  <section aria-labelledby="dh">
+    <div class="head"><h2 id="dh">Sound</h2><span class="note">Remembered on this PC</span></div>
+    <div class="dev"><label>Microphone<select id="micDevice"></select></label><button type="button" class="g" id="testMic">Test</button></div>
+    <div class="dev" style="margin-top:12px"><label>Speaker<select id="outDevice"></select></label><button type="button" class="g" id="testOut">Test</button></div>
+    <meter id="level" aria-label="Microphone level" min="0" max="1" value="0"></meter>
+    <p class="msg" id="soundMsg" role="status"></p>
+  </section>
+  <section aria-labelledby="mh"><div class="head"><h2 id="mh">Logbook</h2><span class="note">What I remember between flights</span></div><ul class="log" id="logbook"></ul></section>
+  <section aria-labelledby="sh">
+    <div class="head"><h2 id="sh">Settings</h2><button class="g s" id="reload" type="button">Load SimBrief plan</button></div>
+    <form id="keyform">
+      <label>Anthropic API key<input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-..."></label>
+      <p class="note">Saved only on this PC, in your own user folder. It is sent only to Anthropic and never shown again.</p>
+      <div class="acts"><button>Save key</button><button type="button" class="g" id="forget" hidden>Forget key</button></div>
+    </form>
+    <div class="grid2" style="margin-top:14px">
+      <label>Claude model<select id="model"></select></label>
+      <label>Voice<select id="voice"></select></label>
+      <label class="inline"><input type="checkbox" id="voiceOnly" style="width:auto"> Voice only: pass on my words and speak the answers, nothing of its own</label>
+      <label>How much I speak up<select id="talkative"><option value="silent">Only when I ask</option><option value="quiet">Quiet: only what matters</option><option value="normal">Normal</option><option value="chatty">Chatty</option></select></label>
+      <label>Project link<input id="project" maxlength="120" placeholder="claude.ai/code/session_..."></label>
+      <label>Talk key, works in any simulator<select id="talkKey"></select></label>
+      <label>Talk command in X-Plane<input id="talkCommand" maxlength="100"></label>
+    </div>
+    <div class="acts">
+      <label class="inline"><input type="checkbox" id="takeoffCallouts" style="width:auto"> Takeoff callouts</label>
+      <label class="inline"><input type="checkbox" id="sayCopilot" style="width:auto"> Say what I'm doing while I fly</label>
+      <label class="inline"><input type="checkbox" id="keepSound" style="width:auto"> Keep my recordings on this PC, to tune the speech recognition</label>
+    </div>
+    <p class="msg" id="msg" role="status"></p>
+  </section>
+</main>
+<script type="module" src="/talk.js"></script>
+</body>
+</html>

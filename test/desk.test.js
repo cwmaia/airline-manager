@@ -77,7 +77,7 @@ test("the crew's own words: go_around, heading with to, taxi to a gate, land on 
 });
 
 test('over the pipe: a restarted crew app finds the running flight; a second desk ends', async () => {
-  const path = join(tmpdir(), `desk-${process.pid}.sock`), started = [];
+  const path = process.platform === 'win32' ? `\\\\.\\pipe\\desk-test-${process.pid}` : join(tmpdir(), `desk-${process.pid}.sock`), started = [];
   const { server } = await serve(path, { other: () => null, start: () => { const c = Object.assign(new EventEmitter(), { connected: true, send() {} }); started.push(c); return c; } });
   const guest = () => new Promise(r => { const got = [], c = connect(path); let rest = ''; c.on('data', d => { rest += d; const l = rest.split('\n'); rest = l.pop(); got.push(...l.map(JSON.parse)); if (got.length === 1) r({ c, got }); }); });
   const a = await guest();

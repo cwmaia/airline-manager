@@ -1,0 +1,159 @@
+// Flies a Cessna 172 by hand in Flight Simulator: step(state, dt) -> controls. No simulator
+// calls here, so whole flights can be tested offline. Numbers are for the simulator only.
+//   state: lat lon alt(true ft) ialt(indicated ft) agl(ft, wheels) ias vs pitch(+up) bank(+right)
+//          hdg(true) trk(true) var(magnetic = true + var) gs(kt) ground
+export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+export const wrap = d => ((d + 540) % 360 + 360) % 360 - 180;
+const rad = Math.PI / 180, FT = 3.28084, FINAL = 7000;
+export const GAINS = { pp: 0.03, pi: 0.015, pd: 0.015, rp: 0.024, ri: 0.006, rd: 0.011, yaw: 0.06, yawd: 0.04, vapp: 68 };
+export const LIMITS = { speed: [70, 110], altitude: [1200, 10000] };
+
+export function plane2d(lat0, lon0) {
+  const ky = 111412, kx = 111412.84 * Math.cos(lat0 * rad) - 93.5 * Math.cos(3 * lat0 * rad);
+  return (lat, lon) => ({ x: (lon - lon0) * kx, y: (lat - lat0) * ky });
+}
+const off = (p, hdg, m) => ({ x: p.x + Math.sin(hdg * rad) * m, y: p.y + Math.cos(hdg * rad) * m });
+const course = (a, b) => (Math.atan2(b.x - a.x, b.y - a.y) / rad + 360) % 360;
+export function leg(a, b, p) {
+  const bx = b.x - a.x, by = b.y - a.y, len = Math.hypot(bx, by) || 1e-6, px = p.x - a.x, py = p.y - a.y;
+  return { along: (px * bx + py * by) / len, xtk: (px * by - py * bx) / len, len, crs: course(a, b) };
+}
+// "19", "01L" -> that end of the runway: { name, hdg, elev, len, thr, far } in metres on the flat map
+export function runwayEnd(airport, name, xy) {
+  const m = /^0?(\d{1,2})([LRC]?)$/i.exec(String(name).trim());
+  for (const r of m ? airport.runways : []) for (const i of [0, 1]) {
+    const [n, d] = r.names[i], side = ['', 'L', 'R', 'C'][d] ?? '';
+    if (n !== Number(m[1]) || side !== m[2].toUpperCase()) continue;
+    const hdg = (r.hdg + i * 180) % 360, c = xy(r.lat, r.lon);
+    return { name: `${String(n).padStart(2, '0')}${side}`, hdg, elev: r.elevFt, len: r.len, thr: off(c, hdg, -r.len / 2), far: off(c, hdg, r.len / 2) };
+  }
+  return null;
+}
+// The way to a 7 km final, with a downwind when we come from the wrong side.
+export function approachLegs(p, rwy) {
+  const fix = off(rwy.thr, rwy.hdg, -FINAL), g = leg(rwy.thr, rwy.far, p), out = [p];
+  const side = g.xtk >= 0 ? 90 : -90;                                                   // stay on the side we are on
+  if (g.along > -FINAL + 2000) {
+    if (Math.abs(g.xtk) < 2500) out.push(off(off(rwy.thr, rwy.hdg, clamp(g.along + 300, -FINAL, 1e5)), rwy.hdg + side, 4000));
+    out.push(off(fix, rwy.hdg + side, Math.max(4000, Math.min(Math.abs(g.xtk), 9000))));
+  } else if (Math.abs(wrap(course(p, fix) - rwy.hdg)) > 100) out.push(off(fix, rwy.hdg + side, 4000));
+  return [...out, fix, rwy.far];
+}
+
+export function createPilot({ xy, dep = null, arr = null, cruise = 2000, say = () => {}, K = { ...GAINS } }) {
+  const m = { phase: 'idle', legs: null, leg: 1, flaps: 0, t: 0, cruise, hold: null, speed: null, arr, dep, xtk: 0, td: null };
+  let ei = 0, ai = 0, ti = 0.6, st, pts, thr = null, pp, pb, ph, qf = 0, pf = 0, rf = 0, r = {};
+  const at = s => xy(s.lat, s.lon);
+  m.takeoff = () => { m.phase = 'takeoff'; m.t = 0; r = {}; thr = 0; };
+  // take over in flight; ele is where the elevator is now, thrNow the lever (0..1)
+  m.takeOver = (s, ele = 0, thrNow = 0.65) => { ei = clamp(ele, -0.5, 0.5); ai = 0; ti = thrNow; thr = thrNow; st = s.ias; pts = s.pitch; pp = undefined; if (!['climb', 'cruise', 'descent'].includes(m.phase)) m.phase = 'cruise'; if (!m.legs && !m.hold) m.hold = { hdg: s.hdg }; };
+  m.land = (rwy, s) => { m.arr = rwy; m.legs = approachLegs(at(s), rwy); m.leg = 1; m.hold = null; m.speed = null; if (m.phase === 'descent') m.phase = 'cruise'; r = {}; };
+  m.goAround = why => { m.phase = 'climb'; m.up = m.arr; m.legs = null; m.hold = { hdg: m.arr.hdg }; m.again = true; r = {}; st = undefined; say(`Going around, ${why}.`); };
+  m.heading = (hdg, turn) => { m.hold = { hdg: (hdg + 360) % 360, turn }; m.legs = null; if (m.phase === 'descent') m.phase = 'cruise'; };
+
+  m.step = (s, dt) => {
+    m.t += dt;
+    const o = {}, p = at(s), a = Math.min(1, dt / 0.12);
+    if (pp !== undefined) { qf += ((s.pitch - pp) / dt - qf) * a; pf += ((s.bank - pb) / dt - pf) * a; rf += (wrap(s.hdg - ph) / dt - rf) * a; }
+    pp = s.pitch; pb = s.bank; ph = s.hdg;
+    const pitch = (t, lim = 0.7) => { const e = t - s.pitch, u = K.pp * e + ei - K.pd * qf; if (Math.abs(u) < lim || Math.sign(e) !== Math.sign(ei)) ei = clamp(ei + K.pi * e * dt, -0.5, 0.5); return clamp(K.pp * e + ei - K.pd * qf, -lim, lim); };
+    const roll = t => { const e = t - s.bank; ai = clamp(ai + K.ri * e * dt, -0.15, 0.15); return clamp(K.rp * e + ai - K.rd * pf, -0.6, 0.6); };
+    const steer = h => clamp(wrap(h - s.hdg) * K.yaw - rf * K.yawd, -0.8, 0.8);
+    const flaps = n => { if (m.flaps !== n) { m.flaps = n; o.flaps = n; } };
+    // the wanted speed creeps to its new value and the lever moves slowly: no jerks on the throttle
+    const speed = t => { st = st === undefined ? s.ias : st + clamp(t - st, -0.6 * dt, 1.5 * dt); const e = st - s.ias; ti = clamp(ti + 0.006 * e * dt, 0.05, 1); return clamp(0.02 * e + ti, 0.1, 1); };
+    const lever = (t, rate) => { thr = thr === null ? t : thr + clamp(t - thr, -rate * dt, rate * dt); o.thr = thr; };
+    const toBank = err => clamp(err * 1.2, -20, 20);
+    const lateral = () => {
+      if (!m.legs) {
+        let e = wrap(m.hold.hdg - s.hdg);
+        if (m.hold.turn && Math.abs(e) < 25) m.hold.turn = null;
+        if (m.hold.turn) e = m.hold.turn === 'left' ? -90 : 90;
+        m.xtk = 0; m.want = m.hold.hdg; return toBank(e);
+      }
+      let g = leg(m.legs[m.leg - 1], m.legs[m.leg], p);
+      while (m.leg < m.legs.length - 1) {
+        const nx = leg(m.legs[m.leg], m.legs[m.leg + 1], p), turn = Math.min(120, Math.abs(wrap(nx.crs - g.crs))), v = s.gs * 0.5144;
+        if (g.len - g.along >= v * v / (9.81 * Math.tan(18 * rad)) * Math.tan(turn / 2 * rad) + v * 3) break;
+        m.leg++; g = nx;
+      }
+      m.xtk = g.xtk;
+      const last = m.leg === m.legs.length - 1;
+      const want = g.crs + (last ? clamp(-g.xtk * 0.08, -30, 30) : clamp(-g.xtk * 0.03, -35, 35));
+      m.want = (want + wrap(s.hdg - s.trk) + 360) % 360;                                    // as a heading, for the autopilot's bug
+      return toBank(wrap(want - s.trk));
+    };
+    const A = m.arr, last = Boolean(m.legs) && m.leg === m.legs.length - 1, base = Boolean(m.legs) && m.leg === m.legs.length - 2;
+    const aim = A && off(A.thr, A.hdg, 220), dist = last ? -leg(aim, A.far, p).along : Infinity;
+    m.dist = last ? dist : null;
+
+    if (m.phase === 'takeoff') {
+      const D = m.dep, g = leg(D.thr, D.far, p); m.xtk = g.xtk;
+      lever(1, 0.25); o.ail = clamp(-s.bank * 0.02, -0.3, 0.3); o.rud = steer(D.hdg - clamp(g.xtk * 0.6, -6, 6)); o.ele = 0;
+      let no = null;
+      if (s.ias < 55) { if (m.t > 25) no = 'the speed is not coming'; }
+      else {
+        if (!r.rot) { r.rot = m.t; r.p0 = s.pitch; pts = s.pitch; say('Rotate.'); }
+        pts += clamp(8 - pts, -4 * dt, 4 * dt); o.ele = pitch(pts, 0.5);
+        if (s.ground && m.t - r.rot > 3 && s.pitch < r.p0 + 1) no = 'the nose does not come up';
+      }
+      if (s.ground && Math.abs(g.xtk) > 12) no = 'we are off the centreline';
+      if (s.ground && g.along > g.len * 0.65) no = 'the runway is running out';
+      if (no) { m.phase = 'abort'; say(`Stopping, ${no}.`); }
+      else if (!s.ground && s.agl > 25) { m.phase = 'climb'; m.up = D; m.again = false; }
+    } else if (m.phase === 'abort' || m.phase === 'rollout') {
+      const R = m.phase === 'abort' ? m.dep : A, g = leg(R.thr, R.far, p); m.xtk = g.xtk; thr = 0; o.thr = 0;
+      o.ele = 0.05; o.ail = clamp(-s.bank * 0.03, -0.3, 0.3); o.rud = steer(R.hdg - clamp(g.xtk * 0.5, -5, 5));
+      if (m.phase === 'abort' || (s.gs < 45 && m.t - r.down > 2)) o.brake = m.phase === 'abort' ? 0.7 : 0.35;
+      if (s.gs < 1) { m.phase = 'parked'; o.brake = 0; o.park = 1; o.ele = 0; o.ail = 0; o.rud = 0; }
+    } else if (['climb', 'cruise', 'descent'].includes(m.phase)) {
+      let bank, pt;
+      if (m.phase === 'climb' && m.up && s.agl < 500) bank = clamp(wrap(m.up.hdg - s.trk) * 1.2, -10, 10);
+      else {
+        if (m.phase === 'climb' && m.up) { m.up = null; if (A && (m.again || !m.hold)) { m.legs = approachLegs(p, A); m.leg = 1; m.hold = null; m.again = false; } else if (!m.hold) m.hold = { hdg: s.hdg }; }
+        bank = lateral();
+      }
+      const low = m.low = Boolean((base || last) && A), target = low ? A.elev + 1170 : m.cruise, height = low ? s.alt : s.ialt;
+      const gp = A ? A.elev + Math.max(0, dist) * Math.tan(3 * rad) * FT : Infinity;
+      if (m.phase === 'climb') {
+        lever(1, 0.5); pt = clamp(7 + (s.ias - 76) * 0.4, 2, 11);
+        if (s.agl > 400) flaps(0); else if (m.flaps > 1 && s.vs > 200) flaps(1);
+        if (height > target - 120) { m.phase = 'cruise'; ti = 0.75; st = s.ias; }
+      }
+      if (m.phase === 'cruise') {
+        const e = target - height, vt = clamp(e * 4, -500, 500);
+        pt = clamp(1 + (vt - s.vs) * 0.006 + clamp(e * 0.01, -2, 2), -6, 9);
+        lever(speed(low ? 82 : m.speed ?? 95), 0.05);
+        if (low && s.ias < 98) flaps(Math.max(m.flaps, 1)); else if (!low) flaps(0);
+        if (last && Math.abs(m.xtk) < 400 && gp < s.alt + 60) { m.phase = 'descent'; r.pi = 0; }
+      }
+      if (m.phase === 'descent') {
+        const e = gp - s.alt, vt = clamp(-s.gs * 101.27 * Math.tan(3 * rad) + clamp(e * 5, -300, 350), -900, 200);
+        r.pi = clamp((r.pi ?? 0) + (vt - s.vs) * 0.0006 * dt, -5, 5); pt = clamp(r.pi + (vt - s.vs) * 0.006, -7, 7);
+        lever(speed(dist < 6000 ? K.vapp : 80), 0.08);
+        if (s.ias < 100) flaps(Math.max(m.flaps, 1)); if (dist < 6500 && s.ias < 84) flaps(Math.max(m.flaps, 2)); if (dist < 4000 && s.ias < 80) flaps(3);
+        const above = s.alt - A.elev;
+        if (above < 300 && above > 60) {
+          const bad = Math.abs(m.xtk) > 20 ? 'not on the centreline' : Math.abs(s.alt - gp) > 90 ? 'not on the glide path' : s.ias < 56 || s.ias > 85 ? 'the speed is off' : Math.abs(s.bank) > 15 ? 'too much bank' : null;
+          r.bad = bad ? (r.bad ?? 0) + dt : 0; if (r.bad > 1.5) m.goAround(bad);
+        }
+        // height above the field as well: roofs under the approach also count as ground
+        if (m.phase === 'descent' && s.agl < 22 && above < 60) { m.phase = 'flare'; r.thr = thr; }
+      }
+      if (s.ias < 68 && m.phase !== 'descent') pt = Math.min(pt, 1 + (s.ias - 60) * 0.5);        // never pull into a stall
+      pts = pts === undefined ? s.pitch : pts + clamp(pt - pts, -3 * dt, 3 * dt);
+      o.ele = pitch(m.phase === 'descent' ? pt : pts); if (m.phase === 'descent') pts = pt;
+      o.ail = roll(bank); o.rud = clamp(s.bank * 0.003, -0.1, 0.1);
+    } else if (m.phase === 'flare') {
+      const g = leg(A.thr, A.far, p), vt = -clamp(50 + s.agl * 14, 50, 330), low = s.agl < 10; m.xtk = g.xtk;
+      r.fp = clamp((r.fp ?? s.pitch) + (vt - s.vs) * 0.012 * dt, s.agl < 4 ? 1 : -4, 9);
+      o.ele = pitch(clamp(r.fp + (vt - s.vs) * 0.01, -4, 10)); thr = r.thr * clamp((s.agl - 2) / 14, 0, 1); o.thr = thr;
+      o.ail = roll(low ? clamp(-g.xtk * 0.5 - wrap(s.trk - A.hdg) * 1.2, -6, 6) : clamp(wrap(A.hdg - clamp(g.xtk * 0.3, -6, 6) - s.trk) * 1.2, -10, 10));
+      o.rud = low ? steer(A.hdg) : 0;
+      if (s.ground) { m.phase = 'rollout'; r.down = m.t; m.td = { fpm: Math.round(-s.vs), xtk: +g.xtk.toFixed(1), past: Math.round(g.along) }; }
+      else if (g.along > g.len * 0.45) m.goAround('we floated too far');
+    }
+    return o;
+  };
+  return m;
+}

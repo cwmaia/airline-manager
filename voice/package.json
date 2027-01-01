@@ -1,0 +1,7 @@
+{
+  "name": "crew-voice",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Speech in and out for the talking crew, on this PC's processor. Installed only by npm run talk:setup.",
+  "dependencies": { "sherpa-onnx-node": "1.13.8" }
+}

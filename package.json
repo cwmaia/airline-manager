@@ -4,16 +4,21 @@
   "private": true,
   "description": "Sim-agnostic airline management game server with a pixel-art web hub. AFK Air flies here.",
   "type": "module",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node --no-warnings=ExperimentalWarning src/server.js",
     "dev": "TIME_SCALE=60 node --no-warnings=ExperimentalWarning src/server.js",
     "test": "node --no-warnings=ExperimentalWarning --test test/*.test.js",
     "import-airports": "node scripts/import-airports.mjs",
     "crew": "node --no-warnings=ExperimentalWarning scripts/crew.mjs",
-    "jet": "node --no-warnings=ExperimentalWarning scripts/xplane-jet.mjs"
+    "jet": "node --no-warnings=ExperimentalWarning scripts/xplane-jet.mjs",
+    "talk": "node --no-warnings=ExperimentalWarning scripts/talk.mjs",
+    "talk:setup": "node scripts/talk-setup.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.21.0"
+    "@anthropic-ai/sdk": "^1.21.0",
+    "node-simconnect": "^4.2.1"
   }
 }

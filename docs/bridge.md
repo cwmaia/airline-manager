@@ -98,6 +98,35 @@ Speed follows the game clock, so at `TIME_SCALE=2` the C172 flies at twice its s
 
 `npm run crew` starts the crew room on http://localhost:8090 (127.0.0.1 only). Settings (SimBrief username or pilot ID, career service, X-Plane folder and web API, aircraft) are saved in `~/.afk-crew/settings.json` (override with `CREW_SETTINGS`); no passwords are stored. "Fetch latest SimBrief plan" downloads the OFP as JSON, and "Send to X-Plane" writes `Output/FMS plans/<FROM><TO>.fms` and sets fuel and payload, only while the aircraft is parked.
 
+### Talking crew
+
+`npm run talk` (or double-click `talk.cmd`) puts Claude in the cockpit: it listens, answers, calls out and does what the captain asks, in a window on http://localhost:8091 (127.0.0.1 only).
+
+Once: `npm run talk:setup` installs the speech engine in `voice/` and two models (about 800 MB, checksums pinned) in `~/.afk-crew/models`. For a talk button in X-Plane, copy `voice/afk-crew.lua` into FlyWithLua's `Scripts` folder and bind "Talk to the crew (hold)". The Anthropic API key is entered in the window and kept in `~/.afk-crew/claude-key`; the page never gets it back.
+
+It joins whichever simulator is running. Each one is a `cockpit.js` with the same few things (readings, small orders, the program that flies), and nothing in `src/crew/voice` knows more about it:
+
+- `src/bridge/xplane/cockpit.js`: X-Plane's web API. The checklists, cabin callouts and small orders are for the Zibo 737.
+- `src/bridge/msfs/cockpit.js`: Microsoft Flight Simulator, through the copilot program that flies there (see "Flight Simulator").
+
+The captain can repeat what a controller said: "tower says turn left heading 270, descend 2,000". Plain instructions become orders at once and are read back; the rest goes through Claude. The crew does not hear or see ATC itself. The talk key (right Ctrl, or another in the settings) works while the simulator is in front; `src/crew/voice/key.js` asks Windows about that one key only.
+
+- `src/bridge/xplane/watch.js` turns dataref names into plain values. A value that can't be read is left out.
+- `src/crew/voice/checks.js` holds the checks as plain functions: `pushCheck(state, plan)`, `takeoffCheck`, `cabinCheck(state, fieldFt)`, `stableCheck`. Items are `{ id, ok, say, fix }` where `ok` is `true`, `false` or `null` for "couldn't be checked"; never treat `null` as a pass.
+- `src/crew/voice/callouts.js` makes the spoken callouts from fixed rules, so they work without Claude or the internet.
+- `src/crew/voice/initiative.js` decides when the crew speaks up unasked. Fixed rules pick the moment and the tasks, and watch until each task is done; Claude finds the words. Nothing during takeoff, landing or below 3,000 ft above the ground (1,500 ft on a circuit without a plan).
+- `src/crew/voice/memory.js` gives Claude its knowledge at every start: `src/crew/voice/handbook.md` (lessons for everyone), `~/.afk-crew/handbook.md` (about the captain and career, never in the repository) and the logbook `~/.afk-crew/logbook.jsonl`, which the crew writes. New lessons go in a handbook; anything safety-critical also becomes a check in `checks.js`.
+- `src/crew/voice/vocabulary.js` tells the speech recognition what to expect: cockpit words, and the names of airports near the aircraft and on the route.
+- `src/crew/voice/orders.js` is the fixed list of what can be ordered by voice, with limits. Plain phrases ("flaps five", "heading two seven zero") are understood there without Claude; the rest goes through Claude's `order` tool, which works only when the captain has just spoken. Takeoff, taxi and landing elsewhere are read back and wait for a spoken yes, which only the captain can give. Stop, go around and "my controls" never wait.
+- `src/bridge/xplane/hands.js` does the small things itself (lights, flaps, gear, autopilot windows) and reads them back. While the copilot program is at work it touches only lights.
+- `src/crew/voice/copilot.js` sends the rest to the copilot program over its pipe (see "Orders"), starts it when needed and finds it again after a restart.
+- `src/crew/voice/notebook.js` links the app to the project. The notebook is a private git repository cloned to `~/.afk-crew/notebook` with `handbook.md`, `logbook.jsonl` and `answers/`; without it the handbook and logbook stay in `~/.afk-crew`. `ask_project` sends a question with `claude -p --cloud <session>` (the PC's own Claude Code login) and the answer comes back as `answers/<id>.md`. A file in `say/` is spoken once, and `conversation.jsonl` records what was said in the cockpit.
+- One voice with the chat: a Claude session on the PC that coaches in the chat sends the same words to `POST http://localhost:8091/api/talk/say` (`{"text": "..."}`, JSON), and they are spoken at once. From elsewhere, use a file in `say/`. `now.md` in the notebook holds what the chat and the captain agreed on for the current flight; Claude gets it with the next question after each change. The notebook is synced every five seconds while a simulator is connected, both ways. For ten minutes after that the crew starts nothing by itself. "Only when I ask" in the settings keeps it quiet until the captain talks to it; only what it is told to say, cabin warnings and important news from the flying program get through.
+- Voice only (`voiceOnly` in the settings, on by default): the app is a radio between the captain and Claude. It starts nothing, asks nothing and never calls Claude. A flying program for Flight Simulator that lists `heard` in `can` gets everything the captain says as `{"do":"heard","text":"..."}`, and decides what it means. Words that are no flight command it answers with `{"pass":true}`: the app then sends and says nothing. They stay in `conversation.jsonl`, where whoever flies reads them and answers, so each message gets one answer. Without a flying program they go to the project (`claude -p --cloud <session>`) and the app speaks `answers/<id>.md` when it arrives. The program can use `hearOrders`, `isStop` and `yesOrNo` for plain orders. Its answers and `say` events are spoken word for word. The program should send each line one way only: over the pipe or to `/api/talk/say`, not both. The app has a few fixed lines of its own: "Say again, captain?", "That did not get through to Claude.", "The flying program has stopped.", "No flying program is running." and when an order is not taken or not answered. "Sent to Claude." and "No answer yet to: ..." are only written in the window. An answer file with just `-` closes the question without a word. In X-Plane plain orders are carried out as before and the rest goes to the project.
+- Another program can have lines spoken by appending `{"t": <ms>, "text": "..."}` lines to `~/.afk-crew/copilot-feed.jsonl`.
+
+The Sound section of the window picks the microphone and the speaker separately, with a test for each, and remembers them on the PC. If a chosen device is unplugged, the Windows default is used until it comes back. So that the crew does not hear itself through speakers, only urgent callouts are spoken while the talk button is held.
+
 ### Airliners: Boeing 737-800 and Airbus A330-300
 
 `scripts/xplane-jet.mjs` flies X-Plane's own two airliners from a SimBrief plan, and also the freeware Zibo 737-800X, which has its own buttons and flight computer (`zibo.js`; no files of the add-on are kept here).
@@ -167,3 +196,30 @@ Every order `{id, do, ...}` gets `{id, ok, say}`. News: `{event: "say", say}`,
 
 Flaps, gear and engines are refused: the copilot moves flaps and gear itself. It goes no lower
 than the plan's cruise altitude or 10,000 ft, whichever is lower, because it has no map of the hills.
+
+### Flight Simulator
+
+The copilot program for Microsoft Flight Simulator owns the connection to the simulator. It opens a named pipe with `openLine` from `src/bridge/msfs/line.js` (`\\.\pipe\afk-copilot-msfs`, or `MSFS_COPILOT_PIPE`), and the talking crew joins it. `line.js` has no dependencies.
+
+```js
+const line = await openLine({
+  hello: { aircraft: 'Cessna 172', can: ['heading', 'altitude', 'speed', 'land', 'status'], limits: { speed: [60, 140], altitude: [500, 13000], flaps: [0, 10, 20, 30] } },
+  onOrder: async o => ({ ok: true, say: 'Turning' }),
+});
+line.readings({ simTime, lat, lon, altFt, aglFt, iasKt, gsKt, vsFpm, headingMag, onGround, paused, engines: [true] });
+line.state(true, 'cruise');
+line.say('Turning final');
+```
+
+- Send `readings` two to ten times a second. Other names: `windKt`, `windDir`, `fuelKg`, `massKg`, `flaps`, `gear`, `parkingBrake`, `beacon`, `autopilot`, `selAltFt`, `selHeading`, `selSpeed`. Leave out what can't be read, so that it counts as unknown. After three seconds of silence the crew stops trusting the old ones.
+- Orders are those under "Orders", plus `turn: "left"` or `"right"` with a heading: turn that way or refuse. Only what is in `can` is sent, and always `stop`, `go_around` and `my_controls`. Answer within three seconds with what was started, not when it is finished.
+- `limits` only keeps misheard numbers out. The program itself must refuse what is unsafe: ground, stall, too much bank or wind.
+- `my_controls`: the captain may have no yoke, so leave the aircraft's own autopilot holding it, or pause the simulator.
+
+#### The Cessna 172 copilot
+
+`scripts/msfs-copilot.mjs` flies the Cessna 172 G1000 in Microsoft Flight Simulator 2024 through `node-simconnect` (LGPL, no simulator SDK files). It touches nothing until an order comes. Add `--joystick` only when the captain really has one connected: without it, "my controls" in the air leaves the autopilot flying or pauses the simulator.
+
+- `sim.js` is the connection, `pilot.js` the flying (no simulator code), `copilot.js` the orders, the autopilot and the handover. `test/msfs.test.js` flies whole trips against a rough model.
+- `takeoff` works only when lined up, engine running, with a wind it can handle; `resume` in the air means "you have control". `--order '{"do":"nav"}'` asks the aircraft's autopilot to follow the G1000's flight plan (not tried in flight yet).
+- Limits: no map of the hills (it climbs when the ground is within 600 ft), no taxiing yet, runways without displaced thresholds, wind known only where the aircraft is.
