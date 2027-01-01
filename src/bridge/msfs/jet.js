@@ -178,7 +178,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
       try {
         const a = await sim.airport(o.airport), r = runwayEnd(a, o.runway, xy); if (!r) return no(`I find no runway ${digits(o.runway)} there.`);
         if (r.len < Y.minRunway) return no('That runway is too short for this jet.');
-        const w = wrap(s.wd - r.hdg) * rad; if (Math.abs(s.agl) < 4000 && Math.cos(w) * s.wv < -10) return no('The wind is too much from behind on that runway.');
+        const w = wrap(s.wd - r.hdg) * rad; if (Math.abs(s.agl) < 1000 && Math.cos(w) * s.wv < -10) return no('The wind is too much from behind on that runway.');   // only near the ground: at 2500 feet over Nassau it was 17 knots, on the runway 8
         const p = pos(), ff = off(r.thr, r.hdg, -9 * NM), g = leg(r.thr, r.far, p), pts = [];
         const wrong = g.along > -7 * NM || Math.abs(wrap(course(p, ff) - r.hdg)) > 100;
         if (wrong) { const side = g.xtk >= 0 ? 90 : -90; if (g.along > -4 * NM && Math.abs(g.xtk) < 2 * NM) pts.push(off(off(r.thr, r.hdg, Math.max(g.along, -2 * NM)), r.hdg + side, 2.6 * NM)); pts.push(off(ff, r.hdg + side, 2.6 * NM)); } else pts.push(ff);
@@ -505,7 +505,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     teach(); systems(); if (c.ease) { const q = 1 - (s.t - c.ease.t) / 4; if (c.mode !== 'fly' || stick.held) c.ease = null; else { sim.set('ELEVATOR POSITION', 'position', Math.max(0, q) * c.ease.ele); if (q <= 0) c.ease = null; } }
     if (c.mode === 'hand' || c.mode === 'feel') { if (s.t < last) last = s.t; (c.mode === 'hand' ? landing : feeling)(); }
     if (s.ground && s.gs < 20) c.slowed = true; else if (!s.ground || s.thr > 60) c.slowed = false;
-    if (s.ground && c.slowed && s.gs > 30 && s.eng > 0.5 && every('taxi', 8)) say('Taxi speed.');
+    if (s.ground && c.slowed && s.gs > 25 && s.eng > 0.5 && s.thr < 60 && every('taxi', 12)) say(`Slow down, ${Math.round(s.gs)} knots.`, true);   // the career takes points above 30 or so
+    // taken over after the takeoff with flaps fifty still out: nobody else puts them up
+    if (c.mode === 'fly' && !app && c.pilot.phase === 'cruise' && s.flap > 0.5 && s.agl > 800 && s.ias > Y.slow + 25 && every('flapsUp', 5)) { sim.sw?.('SF50_HANDLING_FLAP_SELECTOR', 0); once('flapsUp', 'Flaps up.'); }
     if (taxi) rolling(); if (c.mode === 'off') { if (s.ground && s.ias > 90 && s.thr > 50 && !flewIt) once('rotate', 'Rotate.'); last = s.t; seen = now(); return; }
     dt = s.t - last; if (dt < 0) { last = s.t; return; } if (dt < 0.25) { if (dt > 0) tick = 1; return; }
     // after a pause: first look, then touch. Controls left turned while the autopilot has it are centred.

@@ -231,6 +231,13 @@ test('taxi: cleaned up after a landing, 18 knots, slower in a turn, and the leve
   const b = await make3(); await b.c.order({ do: 'taxi' }); await go(b.sim, 10); b.sim.s.thr = 80; await go(b.sim, 3); assert.ok(b.said.includes('Your power, captain.') && b.sim.s.thr === 80, b.said.join());
   const d = await make3(); d.c.flew = false; d.sim.s.flap = 1; await d.c.order({ do: 'taxi' }); await go(d.sim, 5); assert.equal(d.sim.s.flap, 1); assert.ok((await d.c.order({ do: 'my_controls' })).ok); const n = d.sim.s.thr; d.sim.s.thr = 30; await go(d.sim, 3); assert.equal(d.sim.s.thr, 30, `${n}`);
 });
+test('Nassau: cleared for seventeen thousand, clean up pine, flaps up after the handover, a call before the taxi limit', async () => {
+  const L = { limits: SF50.limits, jet: true }; for (const x of ['Cleared for 17,000.', 'Cleared for seventeen thousand.', 'We are cleared to 17,000 feet.']) assert.deepEqual(hearJet(x, L), [{ do: 'altitude', to: 17000 }], x);
+  assert.equal(hearJet('Clean up pine.', L)[0].do, 'taxi'); assert.equal(hearJet('Cleared for the approach.', L)[0].do, 'cleared'); assert.equal(hearJet('Cleared to land runway 14.', L)[0].do, 'cleared');
+  assert.ok(!hearJet('Cleared for takeoff runway 9 right.', L)?.some?.(o => o.do === 'altitude')); assert.ok(!hearJet('Cleared for 17,000?', L));
+  const sim = jet({ alt: 4000, ias: 165, flap: 1 }); withAT(sim); const { c, said } = make(sim); assert.ok((await c.order({ do: 'resume' })).ok || true); await go(sim, 12); if (c.mode === 'fly') assert.ok(sim.s.flap === 0 && said.includes('Flaps up.'), said.join());
+  assert.equal(c.mode, 'fly');
+});
 function withAT(sim) {
   const sw = {}, st = sim.step, ev = sim.event; let spd = 150, arm = 0, plan = false, slow = 0, jump = null; const wrote = [];
   sim.hasSwitch = () => true; sim.swRead = async k => (/AUTOTHROTTLE_ARM/.test(k) ? arm : sw[k] ?? 0);

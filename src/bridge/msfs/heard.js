@@ -28,7 +28,7 @@ const JET = [
   // the speed of the flight plan, true airspeed; and the one thing in the start that stays with the captain
   [/^(?:(?:set|fly|go to|maintain|hold|use|back to) )?(?:the |our )?(?:cruise|cruising) speed$/, () => ({ do: 'cruise_speed' })],
   [/^(?:start|start up) (?:the |our |your )?engines?$|^engines? start$/, () => ({ do: 'engine_start' })],
-  [/^(?:(?:you )?(?:hold|keep|set|give me|take)(?: the| our)? )?(?:taxi|taxi speed|taxiing)(?: (?:please|now|mode|speed))*$|^(?:let's|start|ready to|start the) taxi(?:ing)?$|^clean (?:up(?: the (?:jet|plane|aircraft))?|(?:the jet|it|us|her|the plane) up)$/, () => ({ do: 'taxi' })],
+  [/^(?:(?:you )?(?:hold|keep|set|give me|take)(?: the| our)? )?(?:taxi|taxi speed|taxiing)(?: (?:please|now|mode|speed))*$|^(?:let's|start|ready to|start the) taxi(?:ing)?$|^clean (?:up(?: \w+){0,2}|(?:the jet|it|us|her|the plane) up)$/, () => ({ do: 'taxi' })],
   [/^(?:test|check|feel) (?:the |your )?(?:controls|hands)$/, () => ({ do: 'feel' })],
   [/^(?:i(?:'ve got| have| got|'ll take| take)(?: the| my)?|my) (?:power|throttle|thrust)$/, () => ({ do: 'my_power' })],
 ];
@@ -60,7 +60,7 @@ export function hearJet(text, { limits = {}, asked = false, low = false, alt = n
   // an altitude the radio half understood ("December maintained ten thousand", "Descent to 8,000 now", "The 11,000"):
   // with "maintain", "climb" or "descent" in it it is the clearance passed on, a bare one is asked back at once
   if (jet && !/\?\s*$/.test(text) && !/\b(?:not|don't|speed|heading|knots|degrees|when|why|after|before|until)\b/.test(t) && t.split(' ').length <= 9) {
-    const half = t.match(/^(?:.{0,24}\b)?(?:maintain(?:ed|ing|s)?|(?:descent|descending|descend|climbing|climb) (?:down |up )?to|(?:descent|descending|climbing)) (.+?)(?: now| please| feet now)?$/), bare = !half && t.match(/^(?:the |to |okay |ok |and )?(.+?)(?: feet)?$/), a = half ?? bare, q = a && hearOrders(`climb to ${a[1]}`, limits);
+    const half = t.match(/^(?:.{0,24}\b)?(?:maintain(?:ed|ing|s)?|(?:descent|descending|descend|climbing|climb) (?:down |up )?to|(?:descent|descending|climbing)|(?:we're |we are )?cleared (?:for|to)) (\S.+?)(?: now| please| feet now)?$/), bare = !half && t.match(/^(?:the |to |okay |ok |and )?(.+?)(?: feet)?$/), a = half ?? bare, q = a && hearOrders(`climb to ${a[1]}`, limits);
     if (q?.length === 1 && q[0].do === 'altitude') return [half ? q[0] : { do: 'ask_altitude', to: q[0].to }];
   }
   const m = t.match(LAND); if (m) return [{ do: 'land', runway: m[1].padStart(2, '0') + ({ left: 'L', right: 'R', center: 'C', centre: 'C' }[m[2]] ?? '') }];
