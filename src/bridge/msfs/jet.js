@@ -215,7 +215,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     let want = null;
     // NAV or APR pressed by the captain stays pressed. HDG gives the steering back to us, and so does any order.
     if (s.apH) { if (hand) { say('Heading mode. I steer again.'); mineAgain(); } hadH = true; }
-    else if (!hand && hadH && !app?.tries && (s.apr || s.apN) && !(s.apr && app?.ok && app.stage === 'final' && app.ils)) { hand = s.apr ? 'apr' : 'nav'; log(`${hand} pressed by the captain`); say(`You pressed ${hand === 'apr' ? 'approach' : 'nav'}. I leave it on. Say resume for my route.`); }
+    // an armed NAV comes on by itself when we cross the GPS line (Lynchburg, it turned us north), and looks the same as a press: so back to my heading without a word, and when it is on again soon after, the captain wants it
+    else if (!hand && hadH && !s.apr && s.apN && s.t - (at.navOff ?? -1e9) > 45) { at.navOff = s.t; hadH = false; log('NAV came on, back to heading mode'); }
+    else if (!hand && hadH && !app?.tries && (s.apr || s.apN) && !(s.apr && app?.ok && app.stage === 'final' && app.ils)) { hand = s.apr ? 'apr' : 'nav'; log(`${hand} mode stays on`); say(hand === 'apr' ? 'Approach mode is on.' : 'Following the G P S line. Say resume for my route.'); }
     else if (hand && !s.apr && !s.apN) mineAgain();
     if (low) { if (s.agl >= 1000 && Math.abs(bank()) < 8) low = null; else { if (every('steer', 1)) setBug(low.hdg); if (!s.apH && every('hdgMode', 3)) sim.event('AP_PANEL_HEADING_HOLD'); return; } }
     if (nav?.hdg !== undefined) {
@@ -264,7 +266,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     return false;
   }
   // the jet puts its own rate in when the mode comes on, and sometimes later (Atlanta: 14,000 ft kept with 11,000 selected), so look at the rate it has
-  const vsMode = v => { if (s.apV && sent.vs !== undefined && Math.abs(s.vsv - sent.vs) > 150 && s.t - (at.vs ?? -9) > 1.5) sent.vs = undefined; setVs(v); if (!s.apV && every('vsMode', 3)) { sent.vs = undefined; sim.event('AP_PANEL_VS_HOLD'); setVs(v); if ((c.vsTries = (c.vsTries ?? 0) + 1) === 4 && !(v * s.vs > 0 && Math.abs(s.vs) > 200)) say('The jet does not take vertical speed. Press V S for me.', true); } if (s.apV) c.vsTries = 0; };
+  const vsMode = v => { if (s.apV && sent.vs !== undefined && Math.abs(s.vsv - sent.vs) > 150 && s.t - (at.vs ?? -9) > 1.5) sent.vs = undefined; setVs(v); if (!s.apV && every('vsMode', 3)) { sent.vs = undefined; sim.event('AP_PANEL_VS_HOLD'); setVs(v); log('vertical speed mode asked for'); }
+    // judged by what the jet does, not by the button: the call about the button was wrong at Miami and at Richmond
+    if (s.t - (at.vsSeen ?? -9) > 3 || Math.abs(v) < 300 || (v * s.vs > 0 && Math.abs(s.vs) > 150)) at.vsBad = s.t; at.vsSeen = s.t; if (s.t - at.vsBad > 12 && every('vsSay', 60)) say(`We are not ${v < 0 ? 'descending' : 'climbing'} yet. I keep trying.`, true); };
   const right = (v, e) => Math.abs(v) >= 300 && Math.sign(v) === Math.sign(e);
   function own(e) {
     if (c.pilot.phase === 'away') return false; if (s.apF && (right(s.vs, e) || s.t - (at.flc ??= s.t) < 6)) return true; if (!s.apF) at.flc = undefined;
@@ -311,7 +315,10 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (c.mode === 'hand') { if (!power.mine) return; power.lever = true; }
     if (hasAT() && !power.lever) return void (c.pilot.phase === 'away' ? s.thr < Y.away - 10 && every('awayThr', 3) && setThr(Y.away) : power.mine && auto(Math.round(want)));
     power.rate += ((s.ias - power.was) / dt - power.rate) * Math.min(1, dt / 1.2); power.was = s.ias;
-    if (power.mine && Math.abs(s.thr - power.cmd) > 8) { if (++power.moved >= 3) { power.mine = false; say('You moved the power, so it is yours. Say a speed to give it back.'); log('power released'); } return; } power.moved = 0; if (!power.mine) return;
+    // when its autothrottle goes off, the jet jumps to where the captain's lever stands: full at Atlanta, idle at Richmond. So by hand I write my power again until it holds. The stick is what takes the jet back.
+    if (c.mode === 'hand') {
+      if (Math.abs(s.thr - power.cmd) > 4) { power.odd ??= s.t; if (!power.told) { power.told = true; log(`the jet went to ${Math.round(s.thr)} power, I put ${Math.round(power.cmd)} back`); } setThr(power.cmd); if (s.t - power.odd > 3) once('thrFight', 'The power does not follow me. Move the stick and take the jet.', true); } else power.odd = undefined;
+    } else if (power.mine && Math.abs(s.thr - power.cmd) > 8) { if (++power.moved >= 3) { power.mine = false; say('You moved the power, so it is yours. Say a speed to give it back.'); log('power released'); } return; } power.moved = 0; if (!power.mine) return;
     if (c.pilot.phase === 'away' || (vert && !app && vert.alt - s.ialt > 400)) return void (Math.abs(power.cmd - (c.pilot.phase === 'away' ? Y.away : Y.climbPower)) > 1 && setThr(power.cmd + clamp((c.pilot.phase === 'away' ? Y.away : Y.climbPower) - power.cmd, -5 * dt, 8 * dt)));
     if (c.mode === 'hand') { const w = lever(power.cmd, want, s.ias, power.rate, dt); if (Math.abs(w - power.cmd) > 0.15) setThr(w); return; }
     const w = clamp(power.cmd + clamp((want - s.ias) * 0.07 - power.rate * 1.3, -5, 5) * dt, s.ias > want + 15 ? 5 : app?.stage === 'final' ? 14 : 12, 88); if (Math.abs(w - power.cmd) > 0.15) setThr(w);
@@ -335,6 +342,8 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (Math.abs(s.thr - (p.prev ?? s.thr)) > 8) p.jumpT = s.t; p.prev = s.thr; if (Math.abs(s.thr - (p.ref ?? -99)) > 1) { p.ref = s.thr; p.refT = s.t; }
     if (p.armed === undefined || p.readT < (p.armT ?? -1e9) + 0.5) return;
     if (p.armed) {
+      // it reads on, and the power stands at the captain's full lever: 251 knots before Richmond. Our speed written again is what brought it back.
+      if (s.ias > v + 8 && s.thr > 88) { p.hot ??= s.t; if (s.t - p.hot > 2 && every('hot', 4)) { log(`autothrottle is on, but at full power and ${Math.round(s.ias)} kt: set again`); setThr(50); sim.sw('SF50_AUTOPILOT_MAN_SPEED_MODE', 1); sim.event('AP_SPD_VAR_SET', v); p.setT = s.t; } } else p.hot = undefined;
       p.on = true; p.tries = 0; if (p.tell && (Math.abs(s.thr - p.thr0) > 2 || Math.abs(s.ias - v) < 5)) { p.tell = false; say(`I have the power. ${v} knots.`); }
       if (!(v - s.ias > 8 && s.t - p.refT > 6 && s.thr < 85)) return; log('autothrottle is on, but the power does not move');      // seen after a low power setting
     } else if (c.mode !== 'hand' && p.on && s.t - (p.jumpT ?? -9) < 4 && s.t - (p.armT ?? -99) > 6) { p.mine = false; log('power released'); return say('You moved the power, so it is yours. Say take the power to give it back.'); }
@@ -359,7 +368,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
 
   function final() {
     if (app?.stage !== 'final') return; const up = s.alt - app.elev, xt = Math.abs(app.xt);
-    if (s.alt < app.min + 700 && !part) once('look', 'Look for the runway. Tell me when you see it.');
+    if (s.alt < app.min + 700 && !part && !app.sight) once('look', 'Look for the runway. Tell me when you see it.');
     if (s.alt < app.min + 60) {
       // the captain's eyes come first, the simulator's cloud and visibility only stand in for them
       if (!app.sight && !app.blind && s.vis > Math.max(1, app.D) * NM * 1.05) app.sight = true;

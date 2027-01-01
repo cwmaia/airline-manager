@@ -128,6 +128,18 @@ test('practice with the autopilot down to 200 feet, and when it leaves by itself
     const l = `${cut} ${off} ${JSON.stringify(c.td)} ${said.join(' | ')} | ${logs.slice(-6).join(' | ')}`; assert.ok(cut ? off > 340 && off < 401 : off > 150 && off < 201, l); assert.equal(said.some(t => /went off by itself/.test(t)), Boolean(cut), l); assert.ok(said.some(t => /^Taxi speed\. Your controls/.test(t)) && !sim.paused && sim.s.tdv * 60 < 330 && Math.abs(c.td.xt) < 7, l);
   }
 });
+test('at 200 feet the power goes on by hand wherever the captain left the lever', async () => {
+  for (const lever of [0, 30, 50, 100]) {
+    const sim = jet({ lat: 39.66, lon: -79.709, alt: 4000, hdg: 40, ias: 125, phys: { me: 1, lr: 1 }, wind: [310, 0], windAt: () => 3 }); sim.lever = lever; withAT(sim); const { c, said, logs } = make(sim, { land: true }); await c.order({ do: 'resume' }); await c.order({ do: 'land', airport: 'PA88', runway: '05', cleared: true }); await c.order({ do: 'runway_in_sight' }); let lo = 999, hi = 0;
+    assert.ok(await go(sim, 1500, () => { if (c.mode === 'hand' && !sim.s.ground && sim.s.agl > 60) { lo = Math.min(lo, sim.s.ias); hi = Math.max(hi, sim.s.ias); } return c.mode === 'off' || sim.paused; }), said.join(' | '));
+    const l = `lever ${lever} jumped ${sim.jumped} ias ${lo.toFixed(0)}-${hi.toFixed(0)} ${JSON.stringify(c.td)} ${said.join(' | ')} | ${logs.slice(-6).join(' | ')}`;
+    assert.ok(sim.jumped > 5, l); assert.ok(!said.some(t => /moved the power|does not follow|Look for the runway/.test(t)), l); assert.ok(lo > 91 && hi < 112, l); assert.ok(said.some(t => /^Taxi speed\. Your controls/.test(t)) && !sim.paused && sim.s.tdv * 60 < 330, l);
+  }
+});
+test('on, but standing at full power: the autothrottle is set again before it gets too fast', async () => {
+  const sim = jet({ alt: 6000, ias: 190 }), T = withAT(sim), { c, logs } = make(sim); await c.order({ do: 'resume' }); await c.order({ do: 'speed', to: 190 }); await go(sim, 20); let stuck = true, top = 0; const sw = sim.sw; sim.sw = (k, x) => { if (/ENGINE_THROTTLE/.test(k)) stuck = false; return sw(k, x); };
+  await go(sim, 60, () => { if (stuck) sim.s.thr = 100; top = Math.max(top, sim.s.ias); return false; }); assert.ok(!stuck && logs.some(x => /at full power/.test(x)) && top < 215 && Math.abs(sim.s.ias - 190) < 8, `${top} ${sim.s.ias} ${T.arm}`);
+});
 test('a speed the jet drops is set again, the captain\'s speed knob wins, and each call comes once', async () => {
   const sim = jet({ alt: 6000, ias: 160 }); sim.shows = true; const T = withAT(sim), { c, said } = make(sim); await c.order({ do: 'resume' }); await c.order({ do: 'speed', to: 150 }); await go(sim, 1); T.spd = 165; await go(sim, 40);
   assert.equal(T.spd, 150); assert.ok(Math.abs(sim.s.ias - 150) < 6, `${sim.s.ias}`); T.spd = 180; await go(sim, 60);
@@ -204,11 +216,13 @@ test('the words of air traffic control, as a captain passes them on', () => {
 
 // the jet's own autothrottle, as we met it: only its switches move the lever, and moving the slider switches it off
 function withAT(sim) {
-  const sw = {}, st = sim.step, ev = sim.event; let spd = 150, arm = 0, plan = false, slow = 0; const wrote = [];
+  const sw = {}, st = sim.step, ev = sim.event; let spd = 150, arm = 0, plan = false, slow = 0, jump = null; const wrote = [];
   sim.hasSwitch = () => true; sim.swRead = async k => (/AUTOTHROTTLE_ARM/.test(k) ? arm : sw[k] ?? 0);
-  sim.sw = (k, x) => { sw[k] = x; wrote.push(`${k} ${x}`); if (/ARM/.test(k)) { if (x && !arm) slow = sim.s.t + (sim.slowAT ?? 0); arm = x; } if (/MAN_SPEED/.test(k)) plan = !x; if (/PARKING/.test(k)) sim.s.prk = x; if (/ENGINE_THROTTLE/.test(k)) sim.s.thr = x * 100; if (/FLAP/.test(k)) sim.s.flap = x; if (/GEAR/.test(k)) { sim.s.gear = x; sim.s.gc = sim.s.gl = sim.s.gr = x * 100; } return true; };
+  sim.sw = (k, x) => { sw[k] = x; wrote.push(`${k} ${x}`); if (/ARM/.test(k)) { if (x && !arm) slow = sim.s.t + (sim.slowAT ?? 0); if (!x && arm && sim.lever !== undefined) jump = sim.s.t + 1.1; arm = x; } if (/MAN_SPEED/.test(k)) plan = !x; if (/PARKING/.test(k)) sim.s.prk = x; if (/ENGINE_THROTTLE/.test(k)) sim.s.thr = x * 100; if (/FLAP/.test(k)) sim.s.flap = x; if (/GEAR/.test(k)) { sim.s.gear = x; sim.s.gc = sim.s.gl = sim.s.gr = x * 100; } return true; };
   sim.event = (e, x) => { ev(e, x); if (e === 'AP_SPD_VAR_SET') { spd = x; if (sim.shows) sim.s.spdv = x; } }; let was = sim.s.ias;
-  sim.step = dt => { if (arm && sim.s.t > slow) sim.s.thr = Math.max(3, Math.min(95, sim.s.thr + Math.max(-8, Math.min(8, ((plan ? 200 : spd) - sim.s.ias) * 1.2 - (sim.s.ias - was) / dt * 9)) * dt)); was = sim.s.ias; st(dt); };
+  sim.step = dt => { if (arm && sim.s.t > slow) sim.s.thr = Math.max(3, Math.min(95, sim.s.thr + Math.max(-8, Math.min(8, ((plan ? 200 : spd) - sim.s.ias) * 1.2 - (sim.s.ias - was) / dt * 9)) * dt)); was = sim.s.ias;
+    // Richmond: a second after the autothrottle went off the power ran to the captain's lever, and stayed there until somebody wrote again
+    if (jump !== null && sim.s.t > jump) { const d = sim.lever - sim.s.thr; sim.s.thr += Math.max(-130 * dt, Math.min(130 * dt, d)); sim.jumped = Math.max(sim.jumped ?? 0, Math.abs(d)); if (Math.abs(d) < 1 || sim.s.t > jump + 0.6) jump = null; } st(dt); };
   return { sw, wrote, get arm() { return arm; }, set arm(v) { arm = v; }, get spd() { return spd; }, set spd(v) { spd = v; sim.s.spdv = v; }, planSpeed() { plan = true; sw.SF50_AUTOPILOT_MAN_SPEED_MODE = 0; } };
 }
 const go = async (sim, secs, f) => { for (let t = 0; t < secs; t += 0.5) { run(sim, 0.5); await null; await null; if (f?.()) return true; } return false; };
@@ -225,7 +239,8 @@ test('no climb without the clearance; a cleared height survives "resume"; NAV pr
   const sim = jet({ alt: 5000, ias: 160 }), { c, said } = make(sim); sim.s.ground = 1; await c.order({ do: 'brief', airport: 'PA88', runway: '05', route: [VAGHN], cruise: 10000 }); sim.s.ground = 0;
   const o = await c.order({ do: 'resume' }); assert.match(o.say, /cleared to 10000/); run(sim, 90); assert.ok(sim.s.alt < 5200, `${sim.s.alt}`); assert.ok(said.some(t => /Are we cleared to 10000 feet/.test(t)));
   assert.match((await c.order({ do: 'heard', text: 'not yet' })).say, /Holding 5000/); assert.match((await c.order({ do: 'heard', text: 'yes' })).say, /Climbing to 10000/); await c.order({ do: 'altitude', to: 7000 }); await c.order({ do: 'resume' }); run(sim, 200); assert.ok(Math.abs(sim.s.ialt - 7000) < 200, `${sim.s.ialt}`);
-  sim.s.apH = 0; sim.s.apN = 1; const n = sim.log.length; run(sim, 30); assert.ok(!sim.log.slice(n).includes('AP_PANEL_HEADING_HOLD') && said.some(t => /You pressed nav/.test(t))); await c.order({ do: 'heading', to: 90 }); run(sim, 5); assert.ok(sim.s.apH);
+  const k = said.length; sim.s.apH = 0; sim.s.apN = 1; run(sim, 0.3); sim.s.apN = 0; run(sim, 5); assert.ok(sim.s.apH, 'an armed NAV that came on by itself is left again'); assert.deepEqual(said.slice(k), []);
+  sim.s.apH = 0; sim.s.apN = 1; const n = sim.log.length; run(sim, 30); assert.ok(!sim.log.slice(n).includes('AP_PANEL_HEADING_HOLD') && said.some(t => /Following the G P S line/.test(t)), said.slice(k).join(' | ')); await c.order({ do: 'heading', to: 90 }); run(sim, 5); assert.ok(sim.s.apH);
 });
 
 test('after takeoff it takes over at 500 ft in a turn: wings level, climbing, then the route', async () => {
@@ -307,7 +322,7 @@ test('started and briefed in the air: touches nothing until "your controls", the
     assert.ok((await c.order({ do: 'heard', text: 'your controls' })).ok, l()); assert.ok(sim.s.ap, l()); let told = false; const at = {};
     // the jet's own NAV and plan speed for the way there: left alone until the approach, where steering and speed come back
     const W = [[33.19039, -83.82271], [33.29357, -83.94561], [33.36302, -84.02874], [33.46164, -84.0308], [33.63388, -83.99112]]; let wi = 0;
-    if (own) { await go(sim, 5); assert.ok((await c.order({ do: 'my_power' })).ok); T.planSpeed(); await go(sim, 1); sim.s.apN = 1; sim.s.apH = 0; await go(sim, 2); assert.ok(logs.some(x => /nav pressed/.test(x)), l()); }
+    if (own) { await go(sim, 5); assert.ok((await c.order({ do: 'my_power' })).ok); T.planSpeed(); await go(sim, 1); sim.s.apN = 1; sim.s.apH = 0; await go(sim, 5); sim.s.apN = 1; sim.s.apH = 0; await go(sim, 2); assert.ok(logs.some(x => /nav mode stays on/.test(x)), l()); }
     await go(sim, 3000, () => { if (sim.s.apH) sim.s.apN = 0; if (own && sim.s.apN && !sim.s.apH && !sim.s.apr) { const q = W[wi], dx = (q[1] - sim.s.lon) * 50, dy = (q[0] - sim.s.lat) * 60; if (Math.hypot(dx, dy) < 0.8 && wi < W.length - 1) wi++; sim.s.hdg += Math.max(-1.5, Math.min(1.5, (Math.atan2(dx, dy) * 57.3 - sim.s.hdg + 540) % 360 - 180)); if (wi === 3 && !at.power) { at.power = 1; c.order({ do: 'power' }); } }
       if (works && sim.s.apr) { const g = c.pilot.xtk; sim.s.apH = 0; sim.s.hdg += Math.max(-1, Math.min(1, ((270 + Math.asin(sim.s.wv * Math.sin(40 * Math.PI / 180) / Math.max(90, sim.s.ias)) * 57.3 - g * 0.05 - sim.s.hdg + 540) % 360 - 180))) * 0.05; }
       const D = (sim.s.lon + 84.40725) * 49.95;
