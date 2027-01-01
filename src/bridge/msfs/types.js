@@ -33,5 +33,15 @@ export const TYPES = [
     proven: { goAround: false },
     limits: { speed: [95, 165], altitude: [1500, 12000] },
   },
+  {
+    // PC-12 NGX: like the Caravan, but faster and with a gear to lower. Limits from the type certificate (240 kt, flaps 165 then 130, gear 180,
+    // 30,000 ft, 1200 shp). Approach speeds, lever, torque share and climb rates are guesses until the first recording.
+    id: 'pc12', name: 'Pilatus PC-12 NGX', match: /\bPC-?12/i, jet: true, prop: true, hands: false, flown: false, castor: false,
+    flaps: [{ name: '15', max: 155 }, { name: '30', max: 125 }, { name: '40', max: 120 }], gearMax: 170, top: 225, cruise: 200, slow: 100, floor: 84, clean: 125, rotate: 82, minRunway: 1000, cross: 20,
+    approach: { far: 170, near: 145, mid: 125, final: 100, over: 88 }, climbPower: 88, away: 92, torque: 92, idle: 15, sink: 1500,
+    climbAt: [[150, 1500], [135, 1000], [120, 500], [-1, 100]], awayAt: [125, 1300, 700],
+    proven: { goAround: false },
+    limits: { speed: [110, 225], altitude: [1500, 28000] },
+  },
 ];
 export const typeOf = title => TYPES.find(t => t.match.test(title ?? '')) ?? null;

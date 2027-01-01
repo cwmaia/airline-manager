@@ -22,7 +22,7 @@ export const MEASURED = { roll: 17, pitch: 23 };
 export const JET_CAN = ['heard', 'brief', 'heading', 'altitude', 'speed', 'route', 'resume', 'land', 'runway_in_sight', 'go_around', 'my_controls', 'handover', 'feel', 'taxi', 'stop', 'status'];
 
 export function createJet({ sim, type: Y, say = () => {}, log = () => {}, heights = null, practice = false, land = practice, lesson = null, apTo = 200, now = Date.now, clock = Date.now, stick = { held: false } }) {
-  // the Caravan goes through this program too: propeller, fixed gear, no autothrottle, and the captain lands it. What it does not name is the jet's.
+  // the Caravan and the PC-12 go through this program too: a propeller, no autothrottle of mine, and the captain lands. What it does not name is the jet's.
   const fixed = !Y.gearMax; if (Y.hands === false) { land = practice = false; lesson = null; }
   const CLIMB = Y.climbAt ?? [[150, 1500], [125, 800], [115, 400], [-1, 100]], AWAY = Y.awayAt ?? [135, 1700, 1000];
   const s = sim.s, c = { mode: 'off', pilot: { phase: 'idle', xtk: 0 }, practice };
@@ -334,6 +334,8 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   function speed() {
     if (!power) return; if (power.tas && !app && s.tas > 100 && every('tas', 8)) power.want = Math.min(Y.limits.speed[1], Math.round(power.tas * s.ias / s.tas)); const A = Y.approach, lim = s.flap > 2.5 && Y.flaps[2] ? Y.flaps[2].max - 15 : s.flap > 1.5 ? Y.flaps[1].max - 15 : s.flap > 0.5 ? Y.flaps[0].max - 15 : Y.top;
     const want = Math.min(lim, app ? (app.stage === 'final' && app.D < 6.5 ? (c.mode === 'hand' ? A.over + (s.flap > 1.5 ? 0 : 3) : s.flap > 1.5 ? A.final : A.final + 11) : Math.min(app.spd ?? 999, app.rest < 13 && s.flap > 0.5 ? A.mid : app.rest < 15 ? A.near ?? 150 : app.rest < 20 ? A.far : Y.cruise)) : power.want ?? Y.cruise);
+    // the Pilatus has an autothrottle whose switches I do not know yet: when it is on, the lever is not mine
+    if (Y.prop && s.att > 0.5) { if (power.mine) { power.mine = false; say('The autothrottle is on, so I leave the power alone. Watch the speed, captain.', true); log('power left to the autothrottle'); } }
     if (!power.mine && s.ias < Y.floor + 8 && every('slowSay', 8)) say('Speed. More power.', true);
     if (c.mode === 'hand') { if (!power.mine) return; power.lever = true; }
     if (hasAT() && !power.lever) return void (c.pilot.phase === 'away' ? s.thr < Y.away - 10 && every('awayThr', 3) && setThr(Y.away) : power.mine && auto(Math.round(want)));
@@ -389,9 +391,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     // the jet warns about full flaps once ice protection was used, so flaps fifty is the landing flap then
     if (c.iced && s.flap > 1.5 && s.alt - app.elev > 1000 && every('lessFlap', 60)) { sim.sw?.('SF50_HANDLING_FLAP_SELECTOR', 1); say('Ice protection was on, so back to flaps fifty. That is our landing flap.'); }
     if (c.iced && app.rest < 7 && s.flap > 0.5) once('ice50', 'We land with flaps fifty, because of the ice protection.');
-    need('f1', app.rest < 13 && s.ias < Y.flaps[0].max, s.flap > 0.5, () => flapTo(1, 'FLAPS_INCR'), [Y.prop ? 'Flaps ten.' : 'Flaps fifty.', 'Flaps did not move. Press F seven once, please.']);
+    need('f1', app.rest < 13 && s.ias < Y.flaps[0].max, s.flap > 0.5, () => flapTo(1, 'FLAPS_INCR'), [Y.prop ? `Flaps ${Y.flaps[0].name}.` : 'Flaps fifty.', 'Flaps did not move. Press F seven once, please.']);
     need('gear', !fixed && app.rest < 9 && s.ias < Y.gearMax, s.gear > 0.5, () => sim.sw?.('SF50_HANDLING_LANDING_GEAR_LEVER', 1) || sim.event('GEAR_DOWN'), ['Gear down.', 'Gear did not move. Press G, please.']);
-    need('f2', app.rest < 7 && s.ias < Y.flaps[1].max && s.flap > 0.5, c.iced || at.full !== undefined, () => flapTo(2, 'FLAPS_INCR'), Y.prop ? ['Flaps twenty. The last step is yours.', 'Flaps are not at twenty. Press F seven, please.'] : ['Flaps full.', 'Flaps are not full. Press F seven, please.']);
+    need('f2', app.rest < 7 && s.ias < Y.flaps[1].max && s.flap > 0.5, c.iced || at.full !== undefined, () => flapTo(2, 'FLAPS_INCR'), Y.prop ? [`Flaps ${Y.flaps[1].name}. The last step is yours.`, `Flaps are not at ${Y.flaps[1].name}. Press F seven, please.`] : ['Flaps full.', 'Flaps are not full. Press F seven, please.']);
   }
 
   function final() {

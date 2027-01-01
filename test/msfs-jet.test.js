@@ -402,3 +402,16 @@ test('Caravan: climbs inside the torque, flaps in steps, no word about gear or a
   assert.ok(said.some(t => /Your landing/.test(t)), l()); assert.ok(flaps.has(1) && flaps.has(2) && !flaps.has(3) && slow > 82, `${[...flaps]} ${slow} ${l()}`); assert.ok(sim.s.ias < 105, l());
   assert.ok(!said.some(t => /gear|autothrottle|fifty/i.test(t)) && !sim.log.includes('GEAR_DOWN'), l());
 });
+
+test('PC-12: the same flight higher and faster, gear and flaps inside their limits, and an autothrottle that is on keeps the power', async () => {
+  const T = typeOf('PC-12 NGX Cargo'); assert.equal(T.id, 'pc12'); assert.equal(typeOf('Pilatus PC-6 G950')?.id, undefined); assert.equal(typeOf('Cessna Caravan C208B').id, 'c208');
+  const fly = async () => { const sim = jet({ alt: 3600, ias: 135, flap: 0, gear: 0, thr: 75, lat: 39.3, lon: -79.0 }), ev = sim.event, st = sim.step, x = { spin: 0, top: 0, gearIas: null, f: {} };
+    sim.event = (e, v) => { ev(e, v); if (/^FLAPS_\d$/.test(e)) { sim.s.flap = Number(e.at(-1)); x.f[sim.s.flap] = sim.s.ias; } if (e === 'FLAPS_UP') sim.s.flap = 0; if (e === 'GEAR_DOWN') x.gearIas ??= sim.s.ias; };
+    sim.step = dt => { st(dt); x.spin += (sim.s.thr * 1.2 - x.spin) * dt / 1.5; sim.s.tq = x.spin; x.top = Math.max(x.top, x.spin); }; return { sim, x, ...make(sim, { type: T, land: true }) }; };
+  const { sim, x, c, said } = await fly(), l = () => `${Math.round(sim.s.alt)} ft ${Math.round(sim.s.ias)} kt thr ${Math.round(sim.s.thr)} tq ${Math.round(x.spin)} ${JSON.stringify(x)} | ${said.join(' | ')}`;
+  assert.ok((await c.order({ do: 'resume' })).ok, l()); run(sim, 20); assert.ok((await c.order({ do: 'altitude', to: 9000 })).ok); run(sim, 20); x.top = 0; run(sim, 500); assert.ok(Math.abs(sim.s.ialt - 9000) < 200 && x.top < 97, l());
+  const a = await c.order({ do: 'land', airport: 'PA88', runway: '23', safe: 4000, cleared: true }); assert.ok(a.ok && /You land it/.test(a.say), a.say);
+  let slow = 999; for (let i = 0; i < 2400 && !sim.paused && c.mode === 'fly' && !said.some(t => /Your landing/.test(t)); i++) { run(sim, 1); slow = Math.min(slow, sim.s.ias); await null; await null; }
+  assert.ok(said.some(t => /Your landing/.test(t)), l()); assert.ok(x.gearIas < 180 && x.f[1] < 165 && x.f[2] < 130 && slow > 92 && sim.s.ias < 112, `${slow} ${l()}`); assert.ok(said.includes('Flaps 15.') && said.some(t => /Gear down/.test(t)), l());
+  const b = await fly(); b.sim.s.att = 1; await b.c.order({ do: 'resume' }); run(b.sim, 5); const n = b.sim.log.length; run(b.sim, 30); assert.ok(!b.sim.log.slice(n).some(t => /^GENERAL/.test(t)) && b.said.some(t => /autothrottle is on/.test(t)), b.said.join(' | '));
+});
