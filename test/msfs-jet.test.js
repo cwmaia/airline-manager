@@ -386,3 +386,19 @@ test('the heading knob turned round by the captain: nothing said or steered whil
   const sim = jet({ alt: 5000, ias: 170, hdg: 40 }), { c, said } = make(sim); withAT(sim); await c.order({ do: 'resume' }); await go(sim, 10); const n = said.length;
   for (let i = 0; i < 60; i++) { sim.s.bug = (sim.s.bug + 355) % 360; await go(sim, 0.5); } const want = sim.s.bug; await go(sim, 5); const got = said.slice(n).filter(t => /^Your heading/.test(t)); assert.equal(got.length, 1, said.join(' | ')); assert.equal(Math.round(sim.s.bug), Math.round(want)); await go(sim, 90); assert.ok(Math.abs(wrap(sim.s.hm - want)) < 4);
 });
+
+// The Caravan on the same program. The model is the jet's with a torque that runs ahead of the lever, so this proves the logic and no number.
+test('Caravan: climbs inside the torque, flaps in steps, no word about gear or autothrottle, and the captain lands it', async () => {
+  const C208 = typeOf('Cessna 208B Grand Caravan EX'); assert.equal(C208.id, 'c208'); assert.equal(typeOf('Microsoft Vision Jet Executive Seating').id, 'sf50');
+  const sim = jet({ alt: 3600, ias: 118, flap: 1, gear: 0, thr: 70, lat: 39.5, lon: -79.3 }), ev = sim.event, st = sim.step; let top = 0, spin = 0;
+  sim.event = (e, x) => { ev(e, x); if (/^FLAPS_\d$/.test(e)) sim.s.flap = Number(e.at(-1)); if (e === 'FLAPS_UP') sim.s.flap = 0; };
+  sim.step = dt => { st(dt); spin += (sim.s.thr * 1.25 - spin) * dt / 1.5; sim.s.tq = spin; top = Math.max(top, spin); };
+  const { c, said } = make(sim, { type: C208, land: true }); const l = () => `${Math.round(sim.s.alt)} ft ${Math.round(sim.s.ias)} kt thr ${Math.round(sim.s.thr)} tq ${Math.round(spin)} flap ${sim.s.flap} | ${said.join(' | ')}`;
+  assert.ok((await c.order({ do: 'resume' })).ok, l()); run(sim, 20); assert.ok((await c.order({ do: 'altitude', to: 8000 })).ok); run(sim, 20); top = 0; run(sim, 600);
+  assert.ok(Math.abs(sim.s.ialt - 8000) < 200 && sim.s.flap === 0 && top < 96, `top ${top} ${l()}`); run(sim, 200); assert.ok(Math.abs(sim.s.ias - 150) < 8, l());
+  assert.equal((await c.order({ do: 'taxi' })).ok, false); assert.equal((await c.order({ do: 'altitude', to: 17000 })).ok, false);
+  const a = await c.order({ do: 'land', airport: 'PA88', runway: '23', safe: 4000, cleared: true }); assert.ok(a.ok && /You land it/.test(a.say), a.say); assert.equal((await c.order({ do: 'handover', to: 'copilot' })).ok, false);
+  const flaps = new Set(); let slow = 999; for (let i = 0; i < 2400 && !sim.paused && c.mode === 'fly' && !said.some(t => /Your landing/.test(t)); i++) { run(sim, 1); flaps.add(sim.s.flap); slow = Math.min(slow, sim.s.ias); await null; await null; }
+  assert.ok(said.some(t => /Your landing/.test(t)), l()); assert.ok(flaps.has(1) && flaps.has(2) && !flaps.has(3) && slow > 82, `${[...flaps]} ${slow} ${l()}`); assert.ok(sim.s.ias < 105, l());
+  assert.ok(!said.some(t => /gear|autothrottle|fifty/i.test(t)) && !sim.log.includes('GEAR_DOWN'), l());
+});

@@ -15,13 +15,16 @@ export const JET_VARS = {
   prk: ['BRAKE PARKING POSITION', 'bool'], bl: ['BRAKE LEFT POSITION', 'position'], br: ['BRAKE RIGHT POSITION', 'position'],
   apV: ['AUTOPILOT VERTICAL HOLD', 'bool'], vsv: ['AUTOPILOT VERTICAL HOLD VAR', 'feet per minute'], apF: ['AUTOPILOT FLIGHT LEVEL CHANGE', 'bool'], gear: ['GEAR HANDLE POSITION', 'bool'], gc: ['GEAR CENTER POSITION', 'percent'], gl: ['GEAR LEFT POSITION', 'percent'], gr: ['GEAR RIGHT POSITION', 'percent'],
   tas: ['AIRSPEED TRUE', 'knots'], spdv: ['AUTOPILOT AIRSPEED HOLD VAR', 'knots'], ail: ['AILERON POSITION', 'position'], rud: ['RUDDER POSITION', 'position'], cloud: ['AMBIENT IN CLOUD', 'bool'], vis: ['AMBIENT VISIBILITY', 'meters'],
-  apr: ['AUTOPILOT APPROACH HOLD', 'bool'], gsA: ['AUTOPILOT GLIDESLOPE ACTIVE', 'bool'], loc: ['NAV HAS LOCALIZER:1', 'bool'], f1: ['NAV ACTIVE FREQUENCY:1', 'MHz'], gpsd: ['GPS DRIVES NAV1', 'bool'], cdi: ['NAV CDI:1', 'number'], att: ['AUTOPILOT THROTTLE ARM', 'bool'], oat: ['AMBIENT TEMPERATURE', 'celsius'],
+  apr: ['AUTOPILOT APPROACH HOLD', 'bool'], gsA: ['AUTOPILOT GLIDESLOPE ACTIVE', 'bool'], loc: ['NAV HAS LOCALIZER:1', 'bool'], f1: ['NAV ACTIVE FREQUENCY:1', 'MHz'], gpsd: ['GPS DRIVES NAV1', 'bool'], cdi: ['NAV CDI:1', 'number'], att: ['AUTOPILOT THROTTLE ARM', 'bool'], oat: ['AMBIENT TEMPERATURE', 'celsius'], tq: ['TURB ENG MAX TORQUE PERCENT:1', 'percent'],
 };
 // how the jet answered the control test at Richmond, for a landing without a test before it
 export const MEASURED = { roll: 17, pitch: 23 };
 export const JET_CAN = ['heard', 'brief', 'heading', 'altitude', 'speed', 'route', 'resume', 'land', 'runway_in_sight', 'go_around', 'my_controls', 'handover', 'feel', 'taxi', 'stop', 'status'];
 
 export function createJet({ sim, type: Y, say = () => {}, log = () => {}, heights = null, practice = false, land = practice, lesson = null, apTo = 200, now = Date.now, clock = Date.now, stick = { held: false } }) {
+  // the Caravan goes through this program too: propeller, fixed gear, no autothrottle, and the captain lands it. What it does not name is the jet's.
+  const fixed = !Y.gearMax; if (Y.hands === false) { land = practice = false; lesson = null; }
+  const CLIMB = Y.climbAt ?? [[150, 1500], [125, 800], [115, 400], [-1, 100]], AWAY = Y.awayAt ?? [135, 1700, 1000];
   const s = sim.s, c = { mode: 'off', pilot: { phase: 'idle', xtk: 0 }, practice };
   let last = s.t, seen = now(), tick = 0, dt = 1, xy = plane2d(s.lat, s.lon), nav = null, vert = null, app = null, route = null, power = null, td = null, feel = null;
   let sent = {}, at = {}, warned = {}, bankT = 0, speedT = 0, offT = 0, settle = 0, ground = null, looking = false, plan = null;
@@ -43,6 +46,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   const AT = 'SF50_AUTOPILOT_AUTOTHROTTLE_ARM', hasAT = () => Boolean(sim.hasSwitch?.(AT));
   const setThr = p => { power.cmd = clamp(p, 0, 100); if (hasAT()) sim.sw('SF50_ENGINE_THROTTLE', power.cmd / 100); else sim.set('GENERAL ENG THROTTLE LEVER POSITION:1', 'percent', power.cmd); };
   // seen in the jet: writing the brake positions and the simulator's own parking brake command do nothing; the pedal axes and the lever work
+  const flapTo = (n, ev) => sim.sw?.('SF50_HANDLING_FLAP_SELECTOR', n) || sim.event(Y.prop ? (n ? `FLAPS_${n}` : 'FLAPS_UP') : ev);
   const parking = x => { if (!sim.sw?.('SF50_HANDLING_PARKING_BRAKE', x)) sim.event('PARKING_BRAKE_SET', x); };
   // the pedals answer with a curve (half way gives a quarter), and the left one only takes the right value the second time: so send it three times
   const pedal = x => Math.round((x > 0 ? x ** 0.55 : 0) * 32766 - 16383);
@@ -58,7 +62,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (!sim.sw || !(s.eng > 0.5) || !every('systems', 2)) return;
     if (!s.ground) c.flew = true; if (!s.ground && s.cloud && s.oat < 6) iced = s.t; const ice = s.t - iced < 60 ? 1 : 0, roll = !s.ground || s.thr > 45 || s.gs > 40;
     const want = { landing: s.alt < 10000 && !taxi ? 1 : 0, strobe: roll ? 1 : 0, probe: s.ground && c.flew && s.gs < 30 ? 0 : 1, iceEng: ice, iceWing: ice, iceGlass: ice, oxygen: 1 };
-    if (ice && !s.ground) c.iced = true; if (c.iced && s.oat > 8 && s.t - iced > 300) c.iced = false; if (!s.ground && every('iceRead', 10)) sim.swRead(SW.iceWing).then(v => { if (v > 0.5) c.iced = true; });
+    if (ice && !s.ground && Y.prop) { if (every('iceMine', 300)) say('Cloud, near freezing. Ice protection is yours, captain.', true); return; } if (ice && !s.ground) c.iced = true; if (c.iced && s.oat > 8 && s.t - iced > 300) c.iced = false; if (!s.ground && every('iceRead', 10)) sim.swRead(SW.iceWing).then(v => { if (v > 0.5) c.iced = true; });
     for (const k in want) { if (set[k] === want[k] || (set[k] === undefined && !want[k])) continue; set[k] = want[k]; if (!sim.sw(SW[k], want[k])) continue; log(`switch ${k} ${want[k]}`); if (ice && k === 'iceEng') say('Cloud, near freezing. Ice protection on.'); const x = want[k]; setTimeout(() => sim.swRead(SW[k]).then(v => { if (v !== null && Math.abs(v - x) > 0.4) { log(`switch ${k} stays ${v}`); say(`${NAMES[k]} did not move. Please set it ${x ? 'on' : 'off'}.`); } }), 1500).unref?.(); }
   }
 
@@ -211,7 +215,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     feel() { const e = mine(); if (e) return no(e); if (!practice) return no('Only in a practice flight.'); if (s.agl < 3000 || app || Math.abs(bank()) > 5) return no('Wings level and 3000 feet above the ground first, and not on an approach.'); sim.event('AUTOPILOT_OFF'); c.mode = 'feel'; feel = { t: s.t, roll: [], up: 0 }; return yes('Testing the controls. Small movements, ten seconds.'); },
     stop() { if (taxi) { taxi.stop = true; return yes('Stopping.'); } if (c.mode === 'off') return yes('You have the controls. I am not moving anything.'); const e = mine(); if (e) return no(e); if (app?.stage === 'final') return no('Say go around instead.'); mineAgain(); pend = null; app = null; nav = { hdg: s.hm }; vert = { alt: Math.round(s.ialt / 100) * 100 }; return yes('Holding this heading and altitude.'); },
     taxi() {
-      if (!s.ground) return no('We are flying.'); if (c.mode !== 'off') return no('One moment, I am still braking.'); if (s.eng < 0.5) return no('The engine is not running.'); if (!sim.sw) return no('I can not do that in this aircraft.'); if (s.gs > 35) return no('We are still too fast. Ask me again below 35 knots.');
+      if (Y.prop) return no('I can not hold the taxi speed in this aircraft yet.'); if (!s.ground) return no('We are flying.'); if (c.mode !== 'off') return no('One moment, I am still braking.'); if (s.eng < 0.5) return no('The engine is not running.'); if (!sim.sw) return no('I can not do that in this aircraft.'); if (s.gs > 35) return no('We are still too fast. Ask me again below 35 knots.');
       // cleaned up only after a landing: before the takeoff the flaps stand where they belong
       const clean = c.flew; if (clean && s.flap > 0.5) sim.sw('SF50_HANDLING_FLAP_SELECTOR', 0); if (s.prk > 0.5) parking(0);
       taxi = { cmd: s.thr, last: s.t, was: s.gs, rate: 0, hdg: s.hdg, yaw: 0, brk: 0, odd: 0, stop: false }; set.landing ??= 1; return yes(`${clean ? 'Flaps up, landing light and strobes off. ' : ''}You steer, I hold taxi speed.`);
@@ -223,7 +227,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   c.order = radio.order;
 
   function away(why) {
-    log(`going around: ${why}, ${Math.round(s.alt - app.elev)} ft above the field`); say(`Going around, ${why}. Gear up when we climb.`, true);
+    log(`going around: ${why}, ${Math.round(s.alt - app.elev)} ft above the field`); say(`Going around, ${why}.${fixed ? '' : ' Gear up when we climb.'}`, true);
     if (!Y.proven.goAround) say('I have not done this in this jet before, so stay ready.');
     ground = { hdg: app.hdg, elev: app.elev, turn: false }; vert = { alt: okAlt = app.safe, vs: 400, since: s.t }; mineAgain(); nav = { hdg: mag(app.hdg) }; app = null; power.mine = true; phase('away'); if (hasAT()) sim.sw(AT, 0); setThr(Y.away);
   }
@@ -306,7 +310,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
       const gp = app.elev + 50 + Math.max(0, app.D) * NM * G3, high = app.safe + (app.step ? Math.max(0, app.D - app.step) * 300 : 0), path = app.stage === 'final' ? Math.min(high, onPath ? gp : high) : app.safe + Math.max(0, rest - app.flat) * 300;
       app.rest = rest; const kept = app.ok ? app.cap ?? 0 : app.hold, floor = Math.max(app.safe, kept), low = app.ok && onPath && gp < app.safe + 60;
       if (!app.ok && path - floor < 900 && every('ask', 40)) say(`${floor - path > 1000 ? 'We are getting high. ' : ''}Are we cleared ${floor > app.safe + 150 ? `to descend to ${app.safe}, and ` : ''}for the approach? I hold ${floor} until you say so.`, floor - path > 1000);
-      if (app.stage === 'to' && kept >= app.safe && kept - s.ialt > 150) { setSel(kept); return vsMode(s.ias > 125 ? 800 : 400); }
+      if (app.stage === 'to' && kept >= app.safe && kept - s.ialt > 150) { setSel(kept); return vsMode(s.ias > CLIMB[1][0] ? CLIMB[1][1] : CLIMB[2][1]); }
       setSel(low ? app.elev + (app.lander === 'copilot' ? 0 : 300) : floor);         // at 300 feet it would level off before I take it
       const e = s.alt - path, slope = low ? 318 : 300; if (!low && s.ialt < floor + 150) return;
       if (e < -250) { if (low) return vsMode(-100); return; }
@@ -323,13 +327,13 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     // the captain's own rate, or climb by speed, that goes the right way: not mine to change
     if (own(e)) return;
     // hold at the wrong height is what "climb" looked like when we crashed, so the mode is always checked
-    if (c.pilot.phase === 'away') return vsMode(s.t - vert.since < 6 || s.ias < Y.slow ? 400 : s.ias > 135 ? 1700 : 1000);
-    vsMode(e > 0 ? (s.ias > 150 ? 1500 : s.ias > 125 ? 800 : s.ias > 115 ? 400 : 100) : clamp(e * 2, -1800, -300));
+    if (c.pilot.phase === 'away') return vsMode(s.t - vert.since < 6 || s.ias < Y.slow ? 400 : s.ias > AWAY[0] ? AWAY[1] : AWAY[2]);
+    vsMode(e > 0 ? CLIMB.find(([v]) => s.ias > v)[1] : clamp(e * 2, -(Y.sink ?? 1800), -300));
   }
 
   function speed() {
-    if (!power) return; if (power.tas && !app && s.tas > 100 && every('tas', 8)) power.want = Math.min(Y.limits.speed[1], Math.round(power.tas * s.ias / s.tas)); const A = Y.approach, lim = s.flap > 1.5 ? Y.flaps[1].max - 15 : s.flap > 0.5 ? Y.flaps[0].max - 15 : Y.top;
-    const want = Math.min(lim, app ? (app.stage === 'final' && app.D < 6.5 ? (c.mode === 'hand' ? A.over + (s.flap > 1.5 ? 0 : 3) : s.flap > 1.5 ? A.final : A.final + 11) : Math.min(app.spd ?? 999, app.rest < 13 && s.flap > 0.5 ? A.mid : app.rest < 15 ? 150 : app.rest < 20 ? A.far : Y.cruise)) : power.want ?? Y.cruise);
+    if (!power) return; if (power.tas && !app && s.tas > 100 && every('tas', 8)) power.want = Math.min(Y.limits.speed[1], Math.round(power.tas * s.ias / s.tas)); const A = Y.approach, lim = s.flap > 2.5 && Y.flaps[2] ? Y.flaps[2].max - 15 : s.flap > 1.5 ? Y.flaps[1].max - 15 : s.flap > 0.5 ? Y.flaps[0].max - 15 : Y.top;
+    const want = Math.min(lim, app ? (app.stage === 'final' && app.D < 6.5 ? (c.mode === 'hand' ? A.over + (s.flap > 1.5 ? 0 : 3) : s.flap > 1.5 ? A.final : A.final + 11) : Math.min(app.spd ?? 999, app.rest < 13 && s.flap > 0.5 ? A.mid : app.rest < 15 ? A.near ?? 150 : app.rest < 20 ? A.far : Y.cruise)) : power.want ?? Y.cruise);
     if (!power.mine && s.ias < Y.floor + 8 && every('slowSay', 8)) say('Speed. More power.', true);
     if (c.mode === 'hand') { if (!power.mine) return; power.lever = true; }
     if (hasAT() && !power.lever) return void (c.pilot.phase === 'away' ? s.thr < Y.away - 10 && every('awayThr', 3) && setThr(Y.away) : power.mine && auto(Math.round(want)));
@@ -338,9 +342,11 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (c.mode === 'hand') {
       if (Math.abs(s.thr - power.cmd) > 4) { power.odd ??= s.t; if (!power.told) { power.told = true; log(`the jet went to ${Math.round(s.thr)} power, I put ${Math.round(power.cmd)} back`); } setThr(power.cmd); if (s.t - power.odd > 3) once('thrFight', 'The power does not follow me. Move the stick and take the jet.', true); } else power.odd = undefined;
     } else if (power.mine && Math.abs(s.thr - power.cmd) > 8) { if (++power.moved >= 3) { power.mine = false; say('You moved the power, so it is yours. Say a speed to give it back.'); log('power released'); } return; } power.moved = 0; if (!power.mine) return;
-    if (c.pilot.phase === 'away' || (vert && !app && vert.alt - s.ialt > 400)) return void (Math.abs(power.cmd - (c.pilot.phase === 'away' ? Y.away : Y.climbPower)) > 1 && setThr(power.cmd + clamp((c.pilot.phase === 'away' ? Y.away : Y.climbPower) - power.cmd, -5 * dt, 8 * dt)));
+    // a turboprop's lever can ask for more than the engine may give: the torque decides, in the climb as in going around
+    if (Y.torque && s.tq > Y.torque) return setThr(power.cmd - clamp((s.tq - Y.torque) * 0.8, 1, 8) * dt); const full = Y.torque && s.tq > Y.torque - 4;
+    if (c.pilot.phase === 'away' || (vert && !app && vert.alt - s.ialt > 400)) return void (!full && Math.abs(power.cmd - (c.pilot.phase === 'away' ? Y.away : Y.climbPower)) > 1 && setThr(power.cmd + clamp((c.pilot.phase === 'away' ? Y.away : Y.climbPower) - power.cmd, -5 * dt, 8 * dt)));
     if (c.mode === 'hand') { const w = lever(power.cmd, want, s.ias, power.rate, dt); if (Math.abs(w - power.cmd) > 0.15) setThr(w); return; }
-    const w = clamp(power.cmd + clamp((want - s.ias) * 0.07 - power.rate * 1.3, -5, 5) * dt, s.ias > want + 15 ? 5 : app?.stage === 'final' ? 14 : 12, 88); if (Math.abs(w - power.cmd) > 0.15) setThr(w);
+    const w = clamp(power.cmd + clamp((want - s.ias) * 0.07 - power.rate * 1.3, -5, full ? 0 : 5) * dt, Y.idle ?? (s.ias > want + 15 ? 5 : app?.stage === 'final' ? 14 : 12), 88); if (Math.abs(w - power.cmd) > 0.15) setThr(w);
   }
 
   // speed by the jet's autothrottle: armed, watched, and believed only when the switch reads on and the lever or the speed follows
@@ -383,9 +389,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     // the jet warns about full flaps once ice protection was used, so flaps fifty is the landing flap then
     if (c.iced && s.flap > 1.5 && s.alt - app.elev > 1000 && every('lessFlap', 60)) { sim.sw?.('SF50_HANDLING_FLAP_SELECTOR', 1); say('Ice protection was on, so back to flaps fifty. That is our landing flap.'); }
     if (c.iced && app.rest < 7 && s.flap > 0.5) once('ice50', 'We land with flaps fifty, because of the ice protection.');
-    need('f1', app.rest < 13 && s.ias < Y.flaps[0].max, s.flap > 0.5, () => sim.sw?.('SF50_HANDLING_FLAP_SELECTOR', 1) || sim.event('FLAPS_INCR'), ['Flaps fifty.', 'Flaps did not move. Press F seven once, please.']);
-    need('gear', app.rest < 9 && s.ias < Y.gearMax, s.gear > 0.5, () => sim.sw?.('SF50_HANDLING_LANDING_GEAR_LEVER', 1) || sim.event('GEAR_DOWN'), ['Gear down.', 'Gear did not move. Press G, please.']);
-    need('f2', app.rest < 7 && s.ias < Y.flaps[1].max && s.flap > 0.5, c.iced || at.full !== undefined, () => sim.sw?.('SF50_HANDLING_FLAP_SELECTOR', 2) || sim.event('FLAPS_INCR'), ['Flaps full.', 'Flaps are not full. Press F seven, please.']);
+    need('f1', app.rest < 13 && s.ias < Y.flaps[0].max, s.flap > 0.5, () => flapTo(1, 'FLAPS_INCR'), [Y.prop ? 'Flaps ten.' : 'Flaps fifty.', 'Flaps did not move. Press F seven once, please.']);
+    need('gear', !fixed && app.rest < 9 && s.ias < Y.gearMax, s.gear > 0.5, () => sim.sw?.('SF50_HANDLING_LANDING_GEAR_LEVER', 1) || sim.event('GEAR_DOWN'), ['Gear down.', 'Gear did not move. Press G, please.']);
+    need('f2', app.rest < 7 && s.ias < Y.flaps[1].max && s.flap > 0.5, c.iced || at.full !== undefined, () => flapTo(2, 'FLAPS_INCR'), Y.prop ? ['Flaps twenty. The last step is yours.', 'Flaps are not at twenty. Press F seven, please.'] : ['Flaps full.', 'Flaps are not full. Press F seven, please.']);
   }
 
   function final() {
@@ -396,10 +402,10 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
       if (!app.sight && !app.blind && s.vis > Math.max(1, app.D) * NM * 1.05) app.sight = true;
       if (!app.sight) { app.wait = (app.wait ?? 0) + dt; once('min', 'Do you see the runway?', true); }
     }
-    if (up < 1000 && (s.gear < 0.5 || Math.min(s.gc, s.gl, s.gr) < 95)) { if (every('noGear', 8)) say('The gear is not down.', true); }
+    if (!fixed && up < 1000 && (s.gear < 0.5 || Math.min(s.gc, s.gl, s.gr) < 95)) { if (every('noGear', 8)) say('The gear is not down.', true); }
     if (app.D < 5 && s.alt < app.safe - 300 && xt > 0.3 * NM) { if (every('offLine', 10)) say('We are far off the line. Your call.', true); }
     // a gear check out loud, whoever lands: at Atlanta it was forgotten and nobody had said so
-    if (up < 1500 && s.gear > 0.5 && Math.min(s.gc, s.gl, s.gr) >= 95) once('gearOk', 'Gear check: down.');
+    if (!fixed && up < 1500 && s.gear > 0.5 && Math.min(s.gc, s.gl, s.gr) >= 95) once('gearOk', 'Gear check: down.');
     // beside the line close in: say it, so nobody gets the jet next to the runway without knowing (Lynchburg, 55 m)
     if (up < 1000 && xt > 20 && every('beside', 6)) say(`${Math.round(xt / 5) * 5} metres ${app.xt > 0 ? 'right' : 'left'} of the line.`, true);
     if (app.lander === 'copilot' && up < apTo) { const e = byHand(); if (!e) return; app.lander = 'captain'; say(`You land this one, ${e}.`, true); }
@@ -507,8 +513,8 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (s.ground && s.gs < 20) c.slowed = true; else if (!s.ground || s.thr > 60) c.slowed = false;
     if (s.ground && c.slowed && s.gs > 25 && s.eng > 0.5 && s.thr < 60 && every('taxi', 12)) say(`Slow down, ${Math.round(s.gs)} knots.`, true);   // the career takes points above 30 or so
     // taken over after the takeoff with flaps fifty still out: nobody else puts them up
-    if (c.mode === 'fly' && !app && c.pilot.phase === 'cruise' && s.flap > 0.5 && s.agl > 800 && s.ias > Y.slow + 25 && every('flapsUp', 5)) { sim.sw?.('SF50_HANDLING_FLAP_SELECTOR', 0); once('flapsUp', 'Flaps up.'); }
-    if (taxi) rolling(); if (c.mode === 'off') { if (s.ground && s.ias > 90 && s.thr > 50 && !flewIt) once('rotate', 'Rotate.'); last = s.t; seen = now(); return; }
+    if (c.mode === 'fly' && !app && c.pilot.phase === 'cruise' && s.flap > 0.5 && s.agl > 800 && s.ias > (Y.clean ?? Y.slow + 25) && every('flapsUp', 5)) { flapTo(0, 'FLAPS_UP'); once('flapsUp', 'Flaps up.'); }
+    if (taxi) rolling(); if (c.mode === 'off') { if (s.ground && s.ias > (Y.rotate ?? 90) && s.thr > 50 && !flewIt) once('rotate', 'Rotate.'); last = s.t; seen = now(); return; }
     dt = s.t - last; if (dt < 0) { last = s.t; return; } if (dt < 0.25) { if (dt > 0) tick = 1; return; }
     // after a pause: first look, then touch. Controls left turned while the autopilot has it are centred.
     if (now() - seen > 3000 && tick) { settle = s.t; log('back from a pause'); if (c.mode === 'fly' && Math.max(Math.abs(s.ail), Math.abs(s.rud)) > 0.08) { centre(); log('controls centred'); } }
@@ -525,7 +531,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (c.pilot.phase === 'away') {
       if (!ground.turn && s.alt - ground.elev > 1300 && s.ias > Y.slow) ground.turn = true;
       if (s.t - vert.since > 12 && s.vs < 200 && vert.alt - s.ialt > 200) once('noClimb', 'We are not climbing. Full power, and be ready to take it.', true);
-      if (Math.abs(vert.alt - s.ialt) < 150) { if (!part) say('Level. Tell me a heading, or the runway again.'); phase('cruise'); power.want = s.flap > 0.5 ? 125 : 160; }
+      if (Math.abs(vert.alt - s.ialt) < 150) { if (!part) say('Level. Tell me a heading, or the runway again.'); phase('cruise'); power.want = s.flap > 0.5 ? Y.approach.mid : Y.prop ? 130 : 160; }
     }
     steer(); if (c.mode !== 'fly') return; height(); config(); speed(); final();
   });

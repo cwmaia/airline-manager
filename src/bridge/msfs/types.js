@@ -23,5 +23,15 @@ export const TYPES = [
     proven: { goAround: false },
     limits: { speed: [110, 230], altitude: [1500, 31000] },
   },
+  {
+    // Grand Caravan EX: through its own autopilot with the jet's program, no autothrottle, the captain lands. Limits from the type certificate
+    // (175 kt, flaps 175/150/125), approach speeds from pilots' crib sheets. idle, climbPower, torque and every climb rate are guesses until the first recording.
+    id: 'c208', name: 'Cessna Grand Caravan', match: /Grand Caravan|\bC(essna )?-?208/i, jet: true, prop: true, hands: false, flown: false, castor: false,
+    flaps: [{ name: '10', max: 150 }, { name: '20', max: 140 }, { name: '30', max: 115 }], top: 165, cruise: 150, slow: 90, floor: 75, clean: 100, rotate: 72, minRunway: 800, cross: 15,
+    approach: { far: 135, near: 125, mid: 110, final: 90, over: 82 }, climbPower: 88, away: 92, torque: 92, idle: 15, sink: 1000,
+    climbAt: [[120, 900], [105, 600], [95, 300], [-1, 100]], awayAt: [110, 900, 500],
+    proven: { goAround: false },
+    limits: { speed: [95, 165], altitude: [1500, 12000] },
+  },
 ];
 export const typeOf = title => TYPES.find(t => t.match.test(title ?? '')) ?? null;
