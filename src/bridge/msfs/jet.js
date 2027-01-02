@@ -6,7 +6,7 @@ import { createRate } from './rate.js';
 import { createRadio } from './heard.js';
 import { createTouchdown, JET_FEEL, lever } from './touchdown.js';
 import { clamp, wrap, plane2d, runwayEnd, leg } from './pilot.js';
-const NM = 1852, rad = Math.PI / 180, G3 = Math.tan(3 * rad) * 3.28084;
+const NM = 1852, FT = 3.28084, rad = Math.PI / 180, G3 = Math.tan(3 * rad) * 3.28084;
 const digits = n => String(n).split('').join(' '), hdg3 = h => digits(String(((Math.round(h) + 359) % 360) + 1).padStart(3, '0'));
 const no = say => ({ ok: false, say }), yes = say => ({ ok: true, say });
 const off = (p, hdg, m) => ({ x: p.x + Math.sin(hdg * rad) * m, y: p.y + Math.cos(hdg * rad) * m });
@@ -20,7 +20,7 @@ export const JET_VARS = {
 };
 // how the jet answered the control test at Richmond, for a landing without a test before it
 export const MEASURED = { roll: 17, pitch: 23 };
-export const JET_CAN = ['heard', 'brief', 'heading', 'altitude', 'speed', 'route', 'resume', 'land', 'runway_in_sight', 'go_around', 'my_controls', 'handover', 'feel', 'taxi', 'stop', 'status', 'rate'];
+export const JET_CAN = ['heard', 'brief', 'heading', 'altitude', 'speed', 'route', 'resume', 'land', 'visual', 'runway_in_sight', 'go_around', 'my_controls', 'handover', 'feel', 'taxi', 'stop', 'status', 'rate'];
 
 export function createJet({ sim, type: Y, say = () => {}, log = () => {}, heights = null, practice = false, land = practice, lesson = null, apTo = 200, now = Date.now, clock = Date.now, stick = { held: false } }) {
   // the Caravan and the PC-12 go through this program too: a propeller, no autothrottle of mine, and the captain lands. What it does not name is the jet's.
@@ -161,8 +161,8 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   }
   // The last miles at their real heights: at Lincoln Park a plain 3 degree line went 60 feet over a hill that the published one avoids.
   // Returns null when it is clear, a sentence when it is not, and throws when the ground can not be read.
-  async function tight(thr, crs, elev, g) {
-    if (!heights) return null; const d = Array.from({ length: 30 }, (_, i) => 0.8 + i * 0.25), h = await heights(d.map(q => geo(off(thr, crs, -q * NM))), 300); let bad = null;
+  async function tight(thr, crs, elev, g, far = 8) {
+    if (!heights) return null; const d = Array.from({ length: 30 }, (_, i) => 0.8 + i * 0.25).filter(q => q <= far), h = await heights(d.map(q => geo(off(thr, crs, -q * NM))), 300); let bad = null;
     d.forEach((q, i) => { const up = 50 + q * NM * g, room = elev + up - h[i]; if (room < Math.min(300, up * 0.45) && !(bad?.room <= room)) bad = { q, room }; });
     return bad && `That path goes ${bad.room > 0 ? `only ${Math.round(bad.room / 10) * 10} feet over` : 'into'} high ground, ${bad.q.toFixed(1)} miles before the runway. I do not fly it.`;
   }
@@ -231,13 +231,30 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
       if (r.len < Y.minRunway) return no(`That runway is too short for this ${Y.prop ? 'aircraft' : 'jet'}.`);
       const P = published(o, r); if (P.no) return no(P.no);
       const top = await highest(along(off(r.thr, r.hdg, -9 * NM), off(r.far, r.hdg, 6 * NM))).catch(() => null); if (top === null) return no('I can not read the ground heights around it.');
-      if (!o.ils) { const bad = await tight(r.thr, P.crs, r.elev, P.g).catch(() => 'I can not read the ground heights under the final.'); if (bad) return no(`${bad}${o.final ? '' : ' Give me the published points.'}`); }
+      if (!o.ils && !o.pattern) { const bad = await tight(r.thr, P.crs, r.elev, P.g).catch(() => 'I can not read the ground heights under the final.'); if (bad) return no(`${bad}${o.final ? '' : ' Give me the published points.'}`); }
       if (o.ils && !(o.air && Math.abs(s.f1 - o.ils) < 0.01)) { sim.event('NAV1_RADIO_SET_HZ', Math.round(o.ils * 1e6)); sim.event('VOR1_SET', Math.round(mag(r.hdg) + 360) % 360); }
       if (o.route) { if (o.air) route = o.route.map(([name, lat, lon]) => ({ name, ...xy(lat, lon) })); else { const q = orders.route({ points: o.route }); if (!q.ok) return q; } }
       plan = o; okAlt = o.cleared ?? null; c.iced = false; const safe = Math.ceil(Math.max(top + 1000, r.elev + 2000) / 100) * 100;
       return yes(`${o.airport}, runway ${digits(r.name)}, ${Math.round(r.len * 3.28084 / 10) * 10} feet long. Safe altitude ${safe}, minimum ${Math.ceil((r.elev + 700) / 10) * 10}. If we do not see it: straight ahead, climb to ${safe}${o.alternate ? `, then ${o.alternate}` : ''}.${o.goals ? ` Mission: ${o.goals}.` : ''} ${land ? 'I land, when you say so' : 'You land'}.`);
     },
+    // The visual pattern of the plan, every point of its magenta line: { airport, runway, pattern: [[name, lat, lon, feet or null], ...] } up to the turn to final
+    async visual(o) {
+      if (!Y.prop || land) return no('The visual pattern is only for a captain who lands.'); if (app?.stage === 'final') return no('We are on final already.'); const e = mine(); if (e) return no(e);
+      if (looking) return no('One moment, I am still checking the ground around the runway.'); looking = true; const ok = o.cleared === true;
+      try {
+        const a = await sim.airport(o.airport), r = runwayEnd(a, o.runway, xy); if (!r) return no(`I find no runway ${digits(o.runway)} there.`); if (r.len < Y.minRunway) return no('That runway is too short for this aircraft.');
+        const pts = o.pattern.map(([name, lat, lon, alt]) => ({ name, alt, ...xy(lat, lon) })), F = pts.at(-1); let was = null; for (const q of pts) { q.alt ??= was; was = q.alt; if (!q.alt) return no(`${q.name} has no height.`); q.to = Math.ceil(q.alt / 100 - 0.15) * 100; }
+        const D = gap(F, r.thr), g = (F.alt - r.elev - 50) / D, x = leg(r.thr, off(r.thr, r.hdg, 1000), F); if (Math.abs(x.xtk) > 400 || x.along > 0 || Math.atan(g / FT) / rad > 5.2) return no('The last point does not lead to that runway.');
+        for (let i = 1; i < pts.length; i++) { const top = await highest(along(pts[i - 1], pts[i], 0.4), 0.4).catch(() => null); if (top === null) return no('I can not read the ground heights under the pattern.'); if (Math.min(pts[i - 1].alt, pts[i].alt) < top + 400) return no(`Only ${Math.round(Math.min(pts[i - 1].alt, pts[i].alt) - top)} feet of room between ${pts[i - 1].name} and ${pts[i].name}. I do not fly it.`); }
+        const bad = await tight(r.thr, r.hdg, r.elev, g, D / NM).catch(() => 'I can not read the ground heights under the final.'); if (bad) return no(bad); const e2 = mine(); if (e2) return no(e2);
+        const up = Math.ceil((Math.max(...pts.map(q => q.alt)) + 500) / 100) * 100;
+        app = { icao: o.airport, name: r.name, hdg: r.hdg, crs: r.hdg, aim: off(r.thr, r.hdg, 1000), g, elev: r.elev, thr: r.thr, far: r.far, len: r.len, wid: r.wid, lander: 'captain', visual: true, pts, i: 0, from: pos(), stage: 'to', safe: F.to, up, min: Math.ceil((r.elev + 500) / 10) * 10, take: r.elev + 600, ils: null, flat: 0, cap: null, sight: false, ok, hold: vert?.alt ?? Math.round(s.ialt / 100) * 100 };
+        pend = null; mineAgain(); at.ask = s.t; for (const k of ['f1', 'f12', 'gear', 'gear2', 'f2', 'f22', 'full']) delete at[k]; warned = {}; nav = { app: true }; phase('descent'); log(`visual pattern ${o.airport} ${r.name}: ${pts.map(q => `${q.name} ${q.to}`).join(', ')}`);
+        return yes(`Visual pattern, runway ${digits(r.name)}. ${pts[0].name} at ${pts[0].to} feet. I fly the line to the final, then you land.${ok ? '' : ` I hold ${app.hold} until you say we are cleared.`}`);
+      } finally { looking = false; }
+    },
     async land(o) {
+      if (plan?.pattern && !o.final && !o.via && (!o.runway || o.runway === plan.runway)) return orders.visual({ airport: plan.airport, runway: plan.runway, pattern: plan.pattern, ...o });
       o = { ...(plan ? { airport: plan.airport, runway: plan.runway, ils: plan.ils, via: plan.via, final: plan.final, safe: plan.safe, flat: plan.flat } : {}), ...o }; if (!o.airport || !o.runway) return no('Tell me the airport and the runway.');
       const e0 = mine() ?? (app?.stage === 'final' ? 'We are on final already.' : null); if (e0) return no(e0);
       if (looking) return no('One moment, I am still checking the ground around the runway.');
@@ -247,7 +264,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
         if (r.len < Y.minRunway) return no(`That runway is too short for this ${Y.prop ? 'aircraft' : 'jet'}.`);
         const w = wrap(s.wd - r.hdg) * rad; if (Math.abs(s.agl) < 1000 && Math.cos(w) * s.wv < -10) return no('The wind is too much from behind on that runway.');   // only near the ground: at 2500 feet over Nassau it was 17 knots, on the runway 8
         const P = published(o, r); if (P.no) return no(P.no); let blind = false;
-        if (!o.ils) { const bad = await tight(r.thr, P.crs, r.elev, P.g).catch(() => { blind = true; return o.safe ? null : 'I can not read the ground heights under the final.'; }); if (bad) return no(`${bad}${o.final ? '' : ' Give me the published points.'}`); }
+        if (!o.ils && !o.pattern) { const bad = await tight(r.thr, P.crs, r.elev, P.g).catch(() => { blind = true; return o.safe ? null : 'I can not read the ground heights under the final.'; }); if (bad) return no(`${bad}${o.final ? '' : ' Give me the published points.'}`); }
         const p = pos(), ff = off(r.thr, P.crs, -9 * NM), g = leg(r.thr, r.far, p), pts = [];
         const wrong = g.along > -7 * NM || Math.abs(wrap(course(p, ff) - r.hdg)) > 100;
         if (wrong) { const side = g.xtk >= 0 ? 90 : -90; if (g.along > -4 * NM && Math.abs(g.xtk) < 2 * NM) pts.push(off(off(r.thr, r.hdg, Math.max(g.along, -2 * NM)), r.hdg + side, 2.6 * NM)); pts.push(off(ff, r.hdg + side, 2.6 * NM)); } else pts.push(ff);
@@ -296,7 +313,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   function away(why) {
     log(`going around: ${why}, ${Math.round(s.alt - app.elev)} ft above the field`); say(`Going around, ${why}.${fixed ? '' : ' Gear up when we climb.'}`, true);
     if (!Y.proven.goAround) say('I have not done this in this jet before, so stay ready.');
-    ground = { hdg: app.hdg, elev: app.elev, turn: false }; vert = { alt: okAlt = app.safe, vs: 400, since: s.t }; mineAgain(); nav = { hdg: mag(app.hdg) }; app = null; phase('away'); if (Y.prop && (!power.mine || Y.at)) { power.mine = false; say('Full power, captain.', true); return; } power.mine = true; if (hasAT()) sim.sw(AT, 0); setThr(Y.away);
+    ground = { hdg: app.hdg, elev: app.elev, turn: false }; vert = { alt: okAlt = app.up ?? app.safe, vs: 400, since: s.t }; mineAgain(); nav = { hdg: mag(app.hdg) }; app = null; phase('away'); if (Y.prop && (!power.mine || Y.at)) { power.mine = false; say('Full power, captain.', true); return; } power.mine = true; if (hasAT()) sim.sw(AT, 0); setThr(Y.away);
   }
 
   const mineAgain = () => { hand = null; hadH = false; sent.bug = undefined; };
@@ -320,14 +337,20 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
         if (d < Math.max(1.2 * NM, s.gs * 0.5144 * 22)) { log(`passing ${q.name}`); if (nav.route < route.length - 1) { nav.route++; say(`${q.name}. Next, ${route[nav.route].name}.`); } else { say(`That was ${q.name}, the last point. Holding this heading.`); nav = { hdg: s.hm }; return; } }
         crs = course(p, route[nav.route]);
         // with a briefed approach we start it ourselves, 30 miles before the last point
-        if (plan?.via && nav.route === route.length - 1 && gap(p, route[nav.route]) < 30 * NM && !looking && every('autoLand', 20)) orders.land({}).then(a => say(a.say));
+        if ((plan?.via || plan?.pattern) && nav.route === route.length - 1 && gap(p, route[nav.route]) < 30 * NM && !looking && every('autoLand', 20)) orders.land({}).then(a => say(a.say));
       } else if (app) {
         const g = leg(app.thr, app.aim, p); app.D = -g.along / NM; app.xt = g.xtk; c.pilot.xtk = g.xtk;
-        if (app.stage === 'to') {
+        if (app.stage === 'to' && app.visual) {
+          // along each leg, and into the turn so early that we come out on the next one; a point we flew past is never flown back to
+          const q = app.pts[app.i], a = app.i ? app.pts[app.i - 1] : app.from, l = leg(a, q, p), v = s.gs * 0.5144, on = app.i < app.pts.length - 1 ? course(q, app.pts[app.i + 1]) : app.crs, T = Math.min(120, Math.abs(wrap(on - l.crs)));
+          const lead = q.name === 'TRDP2' ? 0 : Math.min(v * v / (9.81 * Math.tan(20 * rad)) * Math.tan(T / 2 * rad) + v * 2, l.len * 0.6);
+          if (l.len - l.along <= lead) { log(`${Math.abs(l.xtk) > 1200 ? 'MISSED' : 'passing'} ${q.name}, ${Math.round(Math.abs(l.xtk))} m beside the line, ${Math.round(s.ialt)} ft, ${Math.round(s.ias)} kt`); if (++app.i >= app.pts.length) { app.stage = 'final'; phase('final'); say('Turning final. Look for the runway.'); } else say(`${q.name}. Next, ${app.pts[app.i].name}${app.pts[app.i].to !== q.to ? `, ${app.pts[app.i].to} feet` : ''}.`); crs = on; }
+          else crs = l.crs + clamp(-l.xtk / NM * 70, -45, 45);
+        } else if (app.stage === 'to') {
           const q = app.pts[app.i]; if (gap(p, q) < (q.name ? 1.5 : 1.1) * NM) { if (q.name) say(`${q.name}. Turning to the final.`); if (++app.i >= app.pts.length) { app.stage = 'final'; phase('final'); log(`final, ${app.D.toFixed(1)} nm`); } }
           crs = app.stage === 'to' ? course(p, app.pts[app.i]) : app.crs;
         }
-        if (app.stage === 'final') crs = app.crs + clamp(-app.xt / NM * (app.D < 4 ? 60 : 45), -40, 40);
+        if (app.stage === 'final') crs = app.crs + clamp(-app.xt / NM * (app.visual ? 130 : app.D < 4 ? 60 : 45), -40, 40);
       }
       if (crs === undefined) return; if (hand !== 'apr' && ils()) return; want = mag(crs + crab);
     }
@@ -372,6 +395,12 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (app?.stage === 'final') app.rest = app.D;                                      // gear, flaps and speed count these miles, also on the jet's own glide slope
     // on the jet's own glide slope the selected altitude goes out of the way, so it can bring us lower
     if (app && (app.cap2 || hand === 'apr') && s.gsA) { if (s.alt - app.elev < 900) setSel(app.elev); return once('gs', 'Glide slope. Going down.'); }
+    if (app?.visual && app.stage === 'to') {
+      const p = pos(), q = app.pts[app.i], d = gap(p, q) / NM, to = app.ok && q.name === 'BASE' && leg(app.thr, app.aim, p).along < 0 ? app.pts.at(-1).to : q.to, e = s.ialt - to; app.rest = [p, ...app.pts.slice(app.i), app.thr].reduce((d, q, i, l) => i ? d + gap(l[i - 1], q) : 0, 0) / NM;
+      const due = app.i || d < e / 300 + 2; if (!app.ok) { setSel(app.hold); if (due && every('ask', 40)) say(`Are we cleared for the visual approach? I hold ${app.hold} until you say so.`, true); return; }
+      if (!due) return setSel(app.hold); setSel(to);                                          // the base leg alone is too short for its descent, so it starts abeam the runway's end
+      if (e < 150 || Math.abs(s.sel - to) > 60) return; return vsMode(app.i ? -800 : -700);       // never down without the knob on that height: it is what stops us
+    }
     if (app) {
       const p = pos(), rest = app.stage === 'to' ? [p, ...app.pts.slice(app.i), app.thr].reduce((d, q, i, l) => i ? d + gap(l[i - 1], q) : 0, 0) / NM : app.D, onPath = app.stage === 'final' && Math.abs(app.xt) < 0.3 * NM;
       const gp = app.elev + 50 + Math.max(0, app.D) * NM * app.g, high = app.safe + (app.step ? Math.max(0, app.D - app.step) * 300 : 0), path = app.stage === 'final' ? Math.min(high, onPath ? gp : high) : app.safe + Math.max(0, rest - app.flat) * 300;

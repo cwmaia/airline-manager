@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createJet } from '../src/bridge/msfs/jet.js';
 import { runwayEnd, leg } from '../src/bridge/msfs/pilot.js';
+import { planRoute } from '../src/bridge/msfs/route.js';
 import { typeOf } from '../src/bridge/msfs/types.js';
 import { hearJet } from '../src/bridge/msfs/heard.js';
 import { plane2d, wrap } from '../src/bridge/msfs/pilot.js';
@@ -480,4 +481,20 @@ test('the published final: refuses a path close over a hill, flies the chart\'s 
   const a = await c.order({ do: 'land', airport: 'PA88', runway: '05', safe: 4000, cleared: true, via: [W], final: [F] }); assert.ok(a.ok && /published final from JAFFE/.test(a.say), a.say);
   let near = 9e9, seen = null; run(sim, 2400, () => { const q = xy(sim.s.lat, sim.s.lon), g = leg(r5.thr, out(crs, -1), q), d = -g.along / 1852; if (d < 5 && d > 1.5) near = Math.max(near === 9e9 ? 0 : near, Math.abs(g.xtk)); if (!seen && d < 3) seen = sim.s.alt - (2047 + 3 * 6076 * Math.tan(3.8 * R)); return said.some(t => /Your landing/.test(t)); });
   assert.ok(said.some(t => /Your landing/.test(t)), said.join(' | ')); assert.ok(near < 120, `off the line ${near} m`); assert.ok(Math.abs(seen) < 120, `off the path ${seen} ft`);
+});
+
+test('Caravan: the teardrop of the plan, leg by leg at its heights, down to the final, and the captain lands', async () => {
+  const C208 = typeOf('Cessna 208B Grand Caravan EX'), R = Math.PI / 180, xy = plane2d(39.8, -79.55), ll = q => [39.8 + q.y / 111412, -79.55 + q.x / (111412 * Math.cos(39.8 * R))];
+  const P = planRoute({ from: 'PA88', to: 'PA88', dep: '05', arr: '05', exit: null, entry: { type: 'Teardrop', nm: 1.5, ft: 1500, side: null }, points: [] }, PA88, PA88, xy), pts = P.points.slice(0, -1), pattern = pts.map(q => [q.name, ...ll(q), q.alt ?? null]);
+  for (const wind of [[350, 5], [60, 22], [300, 20]]) {
+    const at = { x: pts[0].x + 20000 * Math.sin(100 * R), y: pts[0].y + 20000 * Math.cos(100 * R) }, [lat, lon] = ll(at), sim = jet({ lat, lon, alt: 5000, hdg: 280, ias: 150, thr: 70, wind }), ev = sim.event, st = sim.step; let heardK = 0, cap = null;
+    const { c, said, logs } = make(sim, { type: C208, land: false, heights: async p => p.map(() => 1997) });
+    sim.event = (e, x) => { ev(e, x); if (/^FLAPS_\d$/.test(e)) sim.s.flap = Number(e.at(-1)); if (e === 'FLAPS_UP') sim.s.flap = 0; };
+    sim.step = dt => { st(dt); while (heardK < said.length) { const k = said[heardK++].match(/^Altitude knob to (\d+)/); if (k) cap = { to: Number(k[1]), t: sim.s.t + 5 }; } if (cap && sim.s.t > cap.t) { sim.s.sel = cap.to; cap = null; } };
+    await c.order({ do: 'resume' }); await c.order({ do: 'power' }); const a = await c.order({ do: 'visual', airport: 'PA88', runway: '05', pattern }); assert.ok(a.ok, a.say);
+    run(sim, 30); assert.ok(Math.abs(sim.s.ialt - 5000) < 120, `${sim.s.ialt}`); assert.ok((await c.order({ do: 'cleared', what: 'approach' })).ok);
+    let low = 9e9, off = 0; const l = () => `${wind} off ${Math.round(off)} ${logs.filter(x => /passing|MISSED|final/.test(x)).join(' | ')} || ${said.slice(-12).join(' | ')}`;
+    run(sim, 1500, () => { if (c.pilot.phase === 'descent') low = Math.min(low, sim.s.alt); else if (c.pilot.phase === 'final') { const g = leg(P.arr.thr, P.arr.far, xy(sim.s.lat, sim.s.lon)); if (-g.along < 1100) off = Math.max(off, Math.abs(g.xtk)); } return said.some(t => /300\. Your landing/.test(t)) || sim.paused; });
+    assert.ok(said.some(t => /Your landing/.test(t)), l()); assert.ok(!logs.some(x => /MISSED/.test(x)) && logs.filter(x => /^passing/.test(x)).length === pts.length, l()); assert.ok(low > 1997 + 600, `${low} ${l()}`); assert.ok(off < 120, l());
+  }
 });
