@@ -69,7 +69,11 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
       const j = job[k]; if (!j) continue; if (on === want[k]) { log(`switch ${k} ${on}`); job[k] = null; continue; } if (s.t - j.t < 2) continue; j.t = s.t;
       if (j.n++ === 0) sim.event(set1, want[k]); else if (j.n === 2) sim.event(flip); else { job[k] = null; log(`switch ${k} stays ${on}`); say(`${name} did not move. Please set ${/s$/.test(name) ? 'them' : 'it'} ${want[k] ? 'on' : 'off'}.`); }
     }
-    if (!s.ground && s.cloud && s.oat < 6 && every('iceMine', 300)) say('Cloud, near freezing. Ice protection is yours, captain.', true);
+    if (!s.ground && s.cloud && s.oat < 6) iced = s.t;
+    if (!Y.ice) { if (!s.ground && s.cloud && s.oat < 6 && every('iceMine', 300)) say('Cloud, near freezing. Ice protection is yours, captain.', true); return; }
+    const ice = !s.ground && s.t - iced < 120 ? 1 : 0; if (set.ice === ice || (set.ice === undefined && !ice)) return; set.ice = ice;
+    for (const k of Y.ice) { sim.sw?.(k, ice); setTimeout(() => sim.swRead?.(k).then(v => { if (v !== null && Math.abs(v - ice) > 0.4) { log(`switch ${k} stays ${v}`); say(`${k.split('_')[1].toLowerCase()} ice protection did not move. Please set it ${ice ? 'on' : 'off'}.`, true); } }), 1500).unref?.(); }
+    log(`ice protection ${ice}`); say(ice ? 'Cloud, near freezing. Ice protection on.' : 'Out of the cloud. Ice protection off.');
   }
   // limits called whoever flies. The certificate's numbers, a little early.
   let calm; const bad = {}, held = (k, x, secs) => { if (!x) { bad[k] = undefined; return false; } bad[k] ??= s.t; return s.t - bad[k] >= secs; };
@@ -170,8 +174,8 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
       return o.what === 'approach' ? orders.land({ cleared: true }) : no('Cleared to what altitude, captain?');
     },
     not_cleared() { const e = mine(); if (e) return no(e); quiz = null; at.ask = s.t + 20; return yes(`Holding ${pend ? vert.alt : app && !app.ok ? app.hold : Math.round(s.ialt / 100) * 100} feet.`); },
-    power() { const e = mine(); if (e) return no(e); takePower(); power.tell = hasAT(); return yes(hasAT() ? 'Taking the power.' : 'I have the power.'); },
-    my_power() { const e = mine(); if (e) return no(e); if (hasAT()) sim.sw(AT, 0); power.mine = false; return yes('You have the power.'); },
+    power() { const e = mine(); if (e) return no(e); takePower(); power.tell = hasAT(); return yes(hasAT() ? 'Taking the power.' : Y.at ? 'Arming the autothrottle.' : 'I have the power.'); },
+    my_power() { const e = mine(); if (e) return no(e); if (hasAT()) sim.sw(AT, 0); if (Y.at && s.att > 0.5) sim.event('AUTO_THROTTLE_DISCONNECT'); power.keep = true; power.mine = false; return yes('You have the power.'); },
     // points: [["BRNDN", lat, lon], ...]
     route(o) {
       if (!Array.isArray(o.points) || !o.points.length || !o.points.every(p => Number.isFinite(p[1]) && Number.isFinite(p[2]))) return no('That route has no usable points.');
@@ -252,11 +256,11 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   function away(why) {
     log(`going around: ${why}, ${Math.round(s.alt - app.elev)} ft above the field`); say(`Going around, ${why}.${fixed ? '' : ' Gear up when we climb.'}`, true);
     if (!Y.proven.goAround) say('I have not done this in this jet before, so stay ready.');
-    ground = { hdg: app.hdg, elev: app.elev, turn: false }; vert = { alt: okAlt = app.safe, vs: 400, since: s.t }; mineAgain(); nav = { hdg: mag(app.hdg) }; app = null; phase('away'); if (Y.prop && !power.mine) { say('Full power, captain.', true); return; } power.mine = true; if (hasAT()) sim.sw(AT, 0); setThr(Y.away);
+    ground = { hdg: app.hdg, elev: app.elev, turn: false }; vert = { alt: okAlt = app.safe, vs: 400, since: s.t }; mineAgain(); nav = { hdg: mag(app.hdg) }; app = null; phase('away'); if (Y.prop && (!power.mine || Y.at)) { power.mine = false; say('Full power, captain.', true); return; } power.mine = true; if (hasAT()) sim.sw(AT, 0); setThr(Y.away);
   }
 
   const mineAgain = () => { hand = null; hadH = false; sent.bug = undefined; };
-  const takePower = () => { power = { ...power, mine: true, cmd: s.thr, on: false, armed: undefined, tries: 0, drops: 0, moved: 0, thr0: s.thr }; };
+  const takePower = () => { power = { ...power, mine: true, keep: false, n: 0, pressT: undefined, cmd: s.thr, on: false, armed: undefined, tries: 0, drops: 0, moved: 0, thr0: s.thr }; };
   function steer() {
     let want = null;
     // NAV or APR pressed by the captain stays pressed. HDG gives the steering back to us, and so does any order.
@@ -357,7 +361,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   function speed() {
     if (!power) return; if (power.tas && !app && s.tas > 100 && every('tas', 8)) power.want = Math.min(Y.limits.speed[1], Math.round(power.tas * s.ias / s.tas)); const A = Y.approach, lim = s.flap > 2.5 && Y.flaps[2] ? Y.flaps[2].max - 15 : s.flap > 1.5 ? Y.flaps[1].max - 15 : s.flap > 0.5 ? Y.flaps[0].max - 15 : Y.top;
     const want = Math.min(lim, app ? (app.stage === 'final' && app.D < 6.5 ? (c.mode === 'hand' ? A.over + (s.flap > 1.5 ? 0 : 3) : s.flap > 1.5 ? A.final : A.final + 11) : Math.min(app.spd ?? 999, app.rest < 13 && s.flap > 0.5 ? A.mid : app.rest < 15 ? A.near ?? 150 : app.rest < 20 ? A.far : Y.cruise)) : power.want ?? Y.cruise);
-    // the Pilatus has an autothrottle whose switches I do not know yet: when it is on, the lever is not mine
+    if (Y.at && c.mode !== 'hand') return own2(Math.round(want));
     if (Y.prop && s.att > 0.5) { if (power.mine) { power.mine = false; say('The autothrottle is on, so I leave the power alone. Watch the speed, captain.', true); log('power left to the autothrottle'); } }
     if (!power.mine && s.ias < Y.floor + 8 && every('slowSay', 8)) say('Speed. More power.', true);
     if (c.mode === 'hand') { if (!power.mine) return; power.lever = true; }
@@ -372,6 +376,21 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (c.pilot.phase === 'away' || (vert && !app && vert.alt - s.ialt > 400)) return void (!full && Math.abs(power.cmd - (c.pilot.phase === 'away' ? Y.away : Y.climbPower)) > 1 && setThr(power.cmd + clamp((c.pilot.phase === 'away' ? Y.away : Y.climbPower) - power.cmd, -5 * dt, 8 * dt)));
     if (c.mode === 'hand') { const w = lever(power.cmd, want, s.ias, power.rate, dt); if (Math.abs(w - power.cmd) > 0.15) setThr(w); return; }
     const w = clamp(power.cmd + clamp((want - s.ias) * 0.07 - power.rate * 1.3, -5, full ? 0 : 5) * dt, Y.idle ?? (s.ias > want + 15 ? 5 : app?.stage === 'final' ? 14 : 12), 88); if (Math.abs(w - power.cmd) > 0.15) setThr(w);
+  }
+
+  // pressed once, looked at, pressed once more; then the power is the captain's again. Never the lever while it is on.
+  function own2(v) {
+    const p = power, on = s.att > 0.5;
+    // armed by the captain: it holds the power, I set its speed from there on
+    if (!p.mine) { if (!on || p.keep) return; p.mine = p.on = true; p.n = 0; if (!app && s.spdv >= Y.limits.speed[0]) { p.want = sent.spd = Math.round(s.spdv); at.spd = s.t; v = p.want; } log('autothrottle armed by the captain'); say(`Autothrottle is on. I set the speeds, ${v} now.`); }
+    if (on && sent.spd === v && s.t - at.spd > 3 && Math.abs(s.spdv - v) > 1) {
+      const k = Math.round(s.spdv); if (p.odd !== k) { p.odd = k; p.oddT = s.t; } else if (s.t - p.oddT > 1.5) { p.odd = undefined; if (!app && k >= Y.limits.speed[0] && k <= Y.limits.speed[1]) { p.want = sent.spd = k; p.tas = undefined; return say(`Your speed, ${k}.`); } sent.spd = undefined; }
+    }
+    if (sent.spd !== v) { sent.spd = v; at.spd = s.t; sim.event('AP_SPD_VAR_SET', v); }
+    if (on) { if (!p.on) { p.on = true; p.n = 0; log(`autothrottle on, ${v} kt`); say(`Autothrottle on, ${v} knots.`); } return; }
+    if (p.on) { p.on = p.mine = false; log('autothrottle went off'); return say('The autothrottle went off. The power is yours, captain.', true); }
+    if (s.t - (p.pressT ?? -9) < 3) return; if ((p.n = (p.n ?? 0) + 1) > 2) { p.mine = false; log('autothrottle does not arm'); return say('The autothrottle does not arm. The power stays yours, captain.', true); }
+    p.pressT = s.t; sim.sw?.(Y.at, 0); sim.sw?.(Y.at, 1); log('autothrottle pressed');
   }
 
   // speed by the jet's autothrottle: armed, watched, and believed only when the switch reads on and the lever or the speed follows
@@ -551,7 +570,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (!s.ap && app?.stage === 'final' && practice && app.lander === 'copilot' && !stick.held && s.alt - app.elev < 700 && s.alt - app.elev > 90) { const up = Math.round(s.alt - app.elev); log(`the autopilot went off by itself, ${up} ft`); say(`The autopilot went off by itself at ${up} feet.`, true); const e = byHand(true); if (!e) return; say(`You land this one, ${e}.`, true); }
     if (!s.ap && app?.stage === 'final' && s.t - settle > 8) { orders.my_controls(); say('You have the controls, and the power.'); return; }
     if (!s.ap) {
-      offT += dt; if (offT < 5 && s.t - settle < 8) { if (every('ap', 1.4)) sim.event('AUTOPILOT_ON'); return; }
+      offT += dt; if (offT < 5 && s.t - settle < 8) { if (every('ap', 1.4)) { if (Y.ap && offT > 2) { sim.sw?.(Y.ap, 1); log('autopilot by its own button'); } else sim.event('AUTOPILOT_ON'); } return; }
       if (offT > 0.6) { say('The autopilot is off. You have the controls, and the power.', true); free(); } return;
     } offT = 0;
     if (c.pilot.phase === 'away') {

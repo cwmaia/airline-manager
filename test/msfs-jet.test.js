@@ -406,14 +406,15 @@ test('Caravan: climbs inside the torque, flaps in steps, no word about gear or a
 test('PC-12: the same flight higher and faster, gear and flaps inside their limits, and an autothrottle that is on keeps the power', async () => {
   const T = typeOf('PC-12 NGX Cargo'); assert.equal(T.id, 'pc12'); assert.equal(typeOf('Pilatus PC-6 G950')?.id, undefined); assert.equal(typeOf('Cessna Caravan C208B').id, 'c208');
   const fly = async () => { const sim = jet({ alt: 3600, ias: 135, flap: 0, gear: 0, thr: 75, lat: 39.3, lon: -79.0 }), ev = sim.event, st = sim.step, x = { spin: 0, top: 0, gearIas: null, f: {} };
-    sim.event = (e, v) => { ev(e, v); if (/^FLAPS_\d$/.test(e)) { sim.s.flap = Number(e.at(-1)); x.f[sim.s.flap] = sim.s.ias; } if (e === 'FLAPS_UP') sim.s.flap = 0; if (e === 'GEAR_DOWN') x.gearIas ??= sim.s.ias; };
-    sim.step = dt => { st(dt); x.spin += (sim.s.thr * 1.2 - x.spin) * dt / 1.5; sim.s.tq = x.spin; x.top = Math.max(x.top, x.spin); }; return { sim, x, ...make(sim, { type: T, land: true }) }; };
+    sim.event = (e, v) => { ev(e, v); if (/^FLAPS_\d$/.test(e)) { sim.s.flap = Number(e.at(-1)); x.f[sim.s.flap] = sim.s.ias; } if (e === 'FLAPS_UP') sim.s.flap = 0; if (e === 'GEAR_DOWN') x.gearIas ??= sim.s.ias; if (e === 'AP_SPD_VAR_SET') sim.s.spdv = v; };
+    sim.s.att = 0; sim.s.spdv = 0; let old = sim.s.ias; sim.sw = (k, v) => { if (k === T.at && v) sim.s.att = 1; return k === T.at || T.ice.includes(k); }; sim.swRead = async () => null; sim.hasSwitch = () => false;
+    sim.step = dt => { st(dt); if (sim.s.att) { const q = (sim.s.ias - old) / Math.max(dt, 0.01); sim.s.thr = Math.max(5, Math.min(78, sim.s.thr + ((sim.s.spdv - sim.s.ias) * 0.5 - q * 4) * dt)); } old = sim.s.ias; x.spin += (sim.s.thr * 1.2 - x.spin) * dt / 1.5; sim.s.tq = x.spin; x.top = Math.max(x.top, x.spin); }; return { sim, x, ...make(sim, { type: T, land: true }) }; };
   const { sim, x, c, said } = await fly(), l = () => `${Math.round(sim.s.alt)} ft ${Math.round(sim.s.ias)} kt thr ${Math.round(sim.s.thr)} tq ${Math.round(x.spin)} ${JSON.stringify(x)} | ${said.join(' | ')}`;
   const first = await c.order({ do: 'resume' }); assert.ok(first.ok && /you have the power/.test(first.say), l()); run(sim, 5); assert.ok(!sim.log.some(t => /^GENERAL/.test(t))); assert.ok((await c.order({ do: 'power' })).ok); run(sim, 15); assert.ok((await c.order({ do: 'altitude', to: 9000 })).ok); run(sim, 20); x.top = 0; run(sim, 500); assert.ok(Math.abs(sim.s.ialt - 9000) < 200 && x.top < 97, l());
   const a = await c.order({ do: 'land', airport: 'PA88', runway: '23', safe: 4000, cleared: true }); assert.ok(a.ok && /You land it/.test(a.say), a.say);
   let slow = 999; for (let i = 0; i < 2400 && !sim.paused && c.mode === 'fly' && !said.some(t => /Your landing/.test(t)); i++) { run(sim, 1); slow = Math.min(slow, sim.s.ias); await null; await null; }
   assert.ok(said.some(t => /Your landing/.test(t)), l()); assert.ok(x.gearIas < 180 && x.f[1] < 165 && x.f[2] < 130 && slow > 92 && sim.s.ias < 112, `${slow} ${l()}`); assert.ok(said.includes('Flaps 15.') && said.some(t => /Gear down/.test(t)), l());
-  const b = await fly(); b.sim.s.att = 1; await b.c.order({ do: 'resume' }); await b.c.order({ do: 'power' }); run(b.sim, 5); const n = b.sim.log.length; run(b.sim, 30); assert.ok(!b.sim.log.slice(n).some(t => /^GENERAL/.test(t)) && b.said.some(t => /autothrottle is on/.test(t)), b.said.join(' | '));
+  const b = await fly(); b.sim.s.att = 1; b.sim.s.spdv = 170; await b.c.order({ do: 'resume' }); run(b.sim, 15); assert.ok(b.said.some(t => /Autothrottle is on. I set the speeds, 170/.test(t)) && !b.sim.log.some(t => /^GENERAL/.test(t)), b.said.join(' | ')); b.sim.s.spdv = 185; run(b.sim, 10); assert.ok(b.said.some(t => /Your speed, 185/.test(t)), b.said.join(' | '));
 });
 
 test('propeller aircraft: lights and probe heat by standard commands, believed by their readings, and limits called while the captain flies', () => {
@@ -423,4 +424,13 @@ test('propeller aircraft: lights and probe heat by standard commands, believed b
   const { c, said } = make(sim, { type: typeOf('Cessna 208B Grand Caravan EX') }); run(sim, 12); assert.deepEqual([s.bcn, s.nav, s.taxiL, s.land, s.pitot], [1, 1, 1, 0, 1]); assert.equal(said.length, 0, said.join(' | '));
   s.thr = 80; s.tq = 108; run(sim, 12); assert.deepEqual([s.taxiL, s.land], [0, 1]); assert.equal(said.filter(t => /Strobes did not move. Please set them on/.test(t)).length, 1, said.join(' | ')); assert.ok(said.some(t => /Torque 108/.test(t)));
   s.land = 0; run(sim, 20); assert.equal(s.land, 0, 'the captain switched it off'); assert.equal(c.mode, 'off'); assert.ok(!sim.log.some(t => /^(GENERAL|AILERON|ELEVATOR|RUDDER)/.test(t)));
+});
+
+test('PC-12: its own autothrottle button, believed only when it reads on, and ice protection by its own switches', async () => {
+  const T = typeOf('PC-12NGX Cargo - Empty'), fly = async (works, x = {}) => { const sim = jet({ alt: 5000, ias: 150, thr: 70, ...x }), sw = {}, ev = sim.event; sim.s.att = 0; sim.sw = (k, v) => { sw[k] = v; if (k === T.at && v && works) sim.s.att = 1; return true; }; sim.swRead = async k => sw[k] ?? 0; sim.hasSwitch = k => k === T.at;
+    sim.event = (e, v) => { ev(e, v); if (e === 'AP_SPD_VAR_SET') sim.s.spdv = v; if (e === 'AUTO_THROTTLE_DISCONNECT') sim.s.att = 0; }; return { sim, sw, ...make(sim, { type: T }) }; };
+  const a = await fly(true); await a.c.order({ do: 'resume' }); run(a.sim, 10); assert.equal(a.sim.s.att, 0); assert.ok((await a.c.order({ do: 'speed', to: 180 })).ok); run(a.sim, 10); assert.ok(a.sim.s.att === 1 && a.sim.s.spdv === 180 && a.said.some(t => /Autothrottle on, 180/.test(t)), a.said.join(' | ')); assert.ok(!a.sim.log.some(t => /^GENERAL/.test(t)));
+  assert.ok((await a.c.order({ do: 'my_power' })).ok); run(a.sim, 10); assert.equal(a.sim.s.att, 0);
+  const b = await fly(false); await b.c.order({ do: 'resume' }); await b.c.order({ do: 'power' }); run(b.sim, 15); assert.equal(b.said.filter(t => /does not arm. The power stays yours/.test(t)).length, 1, b.said.join(' | ')); assert.ok(!b.sim.log.some(t => /^GENERAL/.test(t)));
+  const i = await fly(true); await i.c.order({ do: 'resume' }); run(i.sim, 5); Object.assign(i.sim.s, { cloud: 1, oat: -4 }); run(i.sim, 5); assert.ok(T.ice.every(k => i.sw[k] === 1) && i.said.some(t => /Ice protection on/.test(t)), i.said.join(' | ')); i.sim.s.cloud = 0; run(i.sim, 130); assert.ok(T.ice.every(k => i.sw[k] === 0));
 });
