@@ -72,9 +72,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (!s.ground && s.cloud && s.oat < 6 && every('iceMine', 300)) say('Cloud, near freezing. Ice protection is yours, captain.', true);
   }
   // limits called whoever flies. The certificate's numbers, a little early.
-  const bad = {}, held = (k, x, secs) => { if (!x) { bad[k] = undefined; return false; } bad[k] ??= s.t; return s.t - bad[k] >= secs; };
+  let calm; const bad = {}, held = (k, x, secs) => { if (!x) { bad[k] = undefined; return false; } bad[k] ??= s.t; return s.t - bad[k] >= secs; };
   function limits() {
-    const W = Y.warn, air = !s.ground, f = Math.min(Math.round(s.flap), W.flaps.length);
+    if (s.t < (calm ?? s.t)) calm = s.t; calm ??= s.t; if (s.t - calm < 10) return; const W = Y.warn, air = !s.ground, f = Math.min(Math.round(s.flap), W.flaps.length);
     if (held('tq', s.tq > 101 && s.tq < 160, 1.5) && every('tqSay', 20)) say(`Torque ${Math.round(s.tq)} percent. A little less power.`, true);
     if (held('fast', air && s.ias > W.fast, 1) && every('fastSay', 20)) say(`Speed ${Math.round(s.ias)}. Limit ${W.top}.`, true);
     if (held('fl', air && f > 0 && s.ias > W.flaps[f - 1], 1) && every('flSay', 20)) say('Slow down for the flaps.', true);
