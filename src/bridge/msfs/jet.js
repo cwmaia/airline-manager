@@ -81,7 +81,9 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (s.t < (calm ?? s.t)) calm = s.t; calm ??= s.t; if (s.t - calm < 10) return; const W = Y.warn, air = !s.ground, f = Math.min(Math.round(s.flap), W.flaps.length);
     if (held('tq', s.tq > 101 && s.tq < 160, 1.5) && every('tqSay', 20)) say(`Torque ${Math.round(s.tq)} percent. A little less power.`, true);
     if (held('fast', air && s.ias > W.fast, 1) && every('fastSay', 20)) say(`Speed ${Math.round(s.ias)}. Limit ${W.top}.`, true);
-    if (held('fl', air && f > 0 && s.ias > W.flaps[f - 1], 1) && every('flSay', 20)) say('Slow down for the flaps.', true);
+    if (held('fl', air && f > 0 && s.ias > W.flaps[f - 1], 1) && every('flSay', 20)) say(`Flaps are out. Limit ${W.flaps[f - 1] + 5}.`, true);
+    // after takeoff they are mine: at Livingston Manor the call came at the limit and cost a penalty
+    if (s.ground) c.up = false; if (c.mode === 'off' && air && !c.up && s.agl > 300 && f > 0 && s.flap < 1.5 && s.vs > 200 && s.ias > Y.clean) { c.up = true; flapTo(0, 'FLAPS_UP'); say('Flaps up.'); }
     if (held('slowW', c.mode === 'off' && air && s.agl > 50 && s.ias < W.slow, 1) && every('slowW2', 15)) say('Speed. More power.', true);
     if (held('gearW', !fixed && c.mode === 'off' && air && s.gear < 0.5 && s.agl < 800 && s.vs < -250 && s.ias < 150, 2) && every('gearW2', 15)) say('The gear is not down.', true);
   }
@@ -175,7 +177,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     },
     not_cleared() { const e = mine(); if (e) return no(e); quiz = null; at.ask = s.t + 20; return yes(`Holding ${pend ? vert.alt : app && !app.ok ? app.hold : Math.round(s.ialt / 100) * 100} feet.`); },
     power() { const e = mine(); if (e) return no(e); takePower(); power.tell = hasAT(); return yes(hasAT() ? 'Taking the power.' : Y.at ? 'Arming the autothrottle.' : 'I have the power.'); },
-    my_power() { const e = mine(); if (e) return no(e); if (hasAT()) sim.sw(AT, 0); if (Y.at && s.att > 0.5) sim.event('AUTO_THROTTLE_DISCONNECT'); power.keep = true; power.mine = false; return yes('You have the power.'); },
+    my_power() { const e = mine(); if (e) return no(e); if (hasAT()) sim.sw(AT, 0); if (Y.at) { sim.sw?.(Y.at, 0); sim.event('AUTO_THROTTLE_DISCONNECT'); } power.keep = true; power.mine = false; return yes('You have the power.'); },
     // points: [["BRNDN", lat, lon], ...]
     route(o) {
       if (!Array.isArray(o.points) || !o.points.length || !o.points.every(p => Number.isFinite(p[1]) && Number.isFinite(p[2]))) return no('That route has no usable points.');
@@ -226,7 +228,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
         if (via.length) app.flat = [...via, ff, r.thr].reduce((d, q, i, l) => i ? d + gap(l[i - 1], q) : 0, 0) / NM + 3;
         if (o.flat) app.flat = app.step = o.flat;   // the chart comes down in steps along the final: level only from here
         warned = {}; nav = { app: true }; phase('descent'); log(`approach ${o.airport} ${r.name}: safe ${safe}, minimum ${app.min}, highest ground ${top === null ? 'unknown' : Math.round(top)}`);
-        return yes(`Runway ${digits(r.name)}. ${safe} feet until final, then minimum ${app.min}. ${land ? "I land it, and the stick takes it back any time." : "You land it, and I will tell you when to take it."}${ok ? '' : ` I hold ${app.hold} until you say we are cleared.`}`);
+        return yes(`Runway ${digits(r.name)}. ${safe} feet until final, then minimum ${app.min}. ${land ? "I land it, and the stick takes it back any time." : Y.prop ? "You land it. I fly to 400 feet, then the stick and the power are both yours. If the autopilot is still on at 250 feet, I pause." : "You land it, and I will tell you when to take it."}${ok ? '' : ` I hold ${app.hold} until you say we are cleared.`}`);
       } finally { looking = false; }
     },
     runway_in_sight() { if (!app) return no('We are not on an approach.'); app.sight = true; app.blind = false; return yes('Continue.'); },
@@ -345,6 +347,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     }
     if (!vert) return; setSel(vert.alt);
     if (pend && every('ask', 40)) say(`Are we cleared to ${pend.to} feet? I hold ${vert.alt} until you say so.`);
+    if (s.sel < 500 && !s.ground && vert.alt > 500 && sent.sel !== undefined && s.t - at.sel > 3) { sent.sel = undefined; return; }
     if (sent.sel !== undefined && s.t - at.sel > 3 && Math.abs(s.sel - sent.sel) > 60) {
       // the captain sets it on the panel: wait until the knob rests, then fly to it, and a climb or descent the captain chose stays as it is
       if (at.knob?.sel !== s.sel) at.knob = { sel: s.sel, t: s.t }; if (s.t - at.knob.t < 1.2) return;
@@ -378,20 +381,25 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     const w = clamp(power.cmd + clamp((want - s.ias) * 0.07 - power.rate * 1.3, -5, full ? 0 : 5) * dt, Y.idle ?? (s.ias > want + 15 ? 5 : app?.stage === 'final' ? 14 : 12), 88); if (Math.abs(w - power.cmd) > 0.15) setThr(w);
   }
 
-  // pressed once, looked at, pressed once more; then the power is the captain's again. Never the lever while it is on.
+  // The Pilatus never says that its autothrottle is armed (the variable stayed 0 on the flight to Frankfort while the lever followed our speed),
+  // so it is believed by what the lever does. It follows our speed only with the speed knob on MAN; on FMS it flies the plan's own, far too slow.
   function own2(v) {
-    const p = power, on = s.att > 0.5;
+    const p = power, arm = s.att > 0.5, err = v - s.ias;
     // armed by the captain: it holds the power, I set its speed from there on
-    if (!p.mine) { if (!on || p.keep) return; p.mine = p.on = true; p.n = 0; if (!app && s.spdv >= Y.limits.speed[0]) { p.want = sent.spd = Math.round(s.spdv); at.spd = s.t; v = p.want; } log('autothrottle armed by the captain'); say(`Autothrottle is on. I set the speeds, ${v} now.`); }
-    if (on && sent.spd === v && s.t - at.spd > 3 && Math.abs(s.spdv - v) > 1) {
+    if (!p.mine) { if (!arm || p.keep) return; p.mine = p.on = true; p.n = 0; if (!app && s.spdv >= Y.limits.speed[0]) { p.want = sent.spd = Math.round(s.spdv); at.spd = s.t; v = p.want; } log('autothrottle armed by the captain'); say(`Autothrottle is on. I set the speeds, ${v} now.`); }
+    if (p.on && sent.spd === v && s.t - at.spd > 3 && Math.abs(s.spdv - v) > 1) {
       const k = Math.round(s.spdv); if (p.odd !== k) { p.odd = k; p.oddT = s.t; } else if (s.t - p.oddT > 1.5) { p.odd = undefined; if (!app && k >= Y.limits.speed[0] && k <= Y.limits.speed[1]) { p.want = sent.spd = k; p.tas = undefined; return say(`Your speed, ${k}.`); } sent.spd = undefined; }
     }
-    if (sent.spd !== v) { sent.spd = v; at.spd = s.t; sim.event('AP_SPD_VAR_SET', v); }
-    if (on) { if (!p.on) { p.on = true; p.n = 0; log(`autothrottle on, ${v} kt`); say(`Autothrottle on, ${v} knots.`); } return; }
-    if (p.on) { p.on = p.mine = false; log('autothrottle went off'); return say('The autothrottle went off. The power is yours, captain.', true); }
-    if (s.t - (p.pressT ?? -9) < 3) return; if ((p.n = (p.n ?? 0) + 1) > 2) { p.mine = false; log('autothrottle does not arm'); return say('The autothrottle does not arm. The power stays yours, captain.', true); }
-    p.pressT = s.t; sim.sw?.(Y.at, 0); sim.sw?.(Y.at, 1); log('autothrottle pressed');
+    if (sent.spd !== v) { sent.spd = v; at.spd = s.t; p.refT = s.t; p.ref = s.thr; if (Y.man) sim.sw?.(Y.man, 1); sim.event('AP_SPD_VAR_SET', v); }
+    if (p.pressT === undefined && !p.on) { press(); return; }
+    // the right way, or at the speed already: it works. Far from the speed with a lever that stands still: it does not
+    const went = (s.thr - (p.ref ?? s.thr)) * Math.sign(err), near = Math.abs(err) < 7, full = err > 0 ? s.thr > 85 : s.thr < 6;
+    if (arm || near || full || went > 1.5) { p.ref = s.thr; p.refT = s.t; if (!p.on && s.t - p.pressT > 2) { p.on = true; p.n = 0; log(`autothrottle on, ${v} kt`); say(`Autothrottle on, ${v} knots.`); } return; }
+    if (s.t - Math.max(p.refT ?? 0, p.pressT ?? 0) < 8) return;
+    if ((p.n ?? 0) < 2) return press();
+    p.on = p.mine = false; log('autothrottle does not follow'); say(`The autothrottle does not follow, ${Math.round(s.ias)} knots. The power is yours, captain.`, true);
   }
+  function press() { const p = power; p.n = (p.n ?? 0) + 1; p.pressT = p.refT = s.t; p.ref = s.thr; if (Y.man) sim.sw?.(Y.man, 1); sim.sw?.(Y.at, 0); sim.sw?.(Y.at, 1); log('autothrottle pressed'); }
 
   // speed by the jet's autothrottle: armed, watched, and believed only when the switch reads on and the lever or the speed follows
   function auto(v) {

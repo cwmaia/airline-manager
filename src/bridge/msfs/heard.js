@@ -8,7 +8,7 @@ const SAME = [
   [/^(?:i |we |i can |we can )(?:see|have|got)(?: it| the (?:runway|field|airport|lights))(?: now| in sight)?$|^(?:runway|field|airport|it's)(?: is)? in sight$|^(?:runway|field) visual$/, { do: 'runway_in_sight' }],
   [/^(?:i |we )?(?:don't|do not|can't|can not|cannot)(?: see)(?: it| the runway| anything)?(?: yet)?$|^no (?:runway|contact)$|^negative contact$/, { do: 'no_runway' }],
   [/^(?:stop|stop (?:it|that|turning|climbing|descending)|hold (?:it|this|that|heading|altitude|position)|freeze|level off)$/, { do: 'stop' }],
-  [/^(?:resume|resume (?:own )?(?:navigation|route|the route|the plan)|own navigation|(?:follow|back to|continue on) (?:the )?(?:route|plan|flight plan)|direct|take it|it's yours|your (?:plane|jet|aircraft))$/, { do: 'resume' }],
+  [/^(?:resume|resume (?:own )?(?:navigation|route|the route|the plan)|own navigation|(?:follow|back to|continue on) (?:the )?(?:route|plan|flight plan)|direct|take it|it's yours|(?:auto ?pilot (?:is )?on,? )?your (?:plane|jet|aircraft)(?: now)?)$/, { do: 'resume' }],
   [/^(?:take ?off|cleared (?:for )?take ?off|let's (?:go|take off)|take us (?:up|off))$/, { do: 'takeoff' }],
   [/^(?:land|land (?:it|us|the jet|the plane)|(?:start|begin|fly|do|continue)(?: the| our)? (?:approach|landing)|take us (?:in|down)|bring (?:us|it|her) (?:in|down)|let's land)$/, { do: 'land' }],
   [/^(?:i(?:'ll| will)? land(?: it| this one)?|(?:hand over|handover|give me the controls) at (?:200|two hundred)(?: feet)?)$/, { do: 'handover', to: 'captain' }],

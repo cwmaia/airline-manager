@@ -417,6 +417,17 @@ test('PC-12: the same flight higher and faster, gear and flaps inside their limi
   const b = await fly(); b.sim.s.att = 1; b.sim.s.spdv = 170; await b.c.order({ do: 'resume' }); run(b.sim, 15); assert.ok(b.said.some(t => /Autothrottle is on. I set the speeds, 170/.test(t)) && !b.sim.log.some(t => /^GENERAL/.test(t)), b.said.join(' | ')); b.sim.s.spdv = 185; run(b.sim, 10); assert.ok(b.said.some(t => /Your speed, 185/.test(t)), b.said.join(' | '));
 });
 
+test('PC-12 to Frankfort: the autothrottle that never reads on is believed by its lever, gets its speed back after the skip, and flaps go up before their limit', async () => {
+  const T = typeOf('PC-12NGX Cargo - Empty'), sim = jet({ alt: 5000, ias: 150, thr: 50 }), ev = sim.event, st = sim.step, sw = {}; Object.assign(sim.s, { att: 0, spdv: 0 });
+  sim.sw = (k, v) => { sw[k] = v; return true; }; sim.swRead = async k => sw[k] ?? 0; sim.hasSwitch = k => k === T.at; sim.event = (e, v) => { ev(e, v); if (e === 'AP_SPD_VAR_SET') sim.s.spdv = v; if (e === 'FLAPS_UP') sim.s.flap = 0; };
+  sim.step = dt => { st(dt); if (sw[T.at] && sw[T.man]) sim.s.thr = Math.max(5, Math.min(80, sim.s.thr + Math.max(-5, Math.min(5, sim.s.spdv - sim.s.ias)) * dt)); };
+  const { c, said } = make(sim, { type: T }); await c.order({ do: 'resume' }); await c.order({ do: 'power' }); await c.order({ do: 'speed', to: 170 }); run(sim, 60);
+  assert.ok(said.some(t => /Autothrottle on, 170/.test(t)) && !said.some(t => /does not/.test(t)) && Math.abs(sim.s.ias - 170) < 8, `${sim.s.ias} ${said.join(' | ')}`);
+  sim.s.spdv = 80; run(sim, 12); assert.equal(sim.s.spdv, 170, said.join(' | '));
+  const up = jet({ alt: 2600, ias: 110, thr: 90, flap: 1, vs: 1500 }), e2 = up.event; Object.assign(up.s, { ap: 0, agl: 900 }); up.event = (e, v) => { e2(e, v); if (e === 'FLAPS_UP') up.s.flap = 0; }; const b = make(up, { type: T }); run(up, 12); up.s.agl = 900; up.s.vs = 1500; up.s.ias = 126; run(up, 0.2); assert.equal(up.s.flap, 0, b.said.join(' | ')); assert.ok(b.said.includes('Flaps up.'));
+  assert.ok(hearJet('your plane', { jet: true })); assert.deepEqual(hearJet('autopilot on your plane.', { jet: true }), hearJet('your plane', { jet: true }));
+});
+
 test('propeller aircraft: lights and probe heat by standard commands, believed by their readings, and limits called while the captain flies', () => {
   const sim = jet({ alt: 1997, ias: 0, thr: 10 }), ev = sim.event, s = sim.s, dead = new Set(['STROBES_SET', 'STROBES_TOGGLE']); Object.assign(s, { ground: 1, agl: 0, bcn: 0, nav: 0, taxiL: 0, land: 0, strobe: 0, pitot: 0 });
   const V = { BEACON_LIGHTS: 'bcn', NAV_LIGHTS: 'nav', TAXI_LIGHTS: 'taxiL', LANDING_LIGHTS: 'land', PITOT_HEAT: 'pitot' };
@@ -431,6 +442,6 @@ test('PC-12: its own autothrottle button, believed only when it reads on, and ic
     sim.event = (e, v) => { ev(e, v); if (e === 'AP_SPD_VAR_SET') sim.s.spdv = v; if (e === 'AUTO_THROTTLE_DISCONNECT') sim.s.att = 0; }; return { sim, sw, ...make(sim, { type: T }) }; };
   const a = await fly(true); await a.c.order({ do: 'resume' }); run(a.sim, 10); assert.equal(a.sim.s.att, 0); assert.ok((await a.c.order({ do: 'speed', to: 180 })).ok); run(a.sim, 10); assert.ok(a.sim.s.att === 1 && a.sim.s.spdv === 180 && a.said.some(t => /Autothrottle on, 180/.test(t)), a.said.join(' | ')); assert.ok(!a.sim.log.some(t => /^GENERAL/.test(t)));
   assert.ok((await a.c.order({ do: 'my_power' })).ok); run(a.sim, 10); assert.equal(a.sim.s.att, 0);
-  const b = await fly(false); await b.c.order({ do: 'resume' }); await b.c.order({ do: 'power' }); run(b.sim, 15); assert.equal(b.said.filter(t => /does not arm. The power stays yours/.test(t)).length, 1, b.said.join(' | ')); assert.ok(!b.sim.log.some(t => /^GENERAL/.test(t)));
+  const b = await fly(false); await b.c.order({ do: 'resume' }); await b.c.order({ do: 'power' }); run(b.sim, 40); assert.equal(b.said.filter(t => /does not follow.*The power is yours/.test(t)).length, 1, b.said.join(' | ')); assert.ok(!b.sim.log.some(t => /^GENERAL/.test(t)));
   const i = await fly(true); await i.c.order({ do: 'resume' }); run(i.sim, 5); Object.assign(i.sim.s, { cloud: 1, oat: -4 }); run(i.sim, 5); assert.ok(T.ice.every(k => i.sw[k] === 1) && i.said.some(t => /Ice protection on/.test(t)), i.said.join(' | ')); i.sim.s.cloud = 0; run(i.sim, 130); assert.ok(T.ice.every(k => i.sw[k] === 0));
 });
