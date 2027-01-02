@@ -498,3 +498,25 @@ test('Caravan: the teardrop of the plan, leg by leg at its heights, down to the 
     assert.ok(said.some(t => /Your landing/.test(t)), l()); assert.ok(!logs.some(x => /MISSED/.test(x)) && logs.filter(x => /^passing/.test(x)).length === pts.length, l()); assert.ok(low > 1997 + 600, `${low} ${l()}`); assert.ok(off < 120, l());
   }
 });
+
+test('Caravan: no stop on final while the captain is landing, only words, and the last stop close to the ground', async () => {
+  const C208 = typeOf('Cessna 208B Grand Caravan EX'), R = Math.PI / 180, xy = plane2d(39.8, -79.55), ll = q => [39.8 + q.y / 111412, -79.55 + q.x / (111412 * Math.cos(39.8 * R))];
+  const P = planRoute({ from: 'PA88', to: 'PA88', dep: '05', arr: '05', exit: null, entry: { type: 'Teardrop', nm: 1.5, ft: 1500, side: null }, points: [] }, PA88, PA88, xy), pts = P.points.slice(0, -1), pattern = pts.map(q => [q.name, ...ll(q), q.alt ?? null]);
+  const at = { x: pts[0].x + 20000 * Math.sin(100 * R), y: pts[0].y + 20000 * Math.cos(100 * R) }, [lat, lon] = ll(at), sim = jet({ lat, lon, alt: 5000, hdg: 280, ias: 150, thr: 70, wind: [350, 5] }), ev = sim.event, st = sim.step; let heardK = 0, cap = null, calls = [];
+  const { c, said } = make(sim, { type: C208, land: false, heights: async p => p.map(() => 1997) });
+  sim.event = (e, x) => { ev(e, x); if (/^FLAPS_\d$/.test(e)) sim.s.flap = Number(e.at(-1)); };
+  sim.step = dt => { st(dt); while (heardK < said.length) { const k = said[heardK++].match(/^Altitude knob to (\d+)/); if (k) { calls.push(Number(k[1])); cap = { to: Number(k[1]), t: sim.s.t + 5 }; } } if (cap && sim.s.t > cap.t) { sim.s.sel = cap.to; cap = null; } };
+  await c.order({ do: 'resume' }); await c.order({ do: 'power' }); assert.ok((await c.order({ do: 'visual', airport: 'PA88', runway: '05', pattern, cleared: true })).ok);
+  let up = 9e9; run(sim, 1500, () => { if (c.pilot.phase === 'final') up = sim.s.alt - 1997; return sim.paused; });
+  assert.ok(said.some(t => /still on. Move the stick/.test(t)), said.slice(-8).join(' | ')); assert.ok(up < 75, `stopped at ${up}: ${said.slice(-6).join(' | ')}`);
+  assert.ok(calls.every((k, i) => !i || k <= calls[i - 1]), `the knob is never asked up again: ${calls}`);
+});
+
+test('Caravan: a long leg stays on the curve of the map line, and the silent points are not spoken', async () => {
+  const sim = jet({ lat: 41, lon: -76, alt: 10000, hdg: 297, ias: 150, thr: 75, wind: [300, 20] }), { c, said } = make(sim, { type: typeOf('Cessna 208B Grand Caravan EX') }), B = [42.1799972, -79.37122241], R = Math.PI / 180;
+  const v = (a, o) => [Math.cos(a * R) * Math.cos(o * R), Math.cos(a * R) * Math.sin(o * R), Math.sin(a * R)], X = v(41, -76), Y = v(...B), n = [X[1] * Y[2] - X[2] * Y[1], X[2] * Y[0] - X[0] * Y[2], X[0] * Y[1] - X[1] * Y[0]], len = Math.hypot(...n);
+  const a = await c.order({ do: 'resume' }); assert.ok(a.ok); assert.match((await c.order({ do: 'route', points: [['REZPA', ...B]] })).say, /Direct REZPA/); assert.match((await c.order({ do: 'route', points: [['AAA', 41, -76], ['REZPA', ...B]] })).say, /Direct REZPA/);
+  let off = 0; run(sim, 5400, () => { const q = v(sim.s.lat, sim.s.lon); if (sim.s.lon < -76.3) off = Math.max(off, Math.abs(Math.asin((q[0] * n[0] + q[1] * n[1] + q[2] * n[2]) / len)) * 3440); return sim.s.lon < -79.2; });
+  assert.ok(off < 0.2, `${off} NM beside the line`); assert.ok(!said.some(t => /^\.|Next, \.|undefined/.test(t)), said.join(' | '));
+});
+
