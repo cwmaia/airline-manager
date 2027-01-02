@@ -20,7 +20,13 @@ const SAME = [
 // Air traffic control's words as a captain passes them on: "345 heading", "maintain 040 and current altitude",
 // "speed not above 90" (flown 5 knots slower, to stay under it). Rewritten into the plain form that hearOrders knows.
 // for the jet only: clearances, and who has the power
+const TIMES = { '1': 1, one: 1, normal: 1, '2': 2, two: 2, twice: 2, double: 2, '4': 4, four: 4 }, W = '(1|one|normal|2|two|twice|double|4|four)';
 const JET = [
+  // faster time: "four x", "speed up the sim four times", "sim rate two", "normal time"
+  [new RegExp(`^(?:(?:go|go to|set|make it|give me|back to) )?${W} ?(?:x|times)(?: speed)?(?: please| now)?$`), m => ({ do: 'rate', to: TIMES[m[1]] })],
+  [new RegExp(`^(?:(?:speed up|speed|set|put|bring|slow down|slow) )?(?:the )?(?:sim|simulation|simulator|time)(?: rate| speed)?(?: up| down| back)?(?: to| at| by)? ${W}(?: ?x| times)?(?: please| now)?$`), m => ({ do: 'rate', to: TIMES[m[1]] })],
+  [/^(?:back to )?normal (?:time|sim rate|sim speed)$|^(?:slow down|stop speeding up) (?:the )?(?:sim|simulator|simulation|time)$/, () => ({ do: 'rate', to: 1 })],
+  [/^speed up (?:the )?(?:sim|simulator|simulation|time)$/, () => ({ do: 'rate', to: 4 })],
   [/^(?:(?:we're|we are|you're|you are|we have|we've got|we got|i have|i got) )?(?:been )?(?:cleared|clear(?= (?:for|to) )|clearance|the clearance)(?: (?:for|to)(?: the| an)?(?: ils| i l s| visual)? ?(approach|ils|land|landing|descend|descent|climb)?(?: (?:for|to|on))?(?: runway \d{1,2}(?: ?(?:left|right|center|centre))?)?)?$/, m => ({ do: 'cleared', ...(/approach|ils|i l s|land/.test(m[0]) ? { what: 'approach' } : /descen/.test(m[0]) ? { what: 'descent' } : {}) })],
   [/^(?:(?:we're|we are) )?clear(?:ed)? (?:for (?:the )?)?(?:ils|i l s|visual|rnav)(?: approach)?(?: (?:runway )?\d{1,2}(?: ?(?:left|right|center|centre))?)?(?: approach)?$/, () => ({ do: 'cleared', what: 'approach' })],
   [/^(?:we're |we are )?not cleared(?: yet)?$|^no clearance(?: yet)?$/, () => ({ do: 'not_cleared' })],

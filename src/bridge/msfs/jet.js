@@ -2,6 +2,7 @@
 // It works the jet's own autopilot and the power lever. With `practice` it also lands by hand (touchdown.js): free flight
 // only, until that is proven. Otherwise it never steers with the yoke; it only centres it.
 // Everything runs on simulator time, so a pause of any length changes nothing.
+import { createRate } from './rate.js';
 import { createRadio } from './heard.js';
 import { createTouchdown, JET_FEEL, lever } from './touchdown.js';
 import { clamp, wrap, plane2d, runwayEnd, leg } from './pilot.js';
@@ -19,7 +20,7 @@ export const JET_VARS = {
 };
 // how the jet answered the control test at Richmond, for a landing without a test before it
 export const MEASURED = { roll: 17, pitch: 23 };
-export const JET_CAN = ['heard', 'brief', 'heading', 'altitude', 'speed', 'route', 'resume', 'land', 'runway_in_sight', 'go_around', 'my_controls', 'handover', 'feel', 'taxi', 'stop', 'status'];
+export const JET_CAN = ['heard', 'brief', 'heading', 'altitude', 'speed', 'route', 'resume', 'land', 'runway_in_sight', 'go_around', 'my_controls', 'handover', 'feel', 'taxi', 'stop', 'status', 'rate'];
 
 export function createJet({ sim, type: Y, say = () => {}, log = () => {}, heights = null, practice = false, land = practice, lesson = null, apTo = 200, now = Date.now, clock = Date.now, stick = { held: false } }) {
   // the Caravan and the PC-12 go through this program too: a propeller, no autothrottle of mine, and the captain lands. What it does not name is the jet's.
@@ -107,6 +108,19 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     taxi.brk = taxi.stop ? 0.45 : s.gs > want + 5 ? 0.3 : s.gs < want + 1 ? 0 : taxi.brk; sent.brk ??= ''; brakes(taxi.brk, taxi.brk);
     const w = taxi.stop || taxi.brk ? 0 : clamp(taxi.cmd + clamp((want - s.gs) * 1.2 - taxi.rate * 7, -15, 5) * q, 0, 45); if (Math.abs(w - taxi.cmd) > 0.3 || (w === 0 && s.thr > 1)) { taxi.cmd = w; sim.sw('SF50_ENGINE_THROTTLE', w / 100); }
   }
+
+  // ---- faster time: only level, on our route, far from the descent, with nothing waiting
+  const rate = createRate({ sim, say, log, now }); let burn = null;
+  const toGo = () => { if (!route || nav?.route === undefined) return null; let d = gap(pos(), route[nav.route]); for (let i = nav.route; i < route.length - 1; i++) d += gap(route[i], route[i + 1]); return d / NM; };
+  function noRate() {
+    if (c.mode !== 'fly') return 'You have the controls'; if (app || c.pilot.phase !== 'cruise' || low) return 'We are not in cruise'; if (!vert || pend || asking()) return 'An altitude is waiting for your answer';
+    if (Math.abs(vert.alt - s.ialt) > 300 || held('rateVs', Math.abs(s.vs) > 500, 4)) return 'We are not level'; if (s.agl < 5000) return 'We are too low'; if (s.ias < Y.slow + 15) return 'We are slow';
+    if (s.cloud && s.oat < 3) return 'Cloud, near freezing'; if (Math.abs(bank()) > 29) return 'We bank too much';
+    const d = toGo(); if (d === null) return 'I need our route for that'; if (d < (s.alt - 3000) / 300 + 30) return 'The descent is near';
+    if (!burn || s.fuel > burn.f) burn = { t: s.t, f: s.fuel }; const h = (s.t - burn.t) / 3600, q = h > 0.08 ? (burn.f - s.fuel) / h : 0; if (q && !burn.told && s.fuel - q * d / Math.max(s.gs, 80) < q * 0.5) { burn.told = true; return 'The fuel gets tight'; }
+    return null;
+  }
+  const slowBit = () => Math.abs(bank()) > 8 || (nav?.route !== undefined && gap(pos(), route[nav.route]) < Math.max(4 * NM, s.gs * 0.5144 * 60)) || (vert && Math.abs(vert.alt - s.ialt) > 200);
 
   const free = () => { c.mode = 'off'; nav = vert = app = power = td = feel = pend = hand = low = null; sent = {}; phase('idle'); };
   // the autopilot is asked for, then watched until it does what we want
@@ -249,6 +263,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
       const clean = c.flew; if (clean && s.flap > 0.5) sim.sw('SF50_HANDLING_FLAP_SELECTOR', 0); if (s.prk > 0.5) parking(0);
       taxi = { cmd: s.thr, last: s.t, was: s.gs, rate: 0, hdg: s.hdg, yaw: 0, brk: 0, odd: 0, stop: false }; set.landing ??= 1; return yes(`${clean ? 'Flaps up, landing light and strobes off. ' : ''}You steer, I hold taxi speed.`);
     },
+    rate(o) { const e = mine(); if (o.to > 1 && e) return no(e); if (burn) burn.told = false; const a = rate.ask(Number(o.to), o.to > 1 ? noRate() : null); return a.ok ? yes(a.say) : no(`${a.say}.`.replace('..', '.')); },
     status() { return yes(c.mode === 'off' ? 'You have the controls.' : `${{ cruise: 'Flying', descent: 'Going to the runway', final: 'On final', away: 'Going around', landing: 'Landing', takeoff: 'Taking off' }[c.pilot.phase] ?? 'Flying'}, ${Math.round(s.ialt / 100) * 100} feet, ${Math.round(s.ias)} knots, heading ${hdg3(s.hm)}.`); },
   };
   orders.nav = orders.resume;
@@ -561,6 +576,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   sim.on(() => {
     if (c.mode !== 'off' && stick.held) { log('the captain moved the stick'); radio.touched(); say(handOver().say, true); return; }
     if (parkT && s.t - parkT > 1.5) { const ok = s.prk > 0.5; parkT = ok || !s.ground || s.gs > 3 ? 0 : s.t; if (!ok && parkT) { parking(1); if (every('parkSay', 20)) say('The parking brake is not on yet. Your feet on the brakes, please.', true); } }
+    { const w = c.mode === 'off' && !rate.mine ? null : noRate(); rate.tick(w, w ? false : slowBit()); }
     teach(); systems(); if (Y.warn) limits(); if (c.ease) { const q = 1 - (s.t - c.ease.t) / 4; if (c.mode !== 'fly' || stick.held) c.ease = null; else { sim.set('ELEVATOR POSITION', 'position', Math.max(0, q) * c.ease.ele); if (q <= 0) c.ease = null; } }
     if (c.mode === 'hand' || c.mode === 'feel') { if (s.t < last) last = s.t; (c.mode === 'hand' ? landing : feeling)(); }
     if (s.ground && s.gs < 20) c.slowed = true; else if (!s.ground || s.thr > 60) c.slowed = false;

@@ -428,6 +428,22 @@ test('PC-12 to Frankfort: the autothrottle that never reads on is believed by it
   assert.ok(hearJet('your plane', { jet: true })); assert.deepEqual(hearJet('autopilot on your plane.', { jet: true }), hearJet('your plane', { jet: true }));
 });
 
+test('faster time: only in a quiet cruise, normal at each turn, back to one before the descent, for an order, cloud, and when the captain takes it', async () => {
+  const fly = async (steps = [1, 2, 4], more = {}) => { const sim = jet({ alt: 16000, ias: 185, lat: 39.0, lon: -84, hdg: 90, wind: [0, 0], ...more }), ev = sim.event, x = { w: 0, top: 1, log: [] }; sim.s.rate = 1;
+    sim.event = (e, v) => { ev(e, v); const i = steps.indexOf(sim.s.rate); if (e === 'SIM_RATE_INCR') sim.s.rate = steps[Math.min(i + 1, steps.length - 1)]; if (e === 'SIM_RATE_DECR') sim.s.rate = steps[Math.max(i - 1, 0)]; };
+    const m = make(sim, { now: () => x.w }), go = (secs, stop = () => false) => { for (let k = 0; k < secs * 20 && !sim.paused && !stop(); k++) { x.w += 50; for (let j = 0; j < sim.s.rate; j++) sim.step(0.05); x.top = Math.max(x.top, sim.s.rate); } };
+    await m.c.order({ do: 'route', points: [['ALFA', 39.0, -82], ['BRAVO', 40.0, -80.5], ['CHARL', 40.0, -78]] }); const r = await m.c.order({ do: 'resume' }); assert.ok(r.ok, r.say); go(20); return { sim, x, go, ...m }; };
+  const a = await fly(); const r = await a.c.order({ do: 'rate', to: 4 }); assert.ok(r.ok, r.say); a.go(15); assert.equal(a.sim.s.rate, 4, a.said.join(' | '));
+  let at1 = false; a.go(1500, () => { if (a.said.some(t => /^ALFA/.test(t)) && !at1) at1 = a.sim.s.rate; return a.said.some(t => /Normal time/.test(t)); }); assert.equal(at1, 1, 'normal time at the turn'); a.go(8); const near = a.said.filter(t => /Normal time/.test(t)); assert.deepEqual(near, ['Normal time. The descent is near.']); assert.equal(a.sim.s.rate, 1); assert.ok(Math.abs(a.sim.s.ialt - 16000) < 300);
+  assert.equal((await a.c.order({ do: 'rate', to: 2 })).ok, false);
+  const four = await fly([1, 4, 16]); await four.c.order({ do: 'rate', to: 2 }); four.go(20); assert.equal(four.sim.s.rate, 1); await four.c.order({ do: 'rate', to: 4 }); four.go(15); assert.ok(four.sim.s.rate === 4 && four.x.top === 4);
+  await four.c.order({ do: 'altitude', to: 14000 }); four.go(6); assert.equal(four.sim.s.rate, 1, four.said.join(' | '));
+  const ice = await fly(); await ice.c.order({ do: 'rate', to: 4 }); ice.go(10); ice.sim.s.cloud = 1; ice.sim.s.oat = -5; ice.go(5); assert.equal(ice.sim.s.rate, 1);
+  const mine = await fly(); await mine.c.order({ do: 'rate', to: 4 }); mine.go(10); await mine.c.order({ do: 'my_controls' }); mine.go(5); assert.equal(mine.sim.s.rate, 1); mine.sim.s.rate = 2; mine.go(5); assert.equal(mine.sim.s.rate, 2, 'the captain flies and sets it: not mine');
+  const stuck = await fly([1]); await stuck.c.order({ do: 'rate', to: 4 }); stuck.go(30); assert.equal(stuck.said.filter(t => /does not speed up/.test(t)).length, 1);
+  for (const [w, to] of [['speed up the sim four times', 4], ['4x', 4], ['sim rate two', 2], ['normal time', 1], ['set sim rate to 4', 4]]) assert.deepEqual(hearJet(w, { jet: true }), [{ do: 'rate', to }], w);
+});
+
 test('propeller aircraft: lights and probe heat by standard commands, believed by their readings, and limits called while the captain flies', () => {
   const sim = jet({ alt: 1997, ias: 0, thr: 10 }), ev = sim.event, s = sim.s, dead = new Set(['STROBES_SET', 'STROBES_TOGGLE']); Object.assign(s, { ground: 1, agl: 0, bcn: 0, nav: 0, taxiL: 0, land: 0, strobe: 0, pitot: 0 });
   const V = { BEACON_LIGHTS: 'bcn', NAV_LIGHTS: 'nav', TAXI_LIGHTS: 'taxiL', LANDING_LIGHTS: 'land', PITOT_HEAT: 'pitot' };
