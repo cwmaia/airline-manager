@@ -438,6 +438,8 @@ test('faster time: only in a quiet cruise, normal at each turn, back to one befo
   assert.equal((await a.c.order({ do: 'rate', to: 2 })).ok, false);
   const four = await fly([1, 4, 16]); await four.c.order({ do: 'rate', to: 2 }); four.go(20); assert.equal(four.sim.s.rate, 1); await four.c.order({ do: 'rate', to: 4 }); four.go(15); assert.ok(four.sim.s.rate === 4 && four.x.top === 4);
   await four.c.order({ do: 'altitude', to: 14000 }); four.go(6); assert.equal(four.sim.s.rate, 1, four.said.join(' | '));
+  const atc = await fly(), at = () => new Date(Date.now()).toISOString(); await atc.c.order({ do: 'rate', to: 4 }); atc.go(12); assert.equal(atc.sim.s.rate, 4); assert.equal((await atc.c.order({ do: 'rate', hold: 40, source: 'chat', at: at() })).say, ''); atc.go(4); assert.equal(atc.sim.s.rate, 1); atc.go(30); assert.equal(atc.sim.s.rate, 1); atc.go(20); assert.equal(atc.sim.s.rate, 4); assert.equal(atc.said.length, 0, atc.said.join(' | '));
+  const slow = await fly(); await slow.c.order({ do: 'rate', hold: 40 }); slow.go(60); assert.equal(slow.sim.s.rate, 1); assert.ok(!slow.sim.log.some(t => /SIM_RATE/.test(t)));
   const ice = await fly(); await ice.c.order({ do: 'rate', to: 4 }); ice.go(10); ice.sim.s.cloud = 1; ice.sim.s.oat = -5; ice.go(5); assert.equal(ice.sim.s.rate, 1);
   const mine = await fly(); await mine.c.order({ do: 'rate', to: 4 }); mine.go(10); await mine.c.order({ do: 'my_controls' }); mine.go(5); assert.equal(mine.sim.s.rate, 1); mine.sim.s.rate = 2; mine.go(5); assert.equal(mine.sim.s.rate, 2, 'the captain flies and sets it: not mine');
   const stuck = await fly([1]); await stuck.c.order({ do: 'rate', to: 4 }); stuck.go(30); assert.equal(stuck.said.filter(t => /does not speed up/.test(t)).length, 1);

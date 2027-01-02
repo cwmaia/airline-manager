@@ -263,7 +263,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
       const clean = c.flew; if (clean && s.flap > 0.5) sim.sw('SF50_HANDLING_FLAP_SELECTOR', 0); if (s.prk > 0.5) parking(0);
       taxi = { cmd: s.thr, last: s.t, was: s.gs, rate: 0, hdg: s.hdg, yaw: 0, brk: 0, odd: 0, stop: false }; set.landing ??= 1; return yes(`${clean ? 'Flaps up, landing light and strobes off. ' : ''}You steer, I hold taxi speed.`);
     },
-    rate(o) { const e = mine(); if (o.to > 1 && e) return no(e); if (burn) burn.told = false; const a = rate.ask(Number(o.to), o.to > 1 ? noRate() : null); return a.ok ? yes(a.say) : no(`${a.say}.`.replace('..', '.')); },
+    rate(o) { if (o.hold) return rate.hold(Number(o.hold)); const e = mine(); if (o.to > 1 && e) return no(e); if (burn) burn.told = false; const a = rate.ask(Number(o.to), o.to > 1 ? noRate() : null); return a.ok ? yes(a.say) : no(`${a.say}.`.replace('..', '.')); },
     status() { return yes(c.mode === 'off' ? 'You have the controls.' : `${{ cruise: 'Flying', descent: 'Going to the runway', final: 'On final', away: 'Going around', landing: 'Landing', takeoff: 'Taking off' }[c.pilot.phase] ?? 'Flying'}, ${Math.round(s.ialt / 100) * 100} feet, ${Math.round(s.ias)} knots, heading ${hdg3(s.hm)}.`); },
   };
   orders.nav = orders.resume;

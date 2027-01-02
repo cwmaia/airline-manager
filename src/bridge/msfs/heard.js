@@ -90,7 +90,7 @@ export function createRadio({ orders, limits, state, log = () => {}, clock = Dat
   const cannot = q => no(['flaps', 'gear', 'lights'].includes(q) ? 'That one is your switch.' : 'I can not do that in this aircraft.');
   function stale(o) {
     const t = Date.parse(o.at ?? ''), age = (clock() - t) / 1000; if (!Number.isFinite(age) || age < -30) return 'That order has no usable time on it.';
-    if (o.do === 'status' || o.do === 'brief') return null;
+    if (o.do === 'status' || o.do === 'brief' || (o.do === 'rate' && o.hold)) return null;
     if (o.do === 'my_controls') return 'Not from the chat. Move the stick, or switch the autopilot off.';
     if (t < spoke) return 'You told me something newer since.';
     if (o.do === 'go_around' || o.do === 'runway_in_sight') return age > 15 ? 'That came too late.' : null;
@@ -113,7 +113,7 @@ export function createRadio({ orders, limits, state, log = () => {}, clock = Dat
   async function take(o) {
     const old = o.source === 'chat' ? stale(o) : null; if (old) { log(`late order refused: ${o.do}`); return no(old); }
     if (o.do !== 'heard' && !Object.hasOwn(orders, o.do)) return cannot(o.do);
-    if (o.do !== 'status') spoke = Math.max(spoke, o.source === 'chat' ? Date.parse(o.at) : clock());
+    if (o.do !== 'status' && !(o.do === 'rate' && o.hold)) spoke = Math.max(spoke, o.source === 'chat' ? Date.parse(o.at) : clock());
     return o.do === 'heard' ? heard(o.text) : orders[o.do](o);
   }
 }
