@@ -22,11 +22,14 @@ export const JET_VARS = {
 export const MEASURED = { roll: 17, pitch: 23 };
 export const JET_CAN = ['heard', 'brief', 'heading', 'altitude', 'speed', 'route', 'resume', 'land', 'visual', 'runway_in_sight', 'go_around', 'my_controls', 'handover', 'feel', 'taxi', 'stop', 'status', 'rate'];
 
-export function createJet({ sim, type: Y, say = () => {}, log = () => {}, heights = null, practice = false, land = practice, lesson = null, apTo = 200, now = Date.now, clock = Date.now, stick = { held: false } }) {
+export function createJet({ sim, type: Y, say: tell = () => {}, log = () => {}, heights = null, practice = false, land = practice, lesson = null, apTo = 200, now = Date.now, clock = Date.now, stick = { held: false } }) {
   // the Caravan and the PC-12 go through this program too: a propeller, no autothrottle of mine, and the captain lands. What it does not name is the jet's.
   const fixed = !Y.gearMax; if (Y.hands === false) { land = practice = false; lesson = null; }
   const CLIMB = Y.climbAt ?? [[150, 1500], [125, 800], [115, 400], [-1, 100]], AWAY = Y.awayAt ?? [135, 1700, 1000];
   const s = sim.s, c = { mode: 'off', pilot: { phase: 'idle', xtk: 0 }, practice };
+  // while the captain lands a propeller aircraft it is quiet in the cockpit: Reed City had twenty calls in the last two miles
+  const FINAL = /^(Turning final|Altitude knob|Your landing|The autopilot is still on|You have the controls|I paused|Going around|Full power|The gear|Gear|Flaps|We are far off)/;
+  let still = false; const say = (text, loud) => { if (still && !FINAL.test(text) && !(/^Speed\. More/.test(text) && s.ias < Y.floor - 8 && s.agl > 50)) return log(`quiet: ${text}`); tell(text, loud); };
   let last = s.t, seen = now(), tick = 0, dt = 1, xy = plane2d(s.lat, s.lon), nav = null, vert = null, app = null, route = null, power = null, td = null, feel = null;
   let sent = {}, at = {}, warned = {}, bankT = 0, speedT = 0, offT = 0, settle = 0, ground = null, looking = false, plan = null;
   let high = false, banked = false;                                                          // above ten thousand feet, and in a turn that was called
@@ -123,6 +126,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     for (let k = 1; k < n; k++) { const f = k / n, m = A.map((x, j) => (Math.sin((1 - f) * w) * x + Math.sin(f * w) * B[j]) / Math.sin(w)); mid.push({ name: '', ...xy(Math.asin(m[2]) / rad, Math.atan2(m[1], m[0]) / rad) }); }
     return [...mid, q];
   });
+  const hush = () => { if (Y.prop && app?.stage === 'final' && app.lander === 'captain' && s.alt - app.elev < 1000) still = true; else if (still && ((s.ground && s.gs < 40) || s.agl > 1500 || c.pilot.phase === 'away')) still = false; };
   const toGo = () => { if (!route || nav?.route === undefined) return null; let d = gap(pos(), route[nav.route]); for (let i = nav.route; i < route.length - 1; i++) d += gap(route[i], route[i + 1]); return d / NM; };
   function noRate() {
     if (c.mode !== 'fly') return 'You have the controls'; if (app || c.pilot.phase !== 'cruise' || low) return 'We are not in cruise'; if (!vert || pend || asking()) return 'An altitude is waiting for your answer';
@@ -351,7 +355,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
           // along each leg, and into the turn so early that we come out on the next one; a point we flew past is never flown back to
           const q = app.pts[app.i], a = app.i ? app.pts[app.i - 1] : app.from, l = leg(a, q, p), v = s.gs * 0.5144, on = app.i < app.pts.length - 1 ? course(q, app.pts[app.i + 1]) : app.crs, T = Math.min(120, Math.abs(wrap(on - l.crs)));
           const lead = q.name === 'TRDP2' ? 0 : Math.min(v * v / (9.81 * Math.tan(20 * rad)) * Math.tan(T / 2 * rad) + v * 2, l.len * 0.6);
-          if (l.len - l.along <= lead) { log(`${Math.abs(l.xtk) > 1200 ? 'MISSED' : 'passing'} ${q.name}, ${Math.round(Math.abs(l.xtk))} m beside the line, ${Math.round(s.ialt)} ft, ${Math.round(s.ias)} kt`); if (++app.i >= app.pts.length) { app.stage = 'final'; phase('final'); say('Turning final. Look for the runway.'); } else say(`${q.name}. Next, ${app.pts[app.i].name}${app.pts[app.i].to !== q.to ? `, ${app.pts[app.i].to} feet` : ''}.`); crs = on; }
+          if (l.len - l.along <= lead) { log(`${Math.abs(l.xtk) > 1200 ? 'MISSED' : 'passing'} ${q.name}, ${Math.round(Math.abs(l.xtk))} m beside the line, ${Math.round(s.ialt)} ft, ${Math.round(s.ias)} kt`); if (++app.i >= app.pts.length) { app.stage = 'final'; phase('final'); say('Turning final.'); still = true; } else say(`${q.name}. Next, ${app.pts[app.i].name}${app.pts[app.i].to !== q.to ? `, ${app.pts[app.i].to} feet` : ''}.`); crs = on; }
           else crs = l.crs + clamp(-l.xtk / NM * 70, -45, 45);
         } else if (app.stage === 'to') {
           const q = app.pts[app.i]; if (gap(p, q) < (q.name ? 1.5 : 1.1) * NM) { if (q.name) say(`${q.name}. Turning to the final.`); if (++app.i >= app.pts.length) { app.stage = 'final'; phase('final'); log(`final, ${app.D.toFixed(1)} nm`); } }
@@ -542,7 +546,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     for (const h of Y.prop ? [60] : steady ? [150, 80] : [250, 150]) if (up < h && !warned[`stop${h}`]) { warned.stop250 = warned.stop150 = warned[`stop${h}`] = 1; return pause('the landing is yours, and the autopilot is still on. Hold the stick, continue, then switch it off'); }
     if (steady ? up < 1000 : s.alt < app.take + 60) {
       once('yours', hasAT() && power?.mine ? 'Your landing. Move the stick when you are ready, and pull the power back over the runway.' : 'Your landing. Autopilot off when you are ready. The power is yours too.', true);
-      for (const h of steady ? [500, 300, 200] : [400, 300]) if (up < h) once(`yours${h}`, `${h}. Your landing.`, true);
+      for (const h of steady ? [500, 300, 200] : [400, 300]) if (up < h && !Y.prop) once(`yours${h}`, `${h}. Your landing.`, true);
     }
   }
 
@@ -637,7 +641,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (c.mode !== 'off' && stick.held) { log('the captain moved the stick'); radio.touched(); say(handOver().say, true); return; }
     if (parkT && s.t - parkT > 1.5) { const ok = s.prk > 0.5; parkT = ok || !s.ground || s.gs > 3 ? 0 : s.t; if (!ok && parkT) { parking(1); if (every('parkSay', 20)) say('The parking brake is not on yet. Your feet on the brakes, please.', true); } }
     { const w = c.mode === 'off' && !rate.mine ? null : noRate(); rate.tick(w, w ? false : slowBit()); }
-    teach(); systems(); if (Y.warn) limits(); if (c.ease) { const q = 1 - (s.t - c.ease.t) / 4; if (c.mode !== 'fly' || stick.held) c.ease = null; else { sim.set('ELEVATOR POSITION', 'position', Math.max(0, q) * c.ease.ele); if (q <= 0) c.ease = null; } }
+    teach(); hush(); systems(); if (Y.warn) limits(); if (c.ease) { const q = 1 - (s.t - c.ease.t) / 4; if (c.mode !== 'fly' || stick.held) c.ease = null; else { sim.set('ELEVATOR POSITION', 'position', Math.max(0, q) * c.ease.ele); if (q <= 0) c.ease = null; } }
     if (c.mode === 'hand' || c.mode === 'feel') { if (s.t < last) last = s.t; (c.mode === 'hand' ? landing : feeling)(); }
     if (s.ground && s.gs < 20) c.slowed = true; else if (!s.ground || s.thr > 60) c.slowed = false;
     if (s.ground && c.slowed && s.gs > 25 && s.eng > 0.5 && s.thr < 60 && every('taxi', 12)) say(`Slow down, ${Math.round(s.gs)} knots.`, true);   // the career takes points above 30 or so

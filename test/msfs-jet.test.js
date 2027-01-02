@@ -508,6 +508,7 @@ test('Caravan: no stop on final while the captain is landing, only words, and th
   sim.step = dt => { st(dt); while (heardK < said.length) { const k = said[heardK++].match(/^Altitude knob to (\d+)/); if (k) { calls.push(Number(k[1])); cap = { to: Number(k[1]), t: sim.s.t + 5 }; } } if (cap && sim.s.t > cap.t) { sim.s.sel = cap.to; cap = null; } };
   await c.order({ do: 'resume' }); await c.order({ do: 'power' }); assert.ok((await c.order({ do: 'visual', airport: 'PA88', runway: '05', pattern, cleared: true })).ok);
   let up = 9e9; run(sim, 1500, () => { if (c.pilot.phase === 'final') up = sim.s.alt - 1997; return sim.paused; });
+  const quiet = said.slice(said.findIndex(t => /^Turning final/.test(t)) + 1); assert.ok(quiet.length <= 7 && !quiet.some(t => /metres|Look for|Do you see|knots|power\.$/.test(t)), quiet.join(' | '));
   assert.ok(said.some(t => /still on. Move the stick/.test(t)), said.slice(-8).join(' | ')); assert.ok(up < 75, `stopped at ${up}: ${said.slice(-6).join(' | ')}`);
   assert.ok(calls.every((k, i) => !i || k <= calls[i - 1]), `the knob is never asked up again: ${calls}`);
 });
