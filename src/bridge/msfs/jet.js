@@ -16,7 +16,7 @@ export const JET_VARS = {
   prk: ['BRAKE PARKING POSITION', 'bool'], bl: ['BRAKE LEFT POSITION', 'position'], br: ['BRAKE RIGHT POSITION', 'position'],
   apV: ['AUTOPILOT VERTICAL HOLD', 'bool'], vsv: ['AUTOPILOT VERTICAL HOLD VAR', 'feet per minute'], apF: ['AUTOPILOT FLIGHT LEVEL CHANGE', 'bool'], gear: ['GEAR HANDLE POSITION', 'bool'], gc: ['GEAR CENTER POSITION', 'percent'], gl: ['GEAR LEFT POSITION', 'percent'], gr: ['GEAR RIGHT POSITION', 'percent'],
   tas: ['AIRSPEED TRUE', 'knots'], spdv: ['AUTOPILOT AIRSPEED HOLD VAR', 'knots'], ail: ['AILERON POSITION', 'position'], rud: ['RUDDER POSITION', 'position'], cloud: ['AMBIENT IN CLOUD', 'bool'], vis: ['AMBIENT VISIBILITY', 'meters'],
-  apr: ['AUTOPILOT APPROACH HOLD', 'bool'], gsA: ['AUTOPILOT GLIDESLOPE ACTIVE', 'bool'], loc: ['NAV HAS LOCALIZER:1', 'bool'], f1: ['NAV ACTIVE FREQUENCY:1', 'MHz'], gpsd: ['GPS DRIVES NAV1', 'bool'], cdi: ['NAV CDI:1', 'number'], att: ['AUTOPILOT THROTTLE ARM', 'bool'], oat: ['AMBIENT TEMPERATURE', 'celsius'], tq: ['TURB ENG MAX TORQUE PERCENT:1', 'percent'], taxiL: ['LIGHT TAXI', 'bool'], pitot: ['PITOT HEAT', 'bool'],
+  apr: ['AUTOPILOT APPROACH HOLD', 'bool'], gsA: ['AUTOPILOT GLIDESLOPE ACTIVE', 'bool'], loc: ['NAV HAS LOCALIZER:1', 'bool'], f1: ['NAV ACTIVE FREQUENCY:1', 'MHz'], gpsd: ['GPS DRIVES NAV1', 'bool'], iced: ['STRUCTURAL ICE PCT', 'percent'], cdi: ['NAV CDI:1', 'number'], att: ['AUTOPILOT THROTTLE ARM', 'bool'], oat: ['AMBIENT TEMPERATURE', 'celsius'], tq: ['TURB ENG MAX TORQUE PERCENT:1', 'percent'], taxiL: ['LIGHT TAXI', 'bool'], pitot: ['PITOT HEAT', 'bool'],
 };
 // how the jet answered the control test at Richmond, for a landing without a test before it
 export const MEASURED = { roll: 17, pitch: 23 };
@@ -41,7 +41,12 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   // ---- the only places that write to the simulator
   const centre = () => { for (const n of ['ELEVATOR', 'AILERON', 'RUDDER']) sim.set(`${n} POSITION`, 'position', 0); };
   const setBug = h => { h = ((Math.round(h) % 360) + 360) % 360; if (sent.bug === undefined || Math.abs(wrap(h - sent.bug)) >= 1) { sent.bug = h; at.bug = s.t; sim.event('HEADING_BUG_SET', h); } };
-  const setSel = a => { a = Math.round(a / 100) * 100; if (sent.sel !== a) { sent.sel = a; at.sel = s.t; sim.event('AP_ALT_VAR_SET_ENGLISH', a); } };
+  const setSel = a => { a = Math.round(a / 100) * 100;
+    // the Caravan's G1000 takes one step for each command and not the value, so there the captain turns the knob and we only ask for it
+    if (Y.knob === 'captain') {
+      if (sent.sel !== a) { sent.sel = a; at.sel = s.t; at.old = s.sel; at.ask2 = undefined; }
+      if (Math.abs(s.sel - a) > 60 && Math.abs(s.sel - at.old) < 1 && s.t - (at.ask2 ?? -99) > 20) { at.ask2 = s.t; say(`Altitude knob to ${a}, please.`); } return;
+    } if (sent.sel !== a) { sent.sel = a; at.sel = s.t; sim.event('AP_ALT_VAR_SET_ENGLISH', a); } };
   const setVs = v => { v = Math.round(v / 100) * 100; if (sent.vs !== v) { sent.vs = v; at.vs = s.t; sim.event('AP_VS_VAR_SET_ENGLISH', v); } };
   // the jet's own autothrottle, where it has one: only its switches move the real lever
   const AT = 'SF50_AUTOPILOT_AUTOTHROTTLE_ARM', hasAT = () => Boolean(sim.hasSwitch?.(AT));
@@ -115,7 +120,7 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   function noRate() {
     if (c.mode !== 'fly') return 'You have the controls'; if (app || c.pilot.phase !== 'cruise' || low) return 'We are not in cruise'; if (!vert || pend || asking()) return 'An altitude is waiting for your answer';
     if (Math.abs(vert.alt - s.ialt) > 300 || held('rateVs', Math.abs(s.vs) > 500, 4)) return 'We are not level'; if (s.agl < 5000) return 'We are too low'; if (s.ias < Y.slow + 15) return 'We are slow';
-    if (s.cloud && s.oat < 3) return 'Cloud, near freezing'; if (Math.abs(bank()) > 29) return 'We bank too much';
+    if (s.iced >= 50) return 'Half iced up'; if (Math.abs(bank()) > 29) return 'We bank too much';
     const d = toGo(); if (d === null) return 'I need our route for that'; if (d < (s.alt - 3000) / 300 + 30) return 'The descent is near';
     if (!burn || s.fuel > burn.f) burn = { t: s.t, f: s.fuel }; const h = (s.t - burn.t) / 3600, q = h > 0.08 ? (burn.f - s.fuel) / h : 0; if (q && !burn.told && s.fuel - q * d / Math.max(s.gs, 80) < q * 0.5) { burn.told = true; return 'The fuel gets tight'; }
     return null;
@@ -153,6 +158,19 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
   async function highest(points, reach = 2.5) {
     if (!heights) return null;
     return Math.max(...await heights(points.map(geo), reach * NM));
+  }
+  // The last miles at their real heights: at Lincoln Park a plain 3 degree line went 60 feet over a hill that the published one avoids.
+  // Returns null when it is clear, a sentence when it is not, and throws when the ground can not be read.
+  async function tight(thr, crs, elev, g) {
+    if (!heights) return null; const d = Array.from({ length: 30 }, (_, i) => 0.8 + i * 0.25), h = await heights(d.map(q => geo(off(thr, crs, -q * NM))), 300); let bad = null;
+    d.forEach((q, i) => { const up = 50 + q * NM * g, room = elev + up - h[i]; if (room < Math.min(300, up * 0.45) && !(bad?.room <= room)) bad = { q, room }; });
+    return bad && `That path goes ${bad.room > 0 ? `only ${Math.round(bad.room / 10) * 10} feet over` : 'into'} high ground, ${bad.q.toFixed(1)} miles before the runway. I do not fly it.`;
+  }
+  // the published final: its points with their heights, [name, lat, lon, feet], the last one decides the course and the angle to the runway
+  function published(o, r) {
+    const f = o.final?.at(-1); if (!f) return { crs: r.hdg, g: G3 }; const q = xy(f[1], f[2]), crs = course(q, r.thr), g = (f[3] - r.elev - 50) / gap(q, r.thr), deg = Math.atan(g / 3.28084) / rad;
+    if (Math.abs(wrap(crs - r.hdg)) > 30) return { no: `${f[0]} does not lead to that runway.` }; if (!(deg > 2.4 && deg < 4.6)) return { no: `From ${f[0]} at ${f[3]} feet the path would be ${deg.toFixed(1)} degrees. Check that point, please.` };
+    return { crs, g, name: f[0] };
   }
   const along = (a, b, step = 1.5) => { const d = gap(a, b), n = Math.max(1, Math.ceil(d / NM / step)); return Array.from({ length: n + 1 }, (_, i) => ({ x: a.x + (b.x - a.x) * i / n, y: a.y + (b.y - a.y) * i / n })); };
 
@@ -211,14 +229,16 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
       if (!s.ground && !(o.air && c.mode === 'off')) return no('That belongs before takeoff.');
       const a = await sim.airport(o.airport), r = runwayEnd(a, o.runway, xy); if (!r) return no(`I find no runway ${digits(o.runway)} there.`);
       if (r.len < Y.minRunway) return no(`That runway is too short for this ${Y.prop ? 'aircraft' : 'jet'}.`);
+      const P = published(o, r); if (P.no) return no(P.no);
       const top = await highest(along(off(r.thr, r.hdg, -9 * NM), off(r.far, r.hdg, 6 * NM))).catch(() => null); if (top === null) return no('I can not read the ground heights around it.');
+      if (!o.ils) { const bad = await tight(r.thr, P.crs, r.elev, P.g).catch(() => 'I can not read the ground heights under the final.'); if (bad) return no(`${bad}${o.final ? '' : ' Give me the published points.'}`); }
       if (o.ils && !(o.air && Math.abs(s.f1 - o.ils) < 0.01)) { sim.event('NAV1_RADIO_SET_HZ', Math.round(o.ils * 1e6)); sim.event('VOR1_SET', Math.round(mag(r.hdg) + 360) % 360); }
       if (o.route) { if (o.air) route = o.route.map(([name, lat, lon]) => ({ name, ...xy(lat, lon) })); else { const q = orders.route({ points: o.route }); if (!q.ok) return q; } }
       plan = o; okAlt = o.cleared ?? null; c.iced = false; const safe = Math.ceil(Math.max(top + 1000, r.elev + 2000) / 100) * 100;
       return yes(`${o.airport}, runway ${digits(r.name)}, ${Math.round(r.len * 3.28084 / 10) * 10} feet long. Safe altitude ${safe}, minimum ${Math.ceil((r.elev + 700) / 10) * 10}. If we do not see it: straight ahead, climb to ${safe}${o.alternate ? `, then ${o.alternate}` : ''}.${o.goals ? ` Mission: ${o.goals}.` : ''} ${land ? 'I land, when you say so' : 'You land'}.`);
     },
     async land(o) {
-      o = { ...(plan ? { airport: plan.airport, runway: plan.runway, ils: plan.ils, via: plan.via, safe: plan.safe, flat: plan.flat } : {}), ...o }; if (!o.airport || !o.runway) return no('Tell me the airport and the runway.');
+      o = { ...(plan ? { airport: plan.airport, runway: plan.runway, ils: plan.ils, via: plan.via, final: plan.final, safe: plan.safe, flat: plan.flat } : {}), ...o }; if (!o.airport || !o.runway) return no('Tell me the airport and the runway.');
       const e0 = mine() ?? (app?.stage === 'final' ? 'We are on final already.' : null); if (e0) return no(e0);
       if (looking) return no('One moment, I am still checking the ground around the runway.');
       looking = true; const before = nav, ok = o.cleared === true;
@@ -226,23 +246,26 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
         const a = await sim.airport(o.airport), r = runwayEnd(a, o.runway, xy); if (!r) return no(`I find no runway ${digits(o.runway)} there.`);
         if (r.len < Y.minRunway) return no(`That runway is too short for this ${Y.prop ? 'aircraft' : 'jet'}.`);
         const w = wrap(s.wd - r.hdg) * rad; if (Math.abs(s.agl) < 1000 && Math.cos(w) * s.wv < -10) return no('The wind is too much from behind on that runway.');   // only near the ground: at 2500 feet over Nassau it was 17 knots, on the runway 8
-        const p = pos(), ff = off(r.thr, r.hdg, -9 * NM), g = leg(r.thr, r.far, p), pts = [];
+        const P = published(o, r); if (P.no) return no(P.no); let blind = false;
+        if (!o.ils) { const bad = await tight(r.thr, P.crs, r.elev, P.g).catch(() => { blind = true; return o.safe ? null : 'I can not read the ground heights under the final.'; }); if (bad) return no(`${bad}${o.final ? '' : ' Give me the published points.'}`); }
+        const p = pos(), ff = off(r.thr, P.crs, -9 * NM), g = leg(r.thr, r.far, p), pts = [];
         const wrong = g.along > -7 * NM || Math.abs(wrap(course(p, ff) - r.hdg)) > 100;
         if (wrong) { const side = g.xtk >= 0 ? 90 : -90; if (g.along > -4 * NM && Math.abs(g.xtk) < 2 * NM) pts.push(off(off(r.thr, r.hdg, Math.max(g.along, -2 * NM)), r.hdg + side, 2.6 * NM)); pts.push(off(ff, r.hdg + side, 2.6 * NM)); } else pts.push(ff);
         // the chart's own way in: these points, then the final
         const via = (o.via ?? []).map(([name, lat, lon]) => ({ name, ...xy(lat, lon) })); while (via.length && Math.abs(g.xtk) < 6 * NM && leg(r.thr, r.far, via[0]).along < g.along - NM) via.shift();   // led in closer than the chart's point: no turning back
-        if (via.length) pts.splice(0, pts.length, ...via, ff);
-        const ways = [p, ...pts, ff]; let top = null;
+        // a point that is closer in than my own nine miles is the start of the final itself: no turning back to the nine miles
+        if (via.length) pts.splice(0, pts.length, ...via, ...(-leg(r.thr, off(r.thr, P.crs, 1000), via.at(-1)).along > 10.5 * NM ? [ff] : []));
+        const ways = [p, ...pts, ...(pts.at(-1) === ff ? [] : [off(r.thr, P.crs, -4 * NM)])]; let top = null;
         try { top = await highest(ways.slice(1).flatMap((q, i) => along(ways[i], q)).concat(along(ff, r.thr), along(r.far, off(r.far, r.hdg, 6 * NM)))); } catch { /* said below */ }
         if (top === null && !o.safe) return no('I can not read the ground heights, so I will not plan an approach. Give me a safe altitude.');
         const safe = Math.ceil(Math.max(o.safe ?? 0, (top ?? 0) + 1000, r.elev + 2000) / 100) * 100, e = mine(); if (e) return no(e);
         if (nav !== before && nav?.route === undefined) return no('A newer order came in, so I follow that. Say land when you want the approach.');
-        app = { icao: o.airport, name: r.name, hdg: r.hdg, elev: r.elev, thr: r.thr, far: r.far, len: r.len, wid: r.wid, lander: land ? 'copilot' : 'captain', pts, i: 0, stage: 'to', safe, min: Math.ceil((r.elev + 700) / 10) * 10, take: r.elev + (o.ils ? 450 : 700), ils: o.ils ?? null, flat: 11, cap: null, sight: false, ok, hold: pend ? vert.alt : vert?.alt ?? Math.round(s.ialt / 100) * 100 };
+        app = { icao: o.airport, name: r.name, hdg: r.hdg, crs: P.crs, aim: off(r.thr, P.crs, 1000), g: P.g, elev: r.elev, thr: r.thr, far: r.far, len: r.len, wid: r.wid, lander: land ? 'copilot' : 'captain', pts, i: 0, stage: 'to', safe, min: Math.ceil((r.elev + 700) / 10) * 10, take: r.elev + (o.ils ? 450 : 700), ils: o.ils ?? null, flat: 11, cap: null, sight: false, ok, hold: pend ? vert.alt : vert?.alt ?? Math.round(s.ialt / 100) * 100 };
         pend = null; mineAgain(); at.ask = s.t; for (const k of ['f1', 'f12', 'gear', 'gear2', 'f2', 'f22', 'full']) delete at[k];
-        if (via.length) app.flat = [...via, ff, r.thr].reduce((d, q, i, l) => i ? d + gap(l[i - 1], q) : 0, 0) / NM + 3;
+        if (via.length) app.flat = [...pts, r.thr].reduce((d, q, i, l) => i ? d + gap(l[i - 1], q) : 0, 0) / NM + 3;
         if (o.flat) app.flat = app.step = o.flat;   // the chart comes down in steps along the final: level only from here
         warned = {}; nav = { app: true }; phase('descent'); log(`approach ${o.airport} ${r.name}: safe ${safe}, minimum ${app.min}, highest ground ${top === null ? 'unknown' : Math.round(top)}`);
-        return yes(`Runway ${digits(r.name)}. ${safe} feet until final, then minimum ${app.min}. ${land ? "I land it, and the stick takes it back any time." : Y.prop ? "You land it. I fly to 400 feet, then the stick and the power are both yours. If the autopilot is still on at 250 feet, I pause." : "You land it, and I will tell you when to take it."}${ok ? '' : ` I hold ${app.hold} until you say we are cleared.`}`);
+        return yes(`Runway ${digits(r.name)}. ${safe} feet until final, then minimum ${app.min}. ${o.ils ? '' : P.name ? `The published final from ${P.name}. ` : 'This is my own straight line, not a published one. '}${blind ? 'I could not check the ground under it. ' : ''}${land ? "I land it, and the stick takes it back any time." : Y.prop ? "You land it. I fly to 400 feet, then the stick and the power are both yours. If the autopilot is still on at 250 feet, I pause." : "You land it, and I will tell you when to take it."}${ok ? '' : ` I hold ${app.hold} until you say we are cleared.`}`);
       } finally { looking = false; }
     },
     runway_in_sight() { if (!app) return no('We are not on an approach.'); app.sight = true; app.blind = false; return yes('Continue.'); },
@@ -299,12 +322,12 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
         // with a briefed approach we start it ourselves, 30 miles before the last point
         if (plan?.via && nav.route === route.length - 1 && gap(p, route[nav.route]) < 30 * NM && !looking && every('autoLand', 20)) orders.land({}).then(a => say(a.say));
       } else if (app) {
-        const g = leg(app.thr, app.far, p); app.D = -g.along / NM; app.xt = g.xtk; c.pilot.xtk = g.xtk;
+        const g = leg(app.thr, app.aim, p); app.D = -g.along / NM; app.xt = g.xtk; c.pilot.xtk = g.xtk;
         if (app.stage === 'to') {
           const q = app.pts[app.i]; if (gap(p, q) < (q.name ? 1.5 : 1.1) * NM) { if (q.name) say(`${q.name}. Turning to the final.`); if (++app.i >= app.pts.length) { app.stage = 'final'; phase('final'); log(`final, ${app.D.toFixed(1)} nm`); } }
-          crs = app.stage === 'to' ? course(p, app.pts[app.i]) : app.hdg;
+          crs = app.stage === 'to' ? course(p, app.pts[app.i]) : app.crs;
         }
-        if (app.stage === 'final') crs = app.hdg + clamp(-app.xt / NM * (app.D < 4 ? 60 : 45), -40, 40);
+        if (app.stage === 'final') crs = app.crs + clamp(-app.xt / NM * (app.D < 4 ? 60 : 45), -40, 40);
       }
       if (crs === undefined) return; if (hand !== 'apr' && ils()) return; want = mag(crs + crab);
     }
@@ -351,19 +374,19 @@ export function createJet({ sim, type: Y, say = () => {}, log = () => {}, height
     if (app && (app.cap2 || hand === 'apr') && s.gsA) { if (s.alt - app.elev < 900) setSel(app.elev); return once('gs', 'Glide slope. Going down.'); }
     if (app) {
       const p = pos(), rest = app.stage === 'to' ? [p, ...app.pts.slice(app.i), app.thr].reduce((d, q, i, l) => i ? d + gap(l[i - 1], q) : 0, 0) / NM : app.D, onPath = app.stage === 'final' && Math.abs(app.xt) < 0.3 * NM;
-      const gp = app.elev + 50 + Math.max(0, app.D) * NM * G3, high = app.safe + (app.step ? Math.max(0, app.D - app.step) * 300 : 0), path = app.stage === 'final' ? Math.min(high, onPath ? gp : high) : app.safe + Math.max(0, rest - app.flat) * 300;
+      const gp = app.elev + 50 + Math.max(0, app.D) * NM * app.g, high = app.safe + (app.step ? Math.max(0, app.D - app.step) * 300 : 0), path = app.stage === 'final' ? Math.min(high, onPath ? gp : high) : app.safe + Math.max(0, rest - app.flat) * 300;
       app.rest = rest; const kept = app.ok ? app.cap ?? 0 : app.hold, floor = Math.max(app.safe, kept), low = app.ok && onPath && gp < app.safe + 60;
       if (!app.ok && path - floor < 900 && every('ask', 40)) say(`${floor - path > 1000 ? 'We are getting high. ' : ''}Are we cleared ${floor > app.safe + 150 ? `to descend to ${app.safe}, and ` : ''}for the approach? I hold ${floor} until you say so.`, floor - path > 1000);
       if (app.stage === 'to' && kept >= app.safe && kept - s.ialt > 150) { setSel(kept); return vsMode(s.ias > CLIMB[1][0] ? CLIMB[1][1] : CLIMB[2][1]); }
       setSel(low ? app.elev + (app.lander === 'copilot' ? 0 : 300) : floor);         // at 300 feet it would level off before I take it
-      const e = s.alt - path, slope = low ? 318 : 300; if (!low && s.ialt < floor + 150) return;
+      const e = s.alt - path, slope = low ? app.g * NM : 300; if (!low && s.ialt < floor + 150) return;
       if (e < -250) { if (low) return vsMode(-100); return; }
       return vsMode(clamp(-slope * s.gs / 60 - e * (low ? 1.8 : 0.6), low ? -1300 : -2400, -100));
     }
     if (!vert) return; setSel(vert.alt);
     if (pend && every('ask', 40)) say(`Are we cleared to ${pend.to} feet? I hold ${vert.alt} until you say so.`);
     if (s.sel < 500 && !s.ground && vert.alt > 500 && sent.sel !== undefined && s.t - at.sel > 3) { sent.sel = undefined; return; }
-    if (sent.sel !== undefined && s.t - at.sel > 3 && Math.abs(s.sel - sent.sel) > 60) {
+    if (sent.sel !== undefined && s.t - at.sel > 3 && Math.abs(s.sel - sent.sel) > 60 && !(Y.knob === 'captain' && Math.abs(s.sel - at.old) < 1)) {
       // the captain sets it on the panel: wait until the knob rests, then fly to it, and a climb or descent the captain chose stays as it is
       if (at.knob?.sel !== s.sel) at.knob = { sel: s.sel, t: s.t }; if (s.t - at.knob.t < 1.2) return;
       log('altitude knob moved by the captain'); vert = { alt: okAlt = sent.sel = Math.round(s.sel / 100) * 100, own: true }; pend = quiz = null; say(`Your altitude, ${vert.alt}.`);
