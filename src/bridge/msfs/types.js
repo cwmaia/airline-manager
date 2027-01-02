@@ -31,7 +31,7 @@ export const TYPES = [
     approach: { far: 135, near: 125, mid: 110, final: 90, over: 82 }, climbPower: 88, away: 92, torque: 92, idle: 15, sink: 1000,
     climbAt: [[120, 900], [105, 600], [95, 300], [-1, 100]], awayAt: [110, 900, 500],
     proven: { goAround: false },
-    limits: { speed: [95, 165], altitude: [1500, 12000] },
+    warn: { fast: 168, top: 175, flaps: [170, 145, 120], slow: 72 }, limits: { speed: [95, 165], altitude: [1500, 12000] },
   },
   {
     // PC-12 NGX: like the Caravan, but faster and with a gear to lower. Limits from the type certificate (240 kt, flaps 165 then 130, gear 180,
@@ -41,7 +41,7 @@ export const TYPES = [
     approach: { far: 170, near: 145, mid: 125, final: 100, over: 88 }, climbPower: 88, away: 92, torque: 92, idle: 15, sink: 1500,
     climbAt: [[150, 1500], [135, 1000], [120, 500], [-1, 100]], awayAt: [125, 1300, 700],
     proven: { goAround: false },
-    limits: { speed: [110, 225], altitude: [1500, 28000] },
+    warn: { fast: 232, top: 240, flaps: [160, 126, 126], slow: 84 }, limits: { speed: [110, 225], altitude: [1500, 28000] },
   },
 ];
 export const typeOf = title => TYPES.find(t => t.match.test(title ?? '')) ?? null;

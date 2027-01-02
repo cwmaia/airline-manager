@@ -29,7 +29,7 @@ export async function openSim(name, vars) {
       if (!(e in events)) h.mapClientEventToSimEvent(events[e] = next++, e);
       h.transmitClientEvent(C.OBJECT_ID_USER, events[e], x >>> 0, 1, F.EVENT_FLAG_GROUPID_IS_PRIORITY);
     },
-    hasSwitch: k => k in sws, listSwitches,
+    hasSwitch: k => k in sws, listSwitches, listNames: () => Object.keys(sws).sort(),
     sw(k, x) { if (k in sws) h.setInputEvent(sws[k], x); return k in sws; },
     swRead: k => new Promise(ok => { if (!(k in sws)) return ok(null); const id = next++; asks[id] = ok; h.getInputEvent(id, sws[k]); setTimeout(() => { delete asks[id]; ok(null); }, 1500).unref(); }),
     // other aircraft nearby, read only: an airliner ahead may explain a push that no wind does

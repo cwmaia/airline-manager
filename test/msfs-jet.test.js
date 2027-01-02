@@ -394,7 +394,7 @@ test('Caravan: climbs inside the torque, flaps in steps, no word about gear or a
   sim.event = (e, x) => { ev(e, x); if (/^FLAPS_\d$/.test(e)) sim.s.flap = Number(e.at(-1)); if (e === 'FLAPS_UP') sim.s.flap = 0; };
   sim.step = dt => { st(dt); spin += (sim.s.thr * 1.25 - spin) * dt / 1.5; sim.s.tq = spin; top = Math.max(top, spin); };
   const { c, said } = make(sim, { type: C208, land: true }); const l = () => `${Math.round(sim.s.alt)} ft ${Math.round(sim.s.ias)} kt thr ${Math.round(sim.s.thr)} tq ${Math.round(spin)} flap ${sim.s.flap} | ${said.join(' | ')}`;
-  assert.ok((await c.order({ do: 'resume' })).ok, l()); run(sim, 20); assert.ok((await c.order({ do: 'altitude', to: 8000 })).ok); run(sim, 20); top = 0; run(sim, 600);
+  const first = await c.order({ do: 'resume' }); assert.ok(first.ok && /you have the power/.test(first.say), l()); run(sim, 5); assert.ok(!sim.log.some(t => /^GENERAL/.test(t))); assert.ok((await c.order({ do: 'power' })).ok); run(sim, 15); assert.ok((await c.order({ do: 'altitude', to: 8000 })).ok); run(sim, 20); top = 0; run(sim, 600);
   assert.ok(Math.abs(sim.s.ialt - 8000) < 200 && sim.s.flap === 0 && top < 96, `top ${top} ${l()}`); run(sim, 200); assert.ok(Math.abs(sim.s.ias - 150) < 8, l());
   assert.equal((await c.order({ do: 'taxi' })).ok, false); assert.equal((await c.order({ do: 'altitude', to: 17000 })).ok, false);
   const a = await c.order({ do: 'land', airport: 'PA88', runway: '23', safe: 4000, cleared: true }); assert.ok(a.ok && /You land it/.test(a.say), a.say); assert.equal((await c.order({ do: 'handover', to: 'copilot' })).ok, false);
@@ -409,9 +409,18 @@ test('PC-12: the same flight higher and faster, gear and flaps inside their limi
     sim.event = (e, v) => { ev(e, v); if (/^FLAPS_\d$/.test(e)) { sim.s.flap = Number(e.at(-1)); x.f[sim.s.flap] = sim.s.ias; } if (e === 'FLAPS_UP') sim.s.flap = 0; if (e === 'GEAR_DOWN') x.gearIas ??= sim.s.ias; };
     sim.step = dt => { st(dt); x.spin += (sim.s.thr * 1.2 - x.spin) * dt / 1.5; sim.s.tq = x.spin; x.top = Math.max(x.top, x.spin); }; return { sim, x, ...make(sim, { type: T, land: true }) }; };
   const { sim, x, c, said } = await fly(), l = () => `${Math.round(sim.s.alt)} ft ${Math.round(sim.s.ias)} kt thr ${Math.round(sim.s.thr)} tq ${Math.round(x.spin)} ${JSON.stringify(x)} | ${said.join(' | ')}`;
-  assert.ok((await c.order({ do: 'resume' })).ok, l()); run(sim, 20); assert.ok((await c.order({ do: 'altitude', to: 9000 })).ok); run(sim, 20); x.top = 0; run(sim, 500); assert.ok(Math.abs(sim.s.ialt - 9000) < 200 && x.top < 97, l());
+  const first = await c.order({ do: 'resume' }); assert.ok(first.ok && /you have the power/.test(first.say), l()); run(sim, 5); assert.ok(!sim.log.some(t => /^GENERAL/.test(t))); assert.ok((await c.order({ do: 'power' })).ok); run(sim, 15); assert.ok((await c.order({ do: 'altitude', to: 9000 })).ok); run(sim, 20); x.top = 0; run(sim, 500); assert.ok(Math.abs(sim.s.ialt - 9000) < 200 && x.top < 97, l());
   const a = await c.order({ do: 'land', airport: 'PA88', runway: '23', safe: 4000, cleared: true }); assert.ok(a.ok && /You land it/.test(a.say), a.say);
   let slow = 999; for (let i = 0; i < 2400 && !sim.paused && c.mode === 'fly' && !said.some(t => /Your landing/.test(t)); i++) { run(sim, 1); slow = Math.min(slow, sim.s.ias); await null; await null; }
   assert.ok(said.some(t => /Your landing/.test(t)), l()); assert.ok(x.gearIas < 180 && x.f[1] < 165 && x.f[2] < 130 && slow > 92 && sim.s.ias < 112, `${slow} ${l()}`); assert.ok(said.includes('Flaps 15.') && said.some(t => /Gear down/.test(t)), l());
-  const b = await fly(); b.sim.s.att = 1; await b.c.order({ do: 'resume' }); run(b.sim, 5); const n = b.sim.log.length; run(b.sim, 30); assert.ok(!b.sim.log.slice(n).some(t => /^GENERAL/.test(t)) && b.said.some(t => /autothrottle is on/.test(t)), b.said.join(' | '));
+  const b = await fly(); b.sim.s.att = 1; await b.c.order({ do: 'resume' }); await b.c.order({ do: 'power' }); run(b.sim, 5); const n = b.sim.log.length; run(b.sim, 30); assert.ok(!b.sim.log.slice(n).some(t => /^GENERAL/.test(t)) && b.said.some(t => /autothrottle is on/.test(t)), b.said.join(' | '));
+});
+
+test('propeller aircraft: lights and probe heat by standard commands, believed by their readings, and limits called while the captain flies', () => {
+  const sim = jet({ alt: 1997, ias: 0, thr: 10 }), ev = sim.event, s = sim.s, dead = new Set(['STROBES_SET', 'STROBES_TOGGLE']); Object.assign(s, { ground: 1, agl: 0, bcn: 0, nav: 0, taxiL: 0, land: 0, strobe: 0, pitot: 0 });
+  const V = { BEACON_LIGHTS: 'bcn', NAV_LIGHTS: 'nav', TAXI_LIGHTS: 'taxiL', LANDING_LIGHTS: 'land', PITOT_HEAT: 'pitot' };
+  sim.event = (e, x) => { ev(e, x); if (dead.has(e)) return; for (const k in V) { if (e === `${k}_SET` && k !== 'TAXI_LIGHTS') s[V[k]] = x; if (e === `TOGGLE_${k}` || e === `${k}_TOGGLE`) s[V[k]] = 1 - s[V[k]]; } };
+  const { c, said } = make(sim, { type: typeOf('Cessna 208B Grand Caravan EX') }); run(sim, 12); assert.deepEqual([s.bcn, s.nav, s.taxiL, s.land, s.pitot], [1, 1, 1, 0, 1]); assert.equal(said.length, 0, said.join(' | '));
+  s.thr = 80; s.tq = 108; run(sim, 12); assert.deepEqual([s.taxiL, s.land], [0, 1]); assert.equal(said.filter(t => /Strobes did not move. Please set them on/.test(t)).length, 1, said.join(' | ')); assert.ok(said.some(t => /Torque 108/.test(t)));
+  s.land = 0; run(sim, 20); assert.equal(s.land, 0, 'the captain switched it off'); assert.equal(c.mode, 'off'); assert.ok(!sim.log.some(t => /^(GENERAL|AILERON|ELEVATOR|RUDDER)/.test(t)));
 });
